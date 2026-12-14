@@ -30,6 +30,13 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["添加课表小组件"].exists)
         app.swipeUp()
+        let copy = app.buttons["tools.widget-guide.copy"]
+        for _ in 0..<3 where !copy.isHittable { app.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        copy.tap()
+        let message = app.staticTexts["tools.widget-guide.copy-result"]
+        XCTAssertTrue(message.waitForExistence(timeout: 3))
+        XCTAssertTrue(message.label.contains("已复制"))
         let share = app.buttons["tools.widget-guide.share-check"]
         for _ in 0..<3 {
             if share.isHittable { break }
@@ -47,20 +54,12 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(guideBar.waitForNonExistence(timeout: 3))
         app.revealTool("tools.widget-add").tap()
         let sync = app.buttons["tools.widget-guide.sync"]
-        if sync.waitForExistence(timeout: 3) {
-            XCTAssertTrue(app.staticTexts["tools.widget-guide.sync-status"].exists)
-            for _ in 0..<3 {
-                if sync.isHittable { break }
-                app.swipeUp()
-            }
-            sync.tap()
-            XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
-            XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
-            capture(app, "widget-guide-opened-schedule-sync")
-        } else {
-            XCTAssertTrue(app.descendants(matching: .any)["tools.widget-guide.sharing-issue"].firstMatch.exists)
-            done.tap()
-        }
+        for _ in 0..<3 where !sync.isHittable { app.swipeUp() }
+        XCTAssertTrue(sync.isHittable)
+        sync.tap()
+        XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
+        capture(app, "widget-guide-opened-schedule-sync")
     }
 
     func testHomeRefreshPreservesCourseStatusAndNavigation() {

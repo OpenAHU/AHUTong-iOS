@@ -66,7 +66,8 @@ class ResignableIPATests(unittest.TestCase):
         }))
         (self.widget / "Metadata.appintents/extract.actionsdata").write_text(json.dumps({
             "actions": {"ScheduleWidgetConfiguration": {"systemProtocols": [
-                "com.apple.link.systemProtocol.WidgetConfiguration"]}},
+                "com.apple.link.systemProtocol.WidgetConfiguration"],
+                "parameters": [{"name": "scheduleCode", "isOptional": True}]}},
             "enums": [{"identifier": "ScheduleWidgetAppearance", "cases": [
                 {"identifier": name} for name in ("system", "light", "dark")]}]
         }))

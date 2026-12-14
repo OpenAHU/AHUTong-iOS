@@ -29,7 +29,14 @@ class WidgetBundleTests(unittest.TestCase):
             (bundle / "binary").write_text("synthetic fixture")
             (bundle / "Metadata.appintents").mkdir()
         self.write_metadata(self.app, {"actions": {"OpenPaymentCodeIntent": {}, "OpenScannerIntent": {}, "QueryScheduleIntent": {}}})
-        self.widget_metadata = {"actions": {"ScheduleWidgetConfiguration": {"systemProtocols": ["com.apple.link.systemProtocol.WidgetConfiguration"]}}, "enums": [{"identifier": "ScheduleWidgetAppearance", "cases": [{"identifier": name} for name in ("system", "light", "dark")]}]}
+        self.widget_metadata = {
+            "actions": {"ScheduleWidgetConfiguration": {
+                "systemProtocols": ["com.apple.link.systemProtocol.WidgetConfiguration"],
+                "parameters": [{"name": "scheduleCode", "isOptional": True}],
+            }},
+            "enums": [{"identifier": "ScheduleWidgetAppearance", "cases": [
+                {"identifier": name} for name in ("system", "light", "dark")]}],
+        }
         self.write_metadata(self.widget, self.widget_metadata)
 
     def write_metadata(self, bundle, value):
@@ -61,15 +68,22 @@ class WidgetBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "both preserve"):
                 verifier.verify(self.app, False, True)
 
-    def test_stripped_shortcut_actions_fail(self):
-        self.write_metadata(self.app, {"actions": {}})
-        with self.assertRaisesRegex(ValueError, "Siri/Shortcuts"):
-            verifier.verify(self.app, False)
+    def test_each_shortcut_is_required(self):
+        actions = {"OpenPaymentCodeIntent", "OpenScannerIntent", "QueryScheduleIntent"}
+        for missing in actions:
+            with self.subTest(missing=missing):
+                self.write_metadata(self.app, {"actions": {name: {} for name in actions - {missing}}})
+                with self.assertRaisesRegex(ValueError, "Siri/Shortcuts"):
+                    verifier.verify(self.app, False)
 
-    def test_missing_scanner_action_fails(self):
-        self.write_metadata(self.app, {"actions": {"OpenPaymentCodeIntent": {}, "QueryScheduleIntent": {}}})
-        with self.assertRaisesRegex(ValueError, "Siri/Shortcuts"):
-            verifier.verify(self.app, False)
+    def test_manual_import_must_be_optional(self):
+        config = self.widget_metadata["actions"]["ScheduleWidgetConfiguration"]
+        for parameters in ([], [{"name": "scheduleCode", "isOptional": False}]):
+            with self.subTest(parameters=parameters):
+                config["parameters"] = parameters
+                self.write_metadata(self.widget, self.widget_metadata)
+                with self.assertRaisesRegex(ValueError, "optional schedule code"):
+                    verifier.verify(self.app, False)
 
     def test_stripped_widget_configuration_fails(self):
         self.widget_metadata["actions"] = {}

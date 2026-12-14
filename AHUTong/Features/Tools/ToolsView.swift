@@ -99,21 +99,24 @@ struct ToolsView: View {
                 } footer: {
                     Text("长按已添加的小组件，选择“编辑小组件”可调整深浅色。")
                 }
-                Section("课表同步") {
+                Section("自动同步") {
                     if let issue = ScheduleWidgetSnapshotStore.sharing.issue {
                         Label(issue.guidance, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("tools.widget-guide.sharing-issue")
                     } else {
-                        Text(widgetSnapshot?.synchronizationSummary ?? "正在检查课表同步…")
+                        Text(widgetSnapshot?.synchronizationSummary ?? "正在读取课表…")
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("tools.widget-guide.sync-status")
-                        Button("打开课表同步") {
-                            showsWidgetGuide = false
-                            onOpenSchedule()
-                        }
-                        .accessibilityIdentifier("tools.widget-guide.sync")
                     }
+                    Button("打开课表") {
+                        showsWidgetGuide = false
+                        onOpenSchedule()
+                    }
+                    .accessibilityIdentifier("tools.widget-guide.sync")
+                }
+                Section("手动导入") {
+                    WidgetScheduleCopyView(appModel: appModel)
                 }
                 Section {
                     ShareLink(item: ScheduleWidgetSnapshotStore.sharing.diagnosticSummary
@@ -122,7 +125,7 @@ struct ToolsView: View {
                     }
                     .accessibilityIdentifier("tools.widget-guide.share-check")
                 } footer: {
-                    Text("检查不含账号或课程内容。重签安装需保留小组件扩展，并授权 App 和扩展访问同一 App Group。")
+                    Text("检查结果不含账号或课程。重签后要自动同步，App 和小组件须获准使用同一个 App Group。")
                 }
             }
             .navigationTitle("课表小组件")
@@ -133,11 +136,54 @@ struct ToolsView: View {
                         .accessibilityIdentifier("tools.widget-guide.done")
                 }
             }
-            .task { widgetSnapshot = await AppRuntime.widgetSnapshotStore.load().resolved(at: Date()) }
+            .task {
+                widgetSnapshot = await AppRuntime.widgetSnapshotStore.load().resolved(at: Date())
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("tools.widget-guide")
     }
 
+}
+
+struct WidgetScheduleCopyView: View {
+    @ObservedObject var appModel: AppModel
+    @State private var copyMessage: String?
+    @State private var isCopying = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("复制后长按桌面上的安大通课表，选择「编辑小组件」，粘贴到「课表码」。")
+            Button("复制课表码") { isCopying = true }
+                .buttonStyle(.bordered)
+                .disabled(isCopying)
+                .accessibilityIdentifier("tools.widget-guide.copy")
+            if let copyMessage {
+                Text(copyMessage).accessibilityIdentifier("tools.widget-guide.copy-result")
+            }
+            Text("课表码包含课程名、时间和地点，请勿转发。调课后需重新导入，退出账号也会保留这份课表。清空课表码可恢复自动同步。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .task(id: isCopying) {
+            if isCopying { await copySchedule() }
+        }
+    }
+
+    @MainActor
+    private func copySchedule() async {
+        defer { isCopying = false }
+        let session = appModel.sessionState
+        let now = Date()
+        do {
+            let code = try await appModel.widgetScheduleCode(at: now)
+            guard !Task.isCancelled, appModel.sessionState == session else { return }
+            UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
+                                         options: [.localOnly: true, .expirationDate: now.addingTimeInterval(300)])
+            copyMessage = "已复制，请在 5 分钟内粘贴。"
+        } catch {
+            copyMessage = (error as? WidgetScheduleCode.ImportError)?.errorDescription ?? "读取失败，请先刷新课表。"
+        }
+    }
 }

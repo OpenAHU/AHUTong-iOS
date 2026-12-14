@@ -347,13 +347,36 @@ final class AppModel: ObservableObject {
         sessionState = .signedOut
     }
 
+    func widgetScheduleCode(at now: Date) async throws -> String {
+        if AppRuntime.isDemoSession {
+            return try WidgetScheduleCode.encode(courses: ScheduleViewModel.demoCourses, semesterStart: now, now: now)
+        }
+        let semester = Semester.current(date: now)
+        let snapshot: ShortcutScheduleSnapshot?
+        switch sessionState {
+        case .authenticated(let user):
+            snapshot = try await ScheduleShortcutStore(userID: user.studentID).load()
+        case .experience:
+            let experience = await experienceScheduleStore.snapshot()
+            guard let week = experience.knownWeek(at: now) else { throw WidgetScheduleCode.ImportError.unavailable }
+            snapshot = .make(semester: semester, courses: experience.coursesBySemester[semester.rawValue] ?? [],
+                             currentWeek: week, referenceDate: now, updatedAt: experience.updatedAt)
+        default:
+            throw WidgetScheduleCode.ImportError.unavailable
+        }
+        guard let snapshot, snapshot.semester == semester else { throw WidgetScheduleCode.ImportError.unavailable }
+        return try WidgetScheduleCode.encode(courses: snapshot.courses, semesterStart: snapshot.semesterStart, now: now)
+    }
+
     private func publishExperienceWidget() async {
         let snapshot = await experienceScheduleStore.snapshot()
         let current = Semester.current()
         let courses = snapshot.coursesBySemester[current.rawValue] ?? []
-        try? await AppRuntime.widgetSnapshotStore.save(
-            .make(courses: courses, currentWeek: snapshot.resolvedCurrentWeek())
-        )
+        let now = Date()
+        let widget = snapshot.knownWeek(at: now).map {
+            ScheduleWidgetSnapshot.make(courses: courses, currentWeek: $0, updatedAt: now)
+        } ?? .unavailable(.expired)
+        try? await AppRuntime.widgetSnapshotStore.save(widget)
         WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
     }
 }

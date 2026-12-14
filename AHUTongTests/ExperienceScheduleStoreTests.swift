@@ -73,6 +73,34 @@ final class ExperienceScheduleStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testExperienceImportCanSupplyManualWidgetWithoutCampusLogin() async throws {
+        let api = NoCallCampusAPI()
+        let secure = InMemorySecureStore()
+        let schedule = ExperienceScheduleStore(store: InMemoryDataStore())
+        let suite = "widget-import-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = AppModel(campusAPI: api, sessionStore: CampusSessionStore(secureStore: secure),
+                           credentialStore: CredentialStore(secureStore: secure),
+                           refreshCoordinator: SessionRefreshCoordinator(),
+                           experienceScheduleStore: schedule, defaults: defaults, accountCacheCleaner: {})
+        defaults.set(true, forKey: AppModel.experienceEnabledKey)
+        await app.restore(privacyDecision: .declined)
+        XCTAssertEqual(app.sessionState, .experience(AppModel.experienceUser))
+        let semester = Semester.current()
+        let document = ExperienceScheduleDocumentV1(version: 1, semester: semester,
+                                                     currentWeek: 4, courses: [Self.course()])
+        _ = try await schedule.importDocument(JSONEncoder().encode(document), allowedSemesters: [semester])
+        let now = Date()
+        let code = try await app.widgetScheduleCode(at: now)
+        let snapshot = try WidgetScheduleCode.decode(code).resolved(at: now)
+        XCTAssertEqual(snapshot.currentWeek, 4)
+        XCTAssertEqual(snapshot.courses.map(\.name), [Self.course().name])
+        let calls = await api.callCount()
+        XCTAssertEqual(calls, 0)
+    }
+
+    @MainActor
     func testExperienceViewModelNeverCallsCampusAPI() async throws {
         let dataStore = InMemoryDataStore()
         let experienceStore = ExperienceScheduleStore(store: dataStore)

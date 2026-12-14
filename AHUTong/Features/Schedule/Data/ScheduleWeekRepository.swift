@@ -6,12 +6,11 @@ struct ScheduleWeekSnapshot: Codable, Equatable, Sendable {
     var isFallback = false
 
     func resolved(at date: Date) -> Self {
-        Self(
-            week: ScheduleWeekNavigation.clamped(
-                week + ScheduleCalendar.weekOffset(from: referenceDate, to: date)
-            ),
+        let resolvedWeek = week + ScheduleCalendar.weekOffset(from: referenceDate, to: date)
+        return Self(
+            week: ScheduleWeekNavigation.clamped(resolvedWeek),
             referenceDate: date,
-            isFallback: isFallback
+            isFallback: isFallback || !ScheduleWeekNavigation.validWeeks.contains(resolvedWeek)
         )
     }
 }

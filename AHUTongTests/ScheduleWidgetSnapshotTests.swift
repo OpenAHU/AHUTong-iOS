@@ -18,6 +18,22 @@ final class ScheduleWidgetSnapshotTests: XCTestCase {
         XCTAssertTrue(expired.courses.isEmpty)
     }
 
+    func testExpiredSemesterDoesNotRepeatWeekTwentyOffline() throws {
+        let last = Course(weekday: 1, startWeek: 20, endWeek: 20, location: "A", name: "期末课",
+                          teacher: "", duration: 2, startPeriod: 1, courseID: "last", weekIndexes: [20])
+        let monday = ScheduleCalendar.monday(containing: DemoDataState.referenceDate)
+        let widget = ScheduleWidgetSnapshot.make(courses: [last], currentWeek: 20, updatedAt: monday)
+        let cache = ScheduleWeekSnapshot(week: 20, referenceDate: monday)
+        XCTAssertEqual(widget.resolved(at: monday.addingTimeInterval(6 * 86400)).status, .ready)
+        for days in [7, 35] {
+            let date = monday.addingTimeInterval(TimeInterval(days * 86400))
+            let expired = widget.resolved(at: date)
+            XCTAssertEqual(expired.status, .expired)
+            XCTAssertTrue(expired.courses.isEmpty)
+            XCTAssertTrue(cache.resolved(at: date).isFallback)
+        }
+    }
+
     func testTemporaryContainerFailureCanRecoverWithoutRestartingTheStore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

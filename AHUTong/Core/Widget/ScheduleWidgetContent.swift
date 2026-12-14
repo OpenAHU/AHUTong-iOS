@@ -37,6 +37,7 @@ struct ScheduleWidgetContent: View {
     let snapshot: ScheduleWidgetSnapshot
     let family: WidgetFamily
     let dark: Bool
+    let manual: Bool
     private var background: Color { dark ? Color(red: 0.065, green: 0.09, blue: 0.14) : Color(red: 0.96, green: 0.97, blue: 0.99) }
     private var ink: Color { dark ? Color(red: 0.94, green: 0.96, blue: 1) : Color(red: 0.07, green: 0.12, blue: 0.21) }
     private var secondary: Color { dark ? Color(red: 0.73, green: 0.79, blue: 0.88) : Color(red: 0.29, green: 0.35, blue: 0.45) }
@@ -47,13 +48,15 @@ struct ScheduleWidgetContent: View {
             HStack {
                 Text(family == .systemLarge ? "本周课表" : "接下来").font(.system(.headline, design: .rounded))
                 Spacer(minLength: 2)
-                Text("第\(snapshot.currentWeek)周").font(.caption).foregroundStyle(secondary)
+                if snapshot.status == .ready || snapshot.status == .empty {
+                    Text("第\(snapshot.currentWeek)周").font(.caption).foregroundStyle(secondary)
+                }
             }
             if snapshot.status == .ready {
                 if family == .systemLarge { weeklyGrid } else { agenda }
             } else { status }
-            if family != .systemSmall {
-                Text("同步 \(snapshot.updatedAt.formatted(.dateTime.month().day().hour().minute()))")
+            if family != .systemSmall, snapshot.status == .ready || snapshot.status == .empty {
+                Text(manual ? "手动导入" : "同步 \(snapshot.updatedAt.formatted(.dateTime.month().day().hour().minute()))")
                     .font(.system(size: 9)).foregroundStyle(secondary)
             }
         }
@@ -144,8 +147,9 @@ struct ScheduleWidgetContent: View {
         case .ready: ""
         case .empty: "本周暂无课程"
         case .signedOut: "打开安大通同步课表"
-        case .expired: "课表同步失败，请打开安大通重试"
-        case .sharingUnavailable: "当前签名无法共享课表，请在安大通查看小组件指引"
+        case .expired: manual ? "请重新导入本学期的课表" : "请打开安大通，更新本学期的课表"
+        case .sharingUnavailable: "无法自动同步。可在安大通「小工具」里复制课表码。"
+        case .invalidImport: "课表码无效，请重新复制完整的课表码。"
         }
         return VStack(spacing: 8) {
             Image(systemName: snapshot.status == .empty ? "calendar.badge.checkmark" : "calendar.badge.exclamationmark").font(.title2)
