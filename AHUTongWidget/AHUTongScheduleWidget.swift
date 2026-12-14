@@ -1,4 +1,6 @@
+#if !LOCAL_SCHEDULE
 import ActivityKit
+#endif
 import AppIntents
 import SwiftUI
 import WidgetKit
@@ -65,6 +67,7 @@ struct AHUTongScheduleWidget: Widget {
     }
 }
 
+#if !LOCAL_SCHEDULE
 struct CourseLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CourseActivityAttributes.self) { context in
@@ -172,10 +175,14 @@ private struct CourseCountdownText: View {
     }
 }
 
+#endif
+
 @main
 struct AHUTongWidgetBundle: WidgetBundle {
     var body: some Widget {
         AHUTongScheduleWidget()
+        #if !LOCAL_SCHEDULE
         CourseLiveActivityWidget()
+        #endif
     }
 }

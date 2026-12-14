@@ -75,6 +75,9 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
     func resolved(at date: Date, calendar: Calendar = ScheduleCalendar.campus) -> Self {
         guard status == .ready || status == .empty else { return self }
         let offset = ScheduleCalendar.weekOffset(from: updatedAt, to: date, calendar: calendar)
+        #if LOCAL_SCHEDULE
+        guard (1...20).contains(currentWeek + offset) else { return .unavailable(.expired, updatedAt: updatedAt) }
+        #endif
         let week = max(1, min(20, currentWeek + offset))
         let source = allCourses ?? courses
         let active = source.filter { ($0.weekIndexes ?? [currentWeek]).contains(week) }

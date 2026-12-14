@@ -27,7 +27,7 @@ struct ToolsView: View {
                                 .accessibilityAddTraits(.isHeader)
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 10) {
                                 ForEach(tools) { tool in
-                                    NavigationLink(value: tool) { card(for: tool) }
+                                    NavigationLink(value: tool) { ToolCard(title: tool.title) { ToolIcon(tool: tool) } }
                                         .buttonStyle(PressFeedbackStyle(cornerRadius: 18))
                                         .accessibilityLabel(tool.title)
                                         .accessibilityIdentifier("tools.\(tool.id)")
@@ -62,29 +62,6 @@ struct ToolsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .sheet(isPresented: $showsWidgetGuide) { widgetGuide }
-    }
-
-    private func card(for tool: ToolItem) -> some View {
-        HStack(spacing: 10) {
-            ToolIcon(tool: tool)
-                .font(.system(size: 22))
-                .frame(width: 28)
-            Text(tool.title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(Color.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator).opacity(0.5), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .contentShape(.rect(cornerRadius: 18))
     }
 
     private var widgetGuide: some View {

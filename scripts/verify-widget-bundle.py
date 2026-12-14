@@ -114,7 +114,7 @@ def verify_shared_group(configured, app_entitlements, widget_entitlements, app_p
     return group
 
 
-def verify(app, require_signature, require_entitlements=False, require_release=False):
+def verify(app, require_signature, require_entitlements=False, require_release=False, local_schedule=False):
     app_info = read_plist(app / "Info.plist")
     candidates = []
     for bundle in (app / "PlugIns").glob("*.appex"):
@@ -136,9 +136,22 @@ def verify(app, require_signature, require_entitlements=False, require_release=F
     group = app_info.get("AHUTongAppGroupIdentifier")
     if not group or "$(" in group or group != widget_info.get("AHUTongAppGroupIdentifier"):
         raise ValueError("App and Widget must declare the same resolved App Group identifier")
-    app_actions = json.loads((app / "Metadata.appintents/extract.actionsdata").read_text()).get("actions", {})
-    if not {"OpenPaymentCodeIntent", "OpenScannerIntent", "QueryScheduleIntent"}.issubset(app_actions):
-        raise ValueError("App is missing its Siri/Shortcuts action metadata")
+    actions_path = app / "Metadata.appintents/extract.actionsdata"
+    if local_schedule:
+        forbidden = {"AHUTongCanteenWriteKey", "AHUTongSentryDSN", "NSCameraUsageDescription",
+                     "NSLocationWhenInUseUsageDescription", "WKAppBoundDomains", "NSSupportsLiveActivities"}
+        if app_info["CFBundleExecutable"] != "LocalSchedule" or forbidden.intersection(app_info):
+            raise ValueError("Expected a local schedule app without campus services or diagnostics")
+        if actions_path.exists() and json.loads(actions_path.read_text()).get("actions"):
+            raise ValueError("Unexpected app shortcuts in local schedule product")
+        for bundle in (app, widget):
+            manifest = read_plist(bundle / "PrivacyInfo.xcprivacy")
+            if manifest.get("NSPrivacyTracking") is not False or manifest.get("NSPrivacyCollectedDataTypes") != []:
+                raise ValueError("Unexpected tracking or collection in local schedule product")
+    else:
+        app_actions = json.loads(actions_path.read_text()).get("actions", {})
+        if not {"OpenPaymentCodeIntent", "OpenScannerIntent", "QueryScheduleIntent"}.issubset(app_actions):
+            raise ValueError("App is missing its Siri/Shortcuts action metadata")
     widget_metadata = json.loads((widget / "Metadata.appintents/extract.actionsdata").read_text())
     configuration = widget_metadata.get("actions", {}).get("ScheduleWidgetConfiguration", {})
     if "com.apple.link.systemProtocol.WidgetConfiguration" not in configuration.get("systemProtocols", []):
@@ -175,13 +188,14 @@ def verify(app, require_signature, require_entitlements=False, require_release=F
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path, help=".app bundle or .ipa file")
+    parser.add_argument("--local-schedule", action="store_true", help="Check the independent LocalSchedule product")
     parser.add_argument("--require-signature", action="store_true")
     parser.add_argument("--require-entitlements", action="store_true", help="Check re-signable ad-hoc App Group declarations, without requiring a developer team")
     parser.add_argument("--require-release", action="store_true", help="Require stripped arm64 iPhoneOS executables without test coverage")
     args = parser.parse_args()
     try:
         if args.artifact.is_dir():
-            verify(args.artifact, args.require_signature, args.require_entitlements, args.require_release)
+            verify(args.artifact, args.require_signature, args.require_entitlements, args.require_release, args.local_schedule)
         else:
             with tempfile.TemporaryDirectory(prefix="ahutong-widget-check-") as temporary:
                 root = Path(temporary).resolve()
@@ -193,7 +207,7 @@ def main():
                 apps = [bundle for bundle in (root / "Payload").glob("*.app") if bundle.is_dir()]
                 if len(apps) != 1:
                     raise ValueError("Expected exactly one application in IPA Payload")
-                verify(apps[0], args.require_signature, args.require_entitlements, args.require_release)
+                verify(apps[0], args.require_signature, args.require_entitlements, args.require_release, args.local_schedule)
     except (OSError, ValueError, KeyError, struct.error, zipfile.BadZipFile, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
         # Never dump profiles or codesign output, which can contain device IDs.
         parser.exit(1, f"FAIL: {error if not isinstance(error, subprocess.CalledProcessError) else 'signature or profile validation failed'}\n")

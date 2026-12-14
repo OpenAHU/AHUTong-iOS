@@ -59,7 +59,11 @@ struct ScheduleWidgetContent: View {
         }
         .foregroundStyle(ink)
         .containerBackground(background, for: .widget)
+        #if LOCAL_SCHEDULE
+        .widgetURL(URL(string: "ahutong-local://schedule"))
+        #else
         .widgetURL(URL(string: "ahutong://schedule"))
+        #endif
     }
 
     private var agenda: some View {
@@ -144,7 +148,11 @@ struct ScheduleWidgetContent: View {
         case .ready: ""
         case .empty: "本周暂无课程"
         case .signedOut: "打开安大通同步课表"
+        #if LOCAL_SCHEDULE
+        case .expired: "打开安大通校准教学周"
+        #else
         case .expired: "课表同步失败，请打开安大通重试"
+        #endif
         case .sharingUnavailable: "当前签名无法共享课表，请在安大通查看小组件指引"
         }
         return VStack(spacing: 8) {

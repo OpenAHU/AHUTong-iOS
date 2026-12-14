@@ -1,0 +1,424 @@
+import SwiftUI
+
+struct ScheduleWeekNavigation {
+    static let validWeeks = 1...20
+
+    static func clamped(_ week: Int) -> Int {
+        min(max(week, validWeeks.lowerBound), validWeeks.upperBound)
+    }
+
+    static func courseIdentifier(courseID: String, week: Int, selectedWeek: Int) -> String {
+        week == selectedWeek
+            ? "schedule.course.\(courseID)"
+            : "schedule.course.\(courseID).week.\(week)"
+    }
+}
+
+struct ScheduleOverviewGroup: Equatable, Identifiable {
+    let weekday: Int
+    let startPeriod: Int
+    let duration: Int
+    let courses: [Course]
+
+    var id: String { "\(weekday)-\(startPeriod)-\(duration)" }
+}
+
+enum ScheduleOverviewLayout {
+    private struct Slot: Hashable {
+        let weekday: Int
+        let startPeriod: Int
+        let duration: Int
+    }
+
+    static func groups(for courses: [Course]) -> [ScheduleOverviewGroup] {
+        Dictionary(grouping: courses) {
+            Slot(weekday: $0.weekday, startPeriod: $0.startPeriod, duration: $0.duration)
+        }
+        .map { slot, courses in
+            ScheduleOverviewGroup(
+                weekday: slot.weekday,
+                startPeriod: slot.startPeriod,
+                duration: slot.duration,
+                courses: courses.sorted {
+                    if $0.startWeek != $1.startWeek { return $0.startWeek < $1.startWeek }
+                    if $0.endWeek != $1.endWeek { return $0.endWeek < $1.endWeek }
+                    return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
+            )
+        }
+        .sorted {
+            if $0.weekday != $1.weekday { return $0.weekday < $1.weekday }
+            if $0.startPeriod != $1.startPeriod { return $0.startPeriod < $1.startPeriod }
+            return $0.duration < $1.duration
+        }
+    }
+}
+
+struct ScheduleWeekToolbar: ToolbarContent {
+    let weekWidth: CGFloat
+    let presentation: ScheduleWeekPresentation
+    @Binding var selectedWeek: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .headline) private var weekIndicatorSize: CGFloat = 44
+
+    @ToolbarContentBuilder
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
+        }
+    }
+
+    private var weekSelector: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(presentation.pages, id: \.self) { week in
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { selectedWeek = week }
+                        } label: {
+                            Text(presentation.title(page: week))
+                                .font(.headline.bold())
+                                .foregroundStyle(selectedWeek == week ? Color.white : Color.primary)
+                                .frame(width: weekIndicatorSize, height: weekIndicatorSize)
+                                .background(selectedWeek == week ? AndroidParityPalette.brand : .clear, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("schedule.week.\(week)")
+                        .accessibilityLabel(presentation.accessibilityTitle(page: week))
+                        .accessibilityAddTraits(selectedWeek == week ? .isSelected : [])
+                        .id(week)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .onAppear { proxy.scrollTo(max(1, selectedWeek - 2), anchor: .leading) }
+            .onChange(of: selectedWeek) { _, week in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(max(1, week - 2), anchor: .leading) }
+            }
+        }
+    }
+}
+
+struct ScheduleWeekGrid: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let courses: [Course]
+    let presentation: ScheduleWeekPresentation
+    let currentDisplayWeek: Int
+    let currentWeekdayIndex: Int
+    let showAllCourses: Bool
+    @Binding var selectedWeek: Int
+    @Binding var selectedCourse: Course?
+    let date: (Int, Int) -> Date?
+
+    private var colorIndexes: [String: Int] {
+        var result: [String: Int] = [:]
+        for course in courses where result[course.name] == nil { result[course.name] = result.count }
+        return result
+    }
+
+    private let times = [
+        "08:00", "08:50", "09:50", "10:40", "11:30", "14:00", "14:50",
+        "15:50", "16:40", "17:30", "19:00", "19:50", "20:40"
+    ]
+
+    var body: some View {
+        TabView(selection: $selectedWeek) {
+            ForEach(presentation.pages, id: \.self) { week in
+                scheduleGrid(courses: courses, week: week)
+                    .tag(week)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(height: scheduleGridHeight)
+        .accessibilityIdentifier("schedule.week-pager")
+        .accessibilityValue(presentation.accessibilityTitle(page: selectedWeek))
+    }
+
+    private func scheduleGrid(courses: [Course], week: Int) -> some View {
+        GeometryReader { geometry in
+            let spacing: CGFloat = 4
+            let timeWidth: CGFloat = 40
+            let dayWidth = (geometry.size.width - timeWidth - spacing * 9) / 7
+            let displayed = visibleCourses(courses, week: week)
+            ZStack(alignment: .topLeading) {
+                grid(dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                if showAllCourses {
+                    ForEach(ScheduleOverviewLayout.groups(for: courses)) { group in
+                        overviewCourseGroupCard(
+                            group,
+                            dayWidth: dayWidth,
+                            spacing: spacing,
+                            timeWidth: timeWidth,
+                            week: week
+                        )
+                    }
+                } else {
+                    ForEach(displayed) { course in
+                        courseCard(
+                            course,
+                            dayWidth: dayWidth,
+                            spacing: spacing,
+                            timeWidth: timeWidth,
+                            week: week
+                        )
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .padding(4)
+        }
+        .frame(height: scheduleGridHeight)
+    }
+
+    private func grid(dayWidth: CGFloat, spacing: CGFloat, timeWidth: CGFloat, week: Int) -> some View {
+        VStack(spacing: spacing) {
+            HStack(spacing: spacing) {
+                Color.clear.frame(width: timeWidth, height: 64)
+                ForEach(presentation.weekdays, id: \.self) { weekday in
+                    VStack(spacing: 2) {
+                        Text(ScheduleWeekPresentation.weekdayTitle(weekday)).font(.caption.bold())
+                        Text(dateLabel(weekday: weekday, week: week)).font(.caption2).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("schedule.date.week.\(week).day.\(weekday)")
+                    }
+                    .frame(width: dayWidth, height: 64)
+                    .background(presentation.column(for: weekday) == currentWeekdayIndex && week == currentDisplayWeek ? AndroidParityPalette.primaryContainer(colorScheme) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            ForEach(Array(times.enumerated()), id: \.offset) { index, time in
+                HStack(spacing: spacing) {
+                    VStack(spacing: 1) {
+                        Text("\(index + 1)").font(.caption.bold())
+                        Text(time).androidScaledFont(size: 9, relativeTo: .caption2).foregroundStyle(.secondary)
+                    }
+                    .frame(width: timeWidth, height: 48)
+                    ForEach(0..<7, id: \.self) { _ in Color.clear.frame(width: dayWidth, height: 48) }
+                }
+            }
+        }
+    }
+
+    private func courseCard(
+        _ course: Course,
+        dayWidth: CGFloat,
+        spacing: CGFloat,
+        timeWidth: CGFloat,
+        week: Int
+    ) -> some View {
+        let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
+        let height = CGFloat(course.duration) * 48 + CGFloat(max(course.duration - 1, 0)) * spacing
+        return Button { selectedCourse = course } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(course.name).androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold).lineLimit(3)
+                Spacer(minLength: 0)
+                Text(active ? shortLocation(course.location) : "非本周")
+                    .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity)
+                    .padding(2)
+                    .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(.black)
+            }
+            .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
+            .padding(4)
+            .frame(width: dayWidth, height: height)
+            .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .offset(
+            x: timeWidth + spacing + CGFloat(presentation.column(for: course.weekday)) * (dayWidth + spacing),
+            y: 64 + spacing + CGFloat(course.startPeriod - 1) * (48 + spacing)
+        )
+        .accessibilityLabel("\(course.name)，\(course.location)，第\(course.startPeriod)节")
+        .accessibilityIdentifier(
+            ScheduleWeekNavigation.courseIdentifier(
+                courseID: course.courseID,
+                week: week,
+                selectedWeek: selectedWeek
+            )
+        )
+    }
+
+    private func overviewCourseGroupCard(
+        _ group: ScheduleOverviewGroup,
+        dayWidth: CGFloat,
+        spacing: CGFloat,
+        timeWidth: CGFloat,
+        week: Int
+    ) -> some View {
+        let height = CGFloat(group.duration) * 48 + CGFloat(max(group.duration - 1, 0)) * spacing
+        let cardHeight = max(1, (height - CGFloat(group.courses.count - 1)) / CGFloat(max(1, group.courses.count)))
+        return VStack(spacing: 1) {
+            ForEach(group.courses) { course in
+                let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
+                Button { selectedCourse = course } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(course.name)
+                            .androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold)
+                            .lineLimit(group.courses.count == 1 ? 3 : cardHeight >= 70 ? 2 : 1)
+                        Spacer(minLength: 0)
+                        if cardHeight >= 48 {
+                            Text(ScheduleTextFormatter.weekRange(for: course))
+                                .androidScaledFont(size: 9, relativeTo: .caption2, weight: .bold)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        if cardHeight >= 40 {
+                            Text(shortLocation(course.location))
+                                .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
+                                .lineLimit(group.courses.count == 1 ? 2 : 1)
+                                .frame(maxWidth: .infinity)
+                                .padding(2)
+                                .background(active ? Color.white.opacity(0.82) : Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(active ? .black : ScheduleInactiveCourseStyle.foreground(colorScheme))
+                        }
+                    }
+                    .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
+                    .padding(4)
+                    .frame(width: dayWidth, height: cardHeight)
+                    .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(course.name)，\(ScheduleTextFormatter.weekRange(for: course))，\(course.location)")
+                .accessibilityValue(active ? "本周" : "非本周")
+                .accessibilityIdentifier(
+                    ScheduleWeekNavigation.courseIdentifier(
+                        courseID: course.courseID,
+                        week: week,
+                        selectedWeek: selectedWeek
+                    )
+                )
+            }
+        }
+        .frame(width: dayWidth, height: height)
+        .offset(
+            x: timeWidth + spacing + CGFloat(presentation.column(for: group.weekday)) * (dayWidth + spacing),
+            y: 64 + spacing + CGFloat(group.startPeriod - 1) * (48 + spacing)
+        )
+    }
+
+    private func visibleCourses(_ courses: [Course], week: Int) -> [Course] {
+        courses.filter { $0.occurs(inWeek: presentation.teachingWeek(weekday: $0.weekday, page: week)) }
+    }
+
+    private func courseColor(_ name: String) -> Color {
+        let index = colorIndexes[name] ?? 0
+        let colors = [
+            Color(red: 182 / 255, green: 84 / 255, blue: 118 / 255),
+            Color(red: 181 / 255, green: 108 / 255, blue: 52 / 255),
+            Color(red: 145 / 255, green: 128 / 255, blue: 0 / 255),
+            Color(red: 62 / 255, green: 139 / 255, blue: 85 / 255),
+            Color(red: 76 / 255, green: 124 / 255, blue: 177 / 255),
+            Color(red: 80 / 255, green: 130 / 255, blue: 184 / 255),
+            Color(red: 112 / 255, green: 82 / 255, blue: 174 / 255)
+        ]
+        return colors[index % colors.count]
+    }
+
+    private func dateLabel(weekday: Int, week: Int) -> String {
+        guard let date = date(weekday, presentation.teachingWeek(weekday: weekday, page: week)) else { return "—" }
+        let components = ScheduleCalendar.campus.dateComponents([.month, .day], from: date)
+        return String(format: "%02d-%02d", components.month ?? 0, components.day ?? 0)
+    }
+
+    private var scheduleGridHeight: CGFloat { 64 + 13 * 52 + 24 }
+
+    private func shortLocation(_ location: String) -> String {
+        ScheduleTextFormatter.shortLocation(location)
+    }
+}
+
+struct CourseDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var contentHeight: CGFloat = 240
+    let course: Course
+    var edit: (() -> Void)? = nil
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(course.name)
+                        .font(.title2.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let edit { Button("编辑", action: edit).fixedSize().frame(minHeight: 44) }
+                    Button("完成") { dismiss() }
+                        .fixedSize()
+                        .frame(minHeight: 44)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("周\(weekdayName) · 第\(course.startPeriod)–\(course.endPeriod)节")
+                        .font(.headline)
+                    Text("第\(weekDescription)周")
+                        .font(.subheadline)
+                        .accessibilityIdentifier("schedule.course-detail.weeks")
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Divider()
+                metadata
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                ceil(geometry.size.height)
+            } action: { height in
+                contentHeight = height
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(max(180, contentHeight)), .large])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("schedule.course-detail")
+    }
+
+    @ViewBuilder
+    private var metadata: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 12) { metadataFields }
+        } else {
+            HStack(alignment: .top, spacing: 20) { metadataFields }
+        }
+    }
+
+    @ViewBuilder
+    private var metadataFields: some View {
+        detail("location", course.location, label: "地点", identifier: "location")
+        detail("person.crop.circle", course.teacher, label: "授课老师", identifier: "teacher")
+    }
+
+    private func detail(_ icon: String, _ text: String, label: String, identifier: String) -> some View {
+        Label {
+            Text(text.isEmpty ? "未提供" : text)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(.secondary)
+        }
+        .font(.body)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("\(label)：\(text.isEmpty ? "未提供" : text)")
+        .accessibilityIdentifier("schedule.course-detail.\(identifier)")
+    }
+
+    private var weekdayName: String {
+        let names = [1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "日"]
+        return names[course.weekday] ?? "未知"
+    }
+
+    private var weekDescription: String {
+        let weeks = course.activeWeeks
+        guard let first = weeks.first, let last = weeks.last else { return "未知" }
+        if first == last { return String(first) }
+        if zip(weeks, weeks.dropFirst()).allSatisfy({ $1 - $0 == 1 }) {
+            return "\(first)–\(last)"
+        }
+        return weeks.map(String.init).joined(separator: "、")
+    }
+}

@@ -38,6 +38,20 @@ class WidgetBundleTests(unittest.TestCase):
     def test_complete_unsigned_structure_passes(self):
         verifier.verify(self.app, False)
 
+    def test_local_schedule_does_not_ship_full_app_actions(self):
+        info = verifier.read_plist(self.app / "Info.plist")
+        info["CFBundleExecutable"] = "LocalSchedule"
+        (self.app / "Info.plist").write_bytes(plistlib.dumps(info))
+        (self.app / "binary").rename(self.app / "LocalSchedule")
+        for bundle in (self.app, self.widget):
+            (bundle / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps({
+                "NSPrivacyTracking": False, "NSPrivacyCollectedDataTypes": []
+            }))
+        with self.assertRaisesRegex(ValueError, "Unexpected app shortcuts"):
+            verifier.verify(self.app, False, local_schedule=True)
+        (self.app / "Metadata.appintents/extract.actionsdata").unlink()
+        verifier.verify(self.app, False, local_schedule=True)
+
     def test_appledouble_metadata_is_not_treated_as_an_extension(self):
         (self.widget.parent / "._AHUTongWidget.appex").write_bytes(b"AppleDouble metadata")
         verifier.verify(self.app, False)

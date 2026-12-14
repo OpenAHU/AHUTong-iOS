@@ -100,7 +100,7 @@ struct WeatherForecastDay: Codable, Equatable, Identifiable, Sendable {
     let humidity: Int?
     let precipitation: Double?
     let probabilityOfPrecipitation: Int?
-    let ultravioletIndex: Int?
+    let ultravioletIndex: Double?
     let sunrise: String?
     let sunset: String?
 
@@ -132,7 +132,7 @@ struct WeatherHourlyForecast: Codable, Equatable, Identifiable, Sendable {
     let feelsLike: Double?
     let visibility: Double?
     let probabilityOfPrecipitation: Int?
-    let ultravioletIndex: Int?
+    let ultravioletIndex: Double?
 
     var id: String { time ?? "\(weather ?? "unknown")-\(temperature ?? 0)" }
 

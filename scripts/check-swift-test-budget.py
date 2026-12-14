@@ -9,7 +9,8 @@ import sys
 root = Path(__file__).resolve().parents[1]
 count = sum(
     len(re.findall(r"^\s+func\s+test\w+\s*\(\s*\)", path.read_text(), re.MULTILINE))
-    for path in (root / "AHUTongTests").rglob("*.swift")
+    for suite in ("AHUTongTests", "LocalScheduleTests")
+    for path in (root / suite).rglob("*.swift")
 )
 print(f"Swift unit test methods: {count}/600 (UI, Rust and Python excluded)")
 if count > 600:

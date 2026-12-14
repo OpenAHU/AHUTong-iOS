@@ -41,7 +41,95 @@ packages:
     url: https://github.com/getsentry/sentry-apple-binaries.git
     exactVersion: 9.31.0
 
+targetTemplates:
+  LocalScheduleProduct:
+    platform: iOS
+    settings:
+      base:
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LOCAL_SCHEDULE"
+        AHUTONG_SCHEDULE_ID: com.openahu.ahutong
+        "AHUTONG_SCHEDULE_ID[sdk=iphonesimulator*]": com.openahu.ahutong.local
+        "AHUTONG_APP_GROUP[sdk=iphonesimulator*]": group.com.openahu.ahutong.local
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+    sources:
+      - path: AHUTong/Core/Models/Course.swift
+      - path: AHUTong/Core/Widget
+
 targets:
+  LocalSchedule:
+    templates: [LocalScheduleProduct]
+    type: application
+    sources:
+      - path: LocalSchedule
+      - path: AHUTong/App/AppTab.swift
+      - path: AHUTong/Core/DesignSystem
+        excludes: [AppToast.swift]
+      - path: AHUTong/Core/Networking/NetworkTransport.swift
+      - path: AHUTong/Features/Home/HomeDayViews.swift
+      - path: AHUTong/Features/Schedule/ScheduleWeekGrid.swift
+      - path: AHUTong/Features/Schedule/ScheduleWeekPresentation.swift
+      - path: AHUTong/Features/Tools/ToolCard.swift
+      - path: AHUTong/Features/PhoneBook
+      - path: AHUTong/Features/Weather/WeatherReport.swift
+      - path: AHUTong/Features/Weather/Data/WeatherModels.swift
+      - path: AHUTong/Features/Weather/Data/UAPIsWeatherRemote.swift
+      - path: AHUTong/Core/Models/Semester.swift
+      - path: AHUTong/Features/Schedule/Data/ExperienceScheduleDocument.swift
+      - path: AHUTong/Resources/Assets.xcassets
+    dependencies:
+      - target: LocalScheduleWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AHUTONG_SCHEDULE_ID)
+        INFOPLIST_FILE: LocalSchedule/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AHUTong/AHUTong.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    scheme:
+      testTargets:
+        - LocalScheduleTests
+        - LocalScheduleUITests
+
+  LocalScheduleWidget:
+    templates: [LocalScheduleProduct]
+    type: app-extension
+    sources:
+      - path: AHUTongWidget/PrivacyInfo.xcprivacy
+      - path: AHUTongWidget/AHUTongScheduleWidget.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AHUTONG_SCHEDULE_ID).widget
+        INFOPLIST_FILE: AHUTongWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AHUTongWidget/AHUTongWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  LocalScheduleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [LocalScheduleTests]
+    dependencies:
+      - target: LocalSchedule
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.openahu.ahutong.local.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  LocalScheduleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [LocalScheduleUITests]
+    dependencies:
+      - target: LocalSchedule
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.openahu.ahutong.local.uitests
+        GENERATE_INFOPLIST_FILE: YES
+
   AHUTong:
     type: application
     platform: iOS
