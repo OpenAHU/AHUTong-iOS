@@ -298,6 +298,9 @@ actor CampusAuthenticatedClient {
         let refreshRevision = await refreshCoordinator.revision(scope: scope)
         var request = URLRequest(url: url)
         request.httpMethod = method
+        // Use only the scoped jar below. URLSession must not independently
+        // accept Set-Cookie from a response we discard after a refresh.
+        request.httpShouldHandleCookies = false
         request.httpBody = body
         request.timeoutInterval = 30
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
@@ -315,7 +318,7 @@ actor CampusAuthenticatedClient {
         let redirectDelegate = followsRedirects ? nil : CampusRedirectBlockingDelegate()
         let (data, response) = try await session.diagnosticData(for: request, delegate: redirectDelegate)
         guard let response = response as? HTTPURLResponse else { throw CampusWebError.invalidResponse }
-        try await persistResponseCookies(response, for: response.url ?? url, existing: cookies)
+        try await refreshCoordinator.checkAccount(refreshRevision)
         let responseHeaders = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
             guard let key = item.key as? String else { return }
             result[key] = String(describing: item.value)
@@ -344,6 +347,7 @@ actor CampusAuthenticatedClient {
             // credentials were rejected. Preserve them for the next attempt.
             throw CampusWebError.unauthorized
         }
+        try await persistResponseCookies(response, for: response.url ?? url, scope: scope, observed: refreshRevision)
         let acceptedRedirect = !followsRedirects && (300..<400).contains(response.statusCode)
         guard (200..<300).contains(response.statusCode) || acceptedRedirect else {
             logger.notice("Campus web request failed status=\(response.statusCode) path=\(url.path)")
@@ -360,7 +364,7 @@ actor CampusAuthenticatedClient {
     private func persistResponseCookies(
         _ response: HTTPURLResponse,
         for url: URL,
-        existing: [CampusCookie]
+        scope: CampusSessionScope, observed: SessionRefreshCoordinator.Revision
     ) async throws {
         let fields = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
             guard let key = item.key as? String, let value = item.value as? String else { return }
@@ -369,11 +373,14 @@ actor CampusAuthenticatedClient {
         let received = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
         guard !received.isEmpty else { return }
 
-        var merged = existing
-        CampusCookieResponsePolicy.merge(received, into: &merged)
-        let json = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
-        try await campusAPI.initialize(cookiesJSON: json)
-        try await campusAPI.persistSessionCookies()
+        try await refreshCoordinator.updateCookies(scope: scope, observed: observed) { [campusAPI] in
+            let latest = try await campusAPI.cookiesFlat()
+            var merged = try JSONDecoder().decode([CampusCookie].self, from: Data(latest.utf8))
+            CampusCookieResponsePolicy.merge(received, into: &merged)
+            let json = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
+            try await campusAPI.initialize(cookiesJSON: json)
+            try await campusAPI.persistSessionCookies()
+        }
     }
 
 }

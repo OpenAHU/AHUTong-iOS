@@ -478,6 +478,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
     private func performLoad(
         mayRefreshSession: Bool
     ) async throws -> NetworkRechargeSnapshot {
+        let revision = await refreshCoordinator.revision()
         do {
             return try await performLoadOnce()
         } catch NetworkRechargeSafetyError.credentialsUnavailable
@@ -485,7 +486,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
             accessToken = nil
             sessionCookies = []
             do {
-                try await refreshCoordinator.refresh { [campusAPI] in
+                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
                     try await campusAPI.refreshSession(scope: .academic)
                 }
             } catch {

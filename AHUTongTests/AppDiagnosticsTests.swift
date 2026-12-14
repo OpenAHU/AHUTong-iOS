@@ -133,6 +133,10 @@ final class AppDiagnosticsTests: XCTestCase {
         XCTAssertEqual(DiagnosticFailure.classify(URLError(.notConnectedToInternet,
             userInfo: [NSURLErrorFailingURLStringErrorKey: "PRIVATE-URL"])), .network)
         XCTAssertEqual(DiagnosticFailure.classify(CampusCoreError.unauthorized), .sessionExpired)
+        XCTAssertEqual(DiagnosticFailure.classify(CampusCoreError.sessionRefreshDeferred), .deferred)
+        XCTAssertEqual(DiagnosticFailure.classify(CampusWebAuthenticationError.campusCardCaptchaRejected), .captchaRejected)
+        XCTAssertEqual(DiagnosticFailure.classify(CampusWebAuthenticationError.campusCardSchoolSessionMissing), .campusCardSessionMissing)
+        XCTAssertEqual(DiagnosticFailure.classify(URLError(.timedOut)), .timedOut)
         XCTAssertEqual(DiagnosticFailure.classify(CampusCoreError.campus("PRIVATE-RESPONSE")), .service)
     }
 

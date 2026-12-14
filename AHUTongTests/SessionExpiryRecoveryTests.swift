@@ -62,6 +62,23 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(RecoveryURLProtocol.state.count("/grade"), 2)
     }
 
+    func testLateExamExpiryUsesExistingAcademicRenewal() async throws {
+        let coordinator = SessionRefreshCoordinator()
+        RecoveryURLProtocol.state.reset(beforeExamExpiry: {
+            do {
+                try await coordinator.refresh(scope: .academic) {}
+            } catch {
+                XCTFail("Simulated renewal failed")
+            }
+        })
+        let (api, _, _, session) = try await makeAPI(coordinator: coordinator)
+        defer { session.invalidateAndCancel() }
+        let exams = try await api.exams()
+        XCTAssertEqual(exams.first?.course, "操作系统")
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/exam"), 2)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/init"), 0)
+    }
+
     func testSecondExpiredResponseDoesNotEraseCredentialsOrLoop() async throws {
         RecoveryURLProtocol.state.reset(alwaysExpired: true)
         let (api, store, credentials, session) = try await makeAPI()
@@ -116,7 +133,7 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(AcademicLoginFailurePolicy.error(for: "Invalid username or password"), .credentialsRejected)
     }
 
-    private func makeAPI() async throws -> (RustCampusCoreAPI, CampusSessionStore, CredentialStore, URLSession) {
+    private func makeAPI(coordinator: SessionRefreshCoordinator = SessionRefreshCoordinator()) async throws -> (RustCampusCoreAPI, CampusSessionStore, CredentialStore, URLSession) {
         let secure = InMemorySecureStore()
         let store = CampusSessionStore(secureStore: secure)
         let credentials = CredentialStore(secureStore: secure)
@@ -125,7 +142,7 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         let session = makeSession()
         let api = RustCampusCoreAPI(
             session: session, sessionStore: store, credentialStore: credentials,
-            refreshCoordinator: SessionRefreshCoordinator(),
+            refreshCoordinator: coordinator,
             authenticate: { _, credentials in
                 CampusWebAuthenticationResult(credentials: credentials, cookies: [
                     CampusCookie(name: "SESSION", value: "renewed-test-only", domain: "jw.ahu.edu.cn", path: "/", secure: true, httpOnly: true)
@@ -155,6 +172,17 @@ private final class RecoveryURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url else { return }
         let (status, body) = Self.state.response(for: url.path)
+        if url.path == "/exam", status == 401, let hook = Self.state.examHook() {
+            Task { @Sendable [self] in
+                await hook()
+                finish(url: url, status: status, body: body)
+            }
+        } else {
+            finish(url: url, status: status, body: body)
+        }
+    }
+
+    private func finish(url: URL, status: Int, body: String) {
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -168,9 +196,14 @@ private final class RecoveryResponseState: @unchecked Sendable {
     private var counts: [String: Int] = [:]
     private var alwaysExpired = false
     private var expiresValidation = false
-    func reset(alwaysExpired: Bool = false, expiresValidation: Bool = false) {
+    private var beforeExamExpiry: (@Sendable () async -> Void)?
+    func examHook() -> (@Sendable () async -> Void)? { lock.withLock { beforeExamExpiry } }
+
+    func reset(alwaysExpired: Bool = false, expiresValidation: Bool = false,
+               beforeExamExpiry: (@Sendable () async -> Void)? = nil) {
         lock.withLock {
             counts = [:]
+            self.beforeExamExpiry = beforeExamExpiry
             self.alwaysExpired = alwaysExpired
             self.expiresValidation = expiresValidation
         }

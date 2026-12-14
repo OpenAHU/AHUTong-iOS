@@ -53,6 +53,30 @@ final class SessionRefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(attemptCount, 1)
     }
 
+    func testResponseFromOldRevisionCannotOverwriteRenewedCookies() async throws {
+        let coordinator = SessionRefreshCoordinator()
+        let writes = SessionRefreshAttemptProbe()
+        let old = await coordinator.revision()
+        try await coordinator.refresh(observedRevision: old) {}
+        try await coordinator.updateCookies(scope: .academic, observed: old) { await writes.record() }
+        let current = await coordinator.revision()
+        try await coordinator.updateCookies(scope: .academic, observed: current) { await writes.record() }
+        let count = await writes.count()
+        XCTAssertEqual(count, 1)
+    }
+
+    func testOldAccountCannotTriggerRefreshAfterSignOut() async {
+        let coordinator = SessionRefreshCoordinator()
+        let old = await coordinator.revision()
+        await coordinator.accountChanged()
+        do {
+            try await coordinator.refresh(observedRevision: old) { XCTFail("Unexpected login") }
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
     func testNewRequestCanRefreshAgainAfterACompletedRefresh() async throws {
         let coordinator = SessionRefreshCoordinator()
         let attempts = SessionRefreshAttemptProbe()

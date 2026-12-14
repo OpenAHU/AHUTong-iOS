@@ -72,7 +72,11 @@ struct CampusFreeClassroomRemote: FreeClassroomRemote {
     private let baseURL = URL(string: "https://jw.ahu.edu.cn")!
 
     init(campusAPI: any CampusCoreAPI) {
-        client = CampusAuthenticatedClient(campusAPI: campusAPI)
+        self.init(client: CampusAuthenticatedClient(campusAPI: campusAPI))
+    }
+
+    init(client: CampusAuthenticatedClient) {
+        self.client = client
     }
 
     func buildings(campusID: Int) async throws -> [ClassroomBuilding] {
@@ -95,6 +99,7 @@ struct CampusFreeClassroomRemote: FreeClassroomRemote {
         let buildings = query.buildingIDs
         var collected: [FreeClassroomRoom] = []
         for buildingID in buildings {
+            try Task.checkCancellation()
             let request = FreeRoomRequest(
                 buildingId: String(buildingID),
                 campusId: String(query.campusID),
@@ -104,13 +109,15 @@ struct CampusFreeClassroomRemote: FreeClassroomRemote {
                     units: (query.units.isEmpty ? Array(1...13) : query.units).map { String($0) }
                 )
             )
-            let data = try await client.data(
+            // The room list is a read-only search, even though its filters use a POST body.
+            let response = try await client.response(
                 url: baseURL.appendingPathComponent("student/ws/room-borrow/free-list"),
                 method: "POST",
                 body: try JSONEncoder().encode(request),
-                contentType: "application/json"
+                contentType: "application/json",
+                retryPolicy: .safeRead
             )
-            collected += try JSONDecoder().decode(FreeRoomEnvelope.self, from: data).roomList
+            collected += try JSONDecoder().decode(FreeRoomEnvelope.self, from: response.data).roomList
         }
         return Dictionary(grouping: collected, by: \.id)
             .values

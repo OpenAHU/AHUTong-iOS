@@ -229,6 +229,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
 
     func cardQRCode() async throws -> String {
         guard let snapshot = try await sessionStore.load() else { throw CampusCoreError.credentialsUnavailable }
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         let payload = try await CampusCardQRRecovery.payload {
             try await self.firstPartyQRCode(expectedUser: snapshot.user)
         } fallback: {
@@ -239,7 +240,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         } refresh: {
             try Task.checkCancellation()
             guard (try await self.sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
-            try await self.refreshCoordinator.refresh(scope: .campusCard) { [self] in
+            try await self.refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [self] in
                 try await self.refreshSession(scope: .campusCard)
             }
         }
@@ -423,12 +424,14 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         timeout: TimeInterval = 60
     ) async throws -> Data {
         let retryPolicy = retryPolicy ?? .automatic(forHTTPMethod: method)
+        let revision = await refreshCoordinator.revision(scope: scope)
         do {
             let data = try await request(path: path, method: method, body: body, timeout: timeout)
+            try await refreshCoordinator.checkAccount(revision)
             try? await persistSessionCookies()
             return data
         } catch CampusCoreError.unauthorized {
-            try await refreshCoordinator.refresh(scope: scope) { [self] in
+            try await refreshCoordinator.refresh(scope: scope, observedRevision: revision) { [self] in
                 try await self.refreshSession(scope: scope)
             }
             guard retryPolicy.allowsAutomaticRetry else {
@@ -436,6 +439,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             }
             do {
                 let data = try await request(path: path, method: method, body: body, timeout: timeout)
+                try await refreshCoordinator.checkAccount(revision)
                 try? await persistSessionCookies()
                 return data
             } catch CampusCoreError.unauthorized {
