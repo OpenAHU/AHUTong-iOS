@@ -34,7 +34,6 @@ class SentrySymbolUploadTests(unittest.TestCase):
             self.assertEqual(args, ["debug-files", "upload", "--org", "ratatoskr", "--project", "ahutong-ios",
                                     "--wait", str(dsym)])
             self.assertNotIn("fixture-private-token", arguments.read_text() + result.stdout + result.stderr)
-            self.assertNotIn("--include-sources", args)
 
     def test_configured_upload_fails_if_symbols_are_missing(self):
         with tempfile.TemporaryDirectory() as directory:

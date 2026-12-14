@@ -38,9 +38,7 @@ final class WeatherRepositoryTests: XCTestCase {
                 .queryItems?.map(\.name) ?? []
         )
 
-        XCTAssertFalse(names.contains("city"))
-        XCTAssertFalse(names.contains("adcode"))
-        XCTAssertTrue(names.contains("forecast"))
+        XCTAssertEqual(names, ["extended", "indices", "forecast", "hourly", "lang"])
     }
 
     @MainActor
@@ -80,10 +78,8 @@ final class WeatherRepositoryTests: XCTestCase {
         do {
             _ = try await repository.load(query: .city("北京"))
             XCTFail("Another city's cache must not be reused")
-        } catch is WeatherRemoteStub.Failure {
-            XCTAssertTrue(true)
         } catch {
-            XCTFail("Unexpected error: \(error)")
+            XCTAssertTrue(error is WeatherRemoteStub.Failure)
         }
     }
 
