@@ -49,7 +49,8 @@ targetTemplates:
         MARKETING_VERSION: 1.0.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LOCAL_SCHEDULE"
-        AHUTONG_SCHEDULE_ID: com.openahu.ahutong
+        AHUTONG_SCHEDULE_ID: org.openahu.ahutong
+        AHUTONG_APP_GROUP: group.$(AHUTONG_SCHEDULE_ID).shared
         "AHUTONG_SCHEDULE_ID[sdk=iphonesimulator*]": com.openahu.ahutong.local
         "AHUTONG_APP_GROUP[sdk=iphonesimulator*]": group.com.openahu.ahutong.local
         CODE_SIGN_STYLE: Automatic
