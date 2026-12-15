@@ -334,7 +334,7 @@ struct ScheduleView: View {
             AndroidScreen {
                 ScrollView(.vertical) {
                     content
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                         .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)

@@ -214,7 +214,6 @@ struct ScheduleWeekGrid: View {
                     }
                 }
             }
-            .padding(.top, 8)
             .padding(4)
         }
         .frame(height: scheduleGridHeight)
