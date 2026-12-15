@@ -46,11 +46,14 @@ enum CampusExamLocationFormatter {
 final class ExamViewModel: ObservableObject {
     @Published private(set) var state: LoadableState<[CampusExam]> = .idle
     @Published private(set) var refreshMessage: String?
+    @Published private(set) var isRefreshing = false
     private let api: any CampusCoreAPI
     private let cache: JSONStore<[CampusExam]>
+    let predictions: ExamPredictionModel
 
     init(api: any CampusCoreAPI, userID: String, store: any DataStore = AppPersistence.migratingFileCache()) {
         self.api = api
+        predictions = ExamPredictionModel(source: OfficialExamPredictionSource(api: api), userID: userID, store: store)
         cache = JSONStore(
             store: UserScopedStore(store: store, userID: userID),
             key: "exams.v1"
@@ -58,7 +61,10 @@ final class ExamViewModel: ObservableObject {
     }
 
     func load(demo: Bool = false) async {
-        state = .loading
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if state.value == nil { state = .loading }
         refreshMessage = nil
         if demo {
             switch DemoDataState.current {
@@ -71,12 +77,13 @@ final class ExamViewModel: ObservableObject {
             }
             return
         }
-        let cached = try? await cache.load()
-        if let cached { state = cached.isEmpty ? .empty : .loaded(cached) }
+        let cached = (try? await cache.load()) ?? state.value
+        if let cached, state.value == nil { state = cached.isEmpty ? .empty : .loaded(cached) }
         do {
             let exams = try await api.exams()
-            try await cache.save(exams)
+            try Task.checkCancellation()
             state = exams.isEmpty ? .empty : .loaded(exams)
+            try? await cache.save(exams)
         } catch {
             if cached == nil {
                 state = .failed(AppErrorState(error: error, route: "examview"))
@@ -116,6 +123,7 @@ struct ExamView: View {
     @State private var query = ""
     @State private var isSearching = false
     @State private var showsFinishedExams = false
+    @State private var showsPredictions = false
 
     init(appModel: AppModel) {
         let userID = if case let .authenticated(user) = appModel.sessionState { user.studentID } else { "demo" }
@@ -150,9 +158,16 @@ struct ExamView: View {
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $query, isPresented: $isSearching, prompt: "搜索课程名称")
         .toolbar {
-            RefreshToolbar("刷新考试", disabled: model.state.isLoading) {
+            RefreshToolbar("刷新考试", disabled: model.isRefreshing, action: {
                 await model.load(demo: isDemo)
+            }) { refresh in
+                Button("考试预测", systemImage: "calendar.badge.clock") { showsPredictions = true }
+                    .accessibilityIdentifier("exams.prediction")
+                refresh
             }
+        }
+        .navigationDestination(isPresented: $showsPredictions) {
+            ExamPredictionView(model: model.predictions, exams: model)
         }
         .task { await model.load(demo: isDemo) }
         .refreshable { await model.load(demo: isDemo) }
@@ -175,7 +190,11 @@ struct ExamView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 120)
         case .empty:
-            emptyText("目前没有任何考试")
+            VStack(spacing: 10) {
+                Text("目前没有任何考试").foregroundStyle(.secondary)
+                Button("查看考试预测", systemImage: "calendar.badge.clock") { showsPredictions = true }
+                    .componentButton()
+            }.padding(.vertical, 72)
         case let .failed(error):
             VStack(spacing: 20) {
                 Text(error.message).foregroundStyle(.red).multilineTextAlignment(.center)

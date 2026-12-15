@@ -264,6 +264,30 @@ final class ToolsUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["设置"].isHittable)
     }
 
+    func testExamPredictionShowsOfficialAndMultipleBatches() {
+        let app = launch(arguments: ["-appearance.mode", "light"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        XCTAssertTrue(app.buttons["exams.prediction"].waitForExistence(timeout: 4))
+        capture(app, name: "prediction-entry")
+        app.buttons["exams.prediction"].tap()
+        let formal = app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch
+        XCTAssertTrue(formal.waitForExistence(timeout: 5))
+        XCTAssertTrue(formal.label.contains("已出正式安排"))
+        XCTAssertTrue(formal.label.contains("09:00"))
+        XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.数据结构"].firstMatch.label.contains("多批次"))
+        capture(app, name: "prediction-results")
+    }
+
+    func testPredictionsRemainReachableBeforeExamPublication() {
+        let app = launch(arguments: ["--demo-state=empty", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        app.buttons["查看考试预测"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch.waitForExistence(timeout: 5))
+        capture(app, name: "prediction-unpublished")
+    }
+
     func testCalendarLoadingIsCenteredInContentArea() {
         let app = launch(arguments: ["--demo-state=loading"])
         defer { app.terminate() }
