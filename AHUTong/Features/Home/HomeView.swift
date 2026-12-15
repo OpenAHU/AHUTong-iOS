@@ -589,7 +589,7 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
         }
         .padding(16)
-        .background(AndroidParityPalette.raisedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 32))
+        .componentSurface(32, fill: AndroidParityPalette.raisedSurface(colorScheme))
         .padding(.horizontal, 12)
         .padding(.bottom, 88)
     }
@@ -621,7 +621,7 @@ private struct HomeWidgetCard: View {
         }
         .padding(8)
         .frame(width: 96, height: 88)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+        .componentSurface(18, fill: Color.primary.opacity(0.055))
     }
 }
 

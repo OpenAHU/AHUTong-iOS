@@ -1,0 +1,90 @@
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var componentGlass = false
+}
+
+extension View {
+    func componentSurface(_ radius: CGFloat, fill: Color, tint: Color? = nil, border: Bool = false) -> some View {
+        modifier(ComponentSurface(radius: radius, fill: fill, tint: tint, border: border))
+    }
+
+    func componentButton(prominent: Bool = false) -> some View {
+        modifier(ComponentButton(prominent: prominent))
+    }
+}
+
+private struct ComponentSurface: ViewModifier {
+    @Environment(\.componentGlass) private var enabled
+    let radius: CGFloat
+    let fill: Color
+    let tint: Color?
+    let border: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(iOS 26, *), enabled {
+            content.glassEffect(.regular.tint(tint), in: shape)
+        } else {
+            content.background(fill, in: shape).overlay {
+                if border { shape.strokeBorder(Color(uiColor: .separator).opacity(0.5)).allowsHitTesting(false) }
+            }
+        }
+    }
+}
+
+private struct ComponentButton: ViewModifier {
+    @Environment(\.componentGlass) private var enabled
+    let prominent: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *), enabled {
+            if prominent { content.buttonStyle(.glassProminent) }
+            else { content.buttonStyle(.glass) }
+        } else if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+    }
+}
+
+// Let the native list clip rows to its section shape and keep its swipe actions.
+private struct GlassRows: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.listRowBackground(ComponentRowBackground())
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 26, *)
+private struct ComponentRowBackground: View {
+    @Environment(\.componentGlass) private var enabled
+
+    var body: some View {
+        if enabled {
+            Color.clear.glassEffect(.regular, in: Rectangle())
+        } else {
+            Color(uiColor: .secondarySystemGroupedBackground)
+        }
+    }
+}
+
+struct ComponentList<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        List { content.modifier(GlassRows()) }
+    }
+}
+
+struct ComponentForm<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Form { content.modifier(GlassRows()) }
+    }
+}

@@ -23,7 +23,7 @@ struct CardBillingView: View {
         }
     }
     var body: some View {
-        List {
+        ComponentList {
             Section {
                 if let summary = model.summary {
                     LabeledContent("支出", value: summary.expenses.map(CardBill.money) ?? "—")
@@ -72,7 +72,7 @@ struct CardBillingView: View {
         }
         .sheet(isPresented: $showsFilters) {
             NavigationStack {
-                Form {
+                ComponentForm {
                     Toggle("全部时间", isOn: $allTime)
                     if !allTime { DatePicker("月份内任一天", selection: $month, in: ...Date(), displayedComponents: .date) }
                     Section("金额（元）") {
@@ -91,7 +91,7 @@ struct CardBillingView: View {
 private struct CardBillDetailView: View {
     let bill: CardBill
     var body: some View {
-        Form {
+        ComponentForm {
             LabeledContent("金额", value: CardBill.money(bill.tranamt))
             LabeledContent("方向", value: bill.isExpense ? "支出" : "收入")
             LabeledContent("商户", value: bill.merchant)
@@ -114,7 +114,7 @@ private struct CardBillingStatsView: View {
         _model = StateObject(wrappedValue: CardBillingViewModel(remote: OfficialCardBillingRemote(api: api)))
     }
     var body: some View {
-        List {
+        ComponentList {
             if let report = model.analytics {
                 Section(range.map { "\($0.from) 至 \($0.to)" } ?? "服务器当月") {
                     LabeledContent("总支出", value: CardBill.money(report.expense))

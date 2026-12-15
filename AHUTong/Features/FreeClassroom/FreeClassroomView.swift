@@ -260,7 +260,7 @@ struct FreeClassroomView: View {
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .componentButton(prominent: true)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             .disabled(model.buildingsLoading || model.rooms.isLoading || model.buildings.isEmpty)
@@ -269,7 +269,7 @@ struct FreeClassroomView: View {
                 withAnimation { collapsed.toggle() }
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.bordered)
+            .componentButton()
             .buttonBorderShape(.capsule)
             .controlSize(.large)
         }
@@ -307,7 +307,7 @@ struct FreeClassroomView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
-                        .background(AndroidParityPalette.background(colorScheme), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .componentSurface(20, fill: AndroidParityPalette.background(colorScheme))
                     }
                 }
             }

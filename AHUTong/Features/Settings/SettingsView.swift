@@ -20,8 +20,13 @@ struct SettingsView: View {
     @State private var showsPrivacyConsent = false
 
     var body: some View {
-        Form {
-            Section { appCard.listRowInsets(EdgeInsets()) }
+        ComponentForm {
+            Section {
+                appCard
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             Section("账户信息") { accountCard }
             Section {
                 NavigationLink(value: SettingsRoute.preferences) { Label("偏好设置", systemImage: "slider.horizontal.3") }
@@ -125,21 +130,22 @@ struct SettingsView: View {
     }
 
     private var appCard: some View {
-        AndroidCard(radius: 32, background: AndroidParityPalette.primaryContainer(colorScheme)) {
-            HStack(spacing: 16) {
-                Image("AppMark")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 72, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                VStack(alignment: .leading) {
-                    Text("安大通").font(.title2)
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0").font(.headline)
-                }
-                Spacer()
+        HStack(spacing: 16) {
+            Image("AppMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("安大通").font(.title2)
+                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+                    .font(.headline).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 24).padding(.vertical, 16)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 24).padding(.vertical, 16)
+
+        .componentSurface(26, fill: AndroidParityPalette.primaryContainer(colorScheme))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings.app-card")
     }
@@ -360,6 +366,7 @@ private struct AndroidPreferencesView: View {
     @AppStorage("notifications.course-reminders") private var reminders = false
     @AppStorage("notifications.live-activity") private var liveActivity = false
     @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @AppStorage private var prefersCMB: Bool
     @State private var showsCustomColor = false
     @State private var showsPrivacyConsent = false
@@ -381,7 +388,7 @@ private struct AndroidPreferencesView: View {
     }
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section("隐私与登录") {
                 preferenceToggle(
                     title: "保存登录信息并自动续期",
@@ -444,7 +451,11 @@ private struct AndroidPreferencesView: View {
                 }
             }
 
-            Section {
+            Section("外观") {
+                if #available(iOS 26, *) {
+                    preferenceToggle(title: "组件优化", detail: "为卡片、按钮和列表使用液态玻璃",
+                                     isOn: $componentOptimization, identifier: "preferences.component-optimization")
+                }
                 NavigationLink { BackgroundSettingsView() } label: {
                     Label("背景", systemImage: "photo")
                 }
@@ -580,10 +591,10 @@ private struct PrivacyConsentSheet: View {
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 12) {
                     Button(accept == nil ? "关闭" : "取消") { dismiss() }
-                        .buttonStyle(.bordered)
+                        .componentButton()
                     if let accept {
                         Button("同意并去登录", action: accept)
-                            .buttonStyle(.borderedProminent)
+                            .componentButton(prominent: true)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -675,7 +686,7 @@ private struct ThirdPartyLicensesView: View {
                                     .foregroundStyle(AndroidParityPalette.systemTheme)
                             }
                             .padding(16)
-                            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 16))
+                            .componentSurface(16, fill: AndroidParityPalette.surface(colorScheme))
                         }
                         .buttonStyle(PressFeedbackStyle(cornerRadius: 16))
                         .padding(.horizontal, 16)

@@ -213,14 +213,14 @@ struct LostFoundView: View {
                 HStack {
                     Text("共 \(model.filteredItems.count) 条记录").font(.headline)
                     Spacer()
-                    Button("管理我的帖子") { showMyPosts = true }.buttonStyle(.bordered)
+                    Button("管理我的帖子") { showMyPosts = true }.componentButton()
                 }
                 .padding(.horizontal, 24)
                 if model.needsCampusLogin {
                     Button(model.isLoggingIntoCampus ? "正在连接…" : "重试连接校园服务") {
                         Task { await model.loginCampusService() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .componentButton(prominent: true)
                     .disabled(model.isLoggingIntoCampus)
                     .accessibilityIdentifier("lost-found.login-campus-service")
                 }
@@ -229,7 +229,7 @@ struct LostFoundView: View {
                     Button { Task { await model.loadMore() } } label: {
                         if model.isLoadingMore { ProgressView() } else { Text("加载更多") }
                     }
-                    .buttonStyle(.bordered)
+                    .componentButton()
                     .disabled(model.isLoadingMore)
                 } else if model.isLoadingMore {
                     ProgressView().padding(24)
@@ -247,9 +247,8 @@ struct LostFoundView: View {
         .searchable(text: $model.searchQuery, prompt: "搜索帖子或联系人")
         .refreshable { await model.load() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新帖子", systemImage: "arrow.clockwise") { Task { await model.load() } }
-                    .disabled(model.state.isLoading)
+            RefreshToolbar("刷新帖子", disabled: model.state.isLoading) {
+                await model.load()
             }
         }
         .task { await model.load() }
@@ -315,8 +314,7 @@ struct LostFoundView: View {
 
     @ViewBuilder
     private var publishButton: some View {
-        if #available(iOS 26, *) { publishAction.buttonStyle(.glassProminent) }
-        else { publishAction.buttonStyle(.borderedProminent) }
+        publishAction.componentButton(prominent: true)
     }
 
     @ViewBuilder
@@ -332,7 +330,7 @@ struct LostFoundView: View {
             ContentUnavailableView {
                 Label("加载失败", systemImage: "wifi.exclamationmark")
             } description: { Text(error.message) } actions: {
-                Button("重试") { Task { await model.load() } }.buttonStyle(.bordered)
+                Button("重试") { Task { await model.load() } }.componentButton()
             }
             .accessibilityIdentifier("lost-found.error")
         case .loaded:
@@ -392,7 +390,7 @@ private struct LostFoundDetailView: View {
     @State private var selectedImageIndex: Int?
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section {
                 Text(item.title).textSelection(.enabled)
             }
@@ -484,7 +482,7 @@ private struct LostFoundPublishView: View {
     @State private var draft = LostFoundPublishDraft()
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section("帖子类型") {
                 Picker("帖子类型", selection: $draft.state) {
                     Text("失物招领").tag(1)
@@ -549,7 +547,7 @@ private struct LostFoundMyPostsView: View {
     @State private var pendingDelete: LostFoundItem?
 
     var body: some View {
-        List {
+        ComponentList {
             switch model.myPostsState {
             case .idle, .loading:
                 ProgressView("加载我的帖子…")
@@ -561,7 +559,7 @@ private struct LostFoundMyPostsView: View {
                 } description: {
                     Text(error.message)
                 } actions: {
-                    Button("重试") { Task { await model.loadMyPosts() } }.buttonStyle(.bordered)
+                    Button("重试") { Task { await model.loadMyPosts() } }.componentButton()
                 }
             case let .loaded(items):
                 ForEach(items) { item in

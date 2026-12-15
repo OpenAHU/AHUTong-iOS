@@ -281,7 +281,7 @@ struct CampusCardPanel: View {
             }
         }
         .frame(height: showsQRCode ? expandedHeight : 140, alignment: .top)
-        .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.86), value: showsQRCode)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: expandedHeight)

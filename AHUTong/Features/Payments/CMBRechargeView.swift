@@ -450,7 +450,7 @@ struct CMBRechargeView: View {
                     webState.resetForLoad()
                     Task { await session.prepare() }
                 }
-                .buttonStyle(.borderedProminent)
+                .componentButton(prominent: true)
                 .accessibilityIdentifier("payment.cmb.retry")
             }
             .frame(maxWidth: .infinity, alignment: .leading)

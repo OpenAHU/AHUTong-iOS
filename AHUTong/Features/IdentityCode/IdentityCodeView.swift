@@ -19,7 +19,7 @@ struct IdentityCodeView: View {
                 ContentUnavailableView {
                     Label("无法打开身份码", systemImage: "qrcode")
                 } description: { Text("请稍后重试，或在淘宝中打开菜鸟驿站身份码。") }
-                actions: { Button("重试") { Task { await open() } }.buttonStyle(.borderedProminent) }
+                actions: { Button("重试") { Task { await open() } }.componentButton(prominent: true) }
             } else { ProgressView("正在打开身份码…") }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

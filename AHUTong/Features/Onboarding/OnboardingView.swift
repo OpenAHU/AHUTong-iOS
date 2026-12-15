@@ -203,10 +203,7 @@ private struct AndroidAgreementDialog: View {
             .zIndex(1)
         }
         .padding(24)
-        .background(
-            AndroidParityPalette.surface(colorScheme),
-            in: RoundedRectangle(cornerRadius: 32, style: .continuous)
-        )
+        .componentSurface(32, fill: AndroidParityPalette.surface(colorScheme))
     }
 }
 
@@ -217,14 +214,12 @@ private struct AndroidAgreementButton: View {
 
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AndroidParityPalette.primaryContainer(colorScheme))
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.primary)
                 .frame(width: 88, height: 56)
-                .overlay {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(Color.primary)
-                }
+                .componentSurface(16, fill: AndroidParityPalette.primaryContainer(colorScheme),
+                                  tint: AndroidParityPalette.primaryContainer(colorScheme))
         }
         .buttonStyle(.plain)
     }

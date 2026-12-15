@@ -18,10 +18,9 @@ struct WeatherView: View {
             .searchable(text: $cityQuery, isPresented: $isSearchActive, prompt: "输入城市名，如 合肥")
             .onSubmit(of: .search, search)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                RefreshToolbar("刷新天气", disabled: model.isRefreshing, action: { await model.refresh() }) { refresh in
                     Button("天气设置", systemImage: "gearshape") { showSettings = true }
-                    Button("刷新天气", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
-                        .disabled(model.isRefreshing)
+                    refresh
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -50,7 +49,7 @@ struct WeatherView: View {
         case let .failed(error):
             VStack(spacing: 16) {
                 Text(error.message).foregroundStyle(AndroidParityPalette.error).multilineTextAlignment(.center)
-                Button("重试") { Task { await model.refresh() } }.buttonStyle(.borderedProminent)
+                Button("重试") { Task { await model.refresh() } }.componentButton(prominent: true)
             }
             .padding(32)
             Spacer()

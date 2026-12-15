@@ -142,7 +142,7 @@ struct HomeDayCourses: View {
 
     var body: some View {
         Button(action: onOpenSchedule) {
-            AndroidCard(radius: 32, background: AndroidParityPalette.surface(colorScheme)) {
+            AndroidCard(radius: 32) {
                 let states = HomeCourseTimeline.states(
                     for: todayCourses,
                     now: referenceDate
@@ -229,7 +229,7 @@ struct HomeTextWidgetCard: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 16)
-            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
             .rotationEffect(.degrees(isEditing ? -0.7 : 0))
     }
 }
@@ -294,7 +294,7 @@ struct CompactHomeWeatherCard: View {
         }
         .padding(.horizontal, 10)
         .frame(minWidth: 154, maxWidth: 178, minHeight: 44, maxHeight: 44)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+        .componentSurface(18, fill: Color.primary.opacity(0.055))
     }
 }
 

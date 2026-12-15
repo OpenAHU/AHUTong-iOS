@@ -283,11 +283,8 @@ final class ScheduleViewModel: ObservableObject {
     ]
 }
 
-enum ScheduleHeaderAction { case currentWeek, settings, refresh }
-
 struct ScheduleView: View {
     private let appModel: AppModel
-    @Binding private var headerAction: ScheduleHeaderAction?
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: ScheduleViewModel
     @State private var selectedWeek = 1
@@ -307,9 +304,8 @@ struct ScheduleView: View {
         return presentation.clamped(presentation.page(teachingWeek: model.currentWeek, weekday: weekday))
     }
 
-    init(appModel: AppModel, headerAction: Binding<ScheduleHeaderAction?>) {
+    init(appModel: AppModel) {
         self.appModel = appModel
-        _headerAction = headerAction
         let userID: String
         let accessMode: ScheduleAccessMode
         switch appModel.sessionState {
@@ -344,22 +340,25 @@ struct ScheduleView: View {
                 .scrollIndicators(.hidden)
                 .accessibilityIdentifier("schedule.scroll")
             }
-            .toolbar { ScheduleWeekToolbar(weekWidth: max(100, geometry.size.width - 184),
-                presentation: presentation, selectedWeek: $selectedWeek) }
+            .toolbar {
+                ScheduleWeekToolbar(weekWidth: max(100, geometry.size.width - 184),
+                                    presentation: presentation, selectedWeek: $selectedWeek)
+                RefreshToolbar("刷新课表", disabled: model.state.isLoading, action: {
+                    await model.refresh(previewNext: previewNextSemester)
+                }) { refresh in
+                    Button("回到当前周", systemImage: "location") {
+                        if previewNextSemester { previewNextSemester = false }
+                        else { withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = currentDisplayWeek } }
+                    }
+                    .accessibilityIdentifier("schedule.action.回到当前周")
+                    Button("课表设置", systemImage: "gearshape") { showSettings = true }
+                        .accessibilityIdentifier("schedule.settings")
+                    refresh.accessibilityIdentifier("schedule.refresh")
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .onChange(of: headerAction) { _, action in
-            guard let action else { return }
-            headerAction = nil
-            switch action {
-            case .currentWeek:
-                if previewNextSemester { previewNextSemester = false }
-                else { withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = currentDisplayWeek } }
-            case .settings: showSettings = true
-            case .refresh: Task { await model.refresh(previewNext: previewNextSemester) }
-            }
-        }
         .task(id: previewNextSemester) {
             if loadedSemesterPreview != previewNextSemester {
                 selectedWeek = 1
@@ -505,7 +504,7 @@ private struct ScheduleSettingsView: View {
                                   identifier: "schedule.settings.next-semester", isOn: $previewNextSemester)
                     if isExperienceMode {
                         Button("导入课表 JSON", systemImage: "square.and.arrow.down", action: importAction)
-                            .buttonStyle(.bordered)
+                            .componentButton()
                             .accessibilityIdentifier("schedule.settings.import")
                         WidgetScheduleCopyView(appModel: appModel)
                     }

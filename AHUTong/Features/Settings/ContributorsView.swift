@@ -99,7 +99,7 @@ struct ContributorsView: View {
                                 Text(entry.description).font(.subheadline).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(24)
-                            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 24))
+                            .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
                         }
                         .buttonStyle(PressFeedbackStyle(cornerRadius: 24))
                         .padding(.horizontal, 16)

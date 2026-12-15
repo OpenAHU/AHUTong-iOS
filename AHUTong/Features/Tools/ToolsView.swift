@@ -45,7 +45,7 @@ struct ToolsView: View {
                             .font(.subheadline)
                             .frame(maxWidth: .infinity, minHeight: 36)
                     }
-                    .buttonStyle(.bordered)
+                    .componentButton()
                     .buttonBorderShape(.roundedRectangle(radius: 16))
                     .accessibilityIdentifier("tools.widget-add")
                 }
@@ -66,7 +66,7 @@ struct ToolsView: View {
 
     private var widgetGuide: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 Section {
                     Label("长按主屏幕空白处", systemImage: "hand.tap")
                     Label("点击“编辑”或“+”", systemImage: "plus.circle")
@@ -133,7 +133,7 @@ struct WidgetScheduleCopyView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("复制后长按桌面上的安大通课表，选择「编辑小组件」，粘贴到「课表码」。")
             Button("复制课表码") { isCopying = true }
-                .buttonStyle(.bordered)
+                .componentButton()
                 .disabled(isCopying)
                 .accessibilityIdentifier("tools.widget-guide.copy")
             if let copyMessage {

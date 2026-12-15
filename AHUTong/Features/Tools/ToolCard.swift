@@ -18,12 +18,7 @@ struct ToolCard<Icon: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator).opacity(0.5), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .componentSurface(18, fill: Color(uiColor: .secondarySystemGroupedBackground), border: true)
         .contentShape(.rect(cornerRadius: 18))
     }
 }

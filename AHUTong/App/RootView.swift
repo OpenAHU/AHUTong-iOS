@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @State private var selectedTab: AppTab = .home
     @StateObject private var onboardingModel: OnboardingViewModel
     @StateObject private var appModel: AppModel
@@ -18,7 +19,6 @@ struct RootView: View {
     @State private var toolsPath = NavigationPath()
     @State private var toolsSearchText = ""
     @State private var toolsSearchPresented = false
-    @State private var scheduleHeaderAction: ScheduleHeaderAction?
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
@@ -93,6 +93,7 @@ struct RootView: View {
         .environmentObject(toastCenter)
         .fullScreenCover(isPresented: $showsScanner, onDismiss: handleShortcutRequest) { ScanView() }
         .defaultAppStorage(AppRuntime.sessionDefaults)
+        .environment(\.componentGlass, componentOptimization)
         .overlay { AppToastOverlay(center: toastCenter) }
         .task {
             let isolated = AppRuntime.usesIsolatedUITestStorage
@@ -217,26 +218,15 @@ struct RootView: View {
 
     @ToolbarContentBuilder
     private func rootToolbar(for tab: AppTab) -> some ToolbarContent {
-        if (tab == .schedule || tab == .tools), navigationPath(for: tab).wrappedValue.isEmpty {
-            // Both native bars receive the same update during the tab transition.
-            // UIKit can then animate its glass group instead of crossfading two unrelated groups.
+        if tab == .tools, selectedTab == .tools, toolsPath.isEmpty {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if selectedTab == .schedule {
-                    Button("回到当前周", systemImage: "location") { scheduleHeaderAction = .currentWeek }
-                        .accessibilityIdentifier("schedule.action.回到当前周")
-                    Button("课表设置", systemImage: "gearshape") { scheduleHeaderAction = .settings }
-                        .accessibilityIdentifier("schedule.settings")
-                    Button("刷新课表", systemImage: "arrow.clockwise") { scheduleHeaderAction = .refresh }
-                        .accessibilityIdentifier("schedule.refresh")
-                } else if selectedTab == .tools {
-                    Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
-                        .accessibilityIdentifier("tools.scan")
-                    Button("编辑首页", systemImage: "square.grid.2x2") {
-                        AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
-                        selectedTab = .home
-                    }
-                    .accessibilityIdentifier("tools.edit-home")
+                Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
+                    .accessibilityIdentifier("tools.scan")
+                Button("编辑首页", systemImage: "square.grid.2x2") {
+                    AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
+                    selectedTab = .home
                 }
+                .accessibilityIdentifier("tools.edit-home")
             }
         }
     }
@@ -278,7 +268,7 @@ struct RootView: View {
                 selectedTab = .schedule
             }
         case .schedule:
-            ScheduleView(appModel: appModel, headerAction: $scheduleHeaderAction)
+            ScheduleView(appModel: appModel)
         case .tools:
             ToolsView(appModel: appModel, searchText: $toolsSearchText, searchPresented: $toolsSearchPresented, onOpenSchedule: {
                 selectedTab = .schedule

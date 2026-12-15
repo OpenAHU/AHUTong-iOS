@@ -59,6 +59,11 @@ final class AppShellUITests: XCTestCase {
         defer { app.terminate() }
         openTool("tools.grade", app: app)
         XCTAssertTrue(app.descendants(matching: .any)["grades.screen"].waitForExistence(timeout: 5))
+        let refresh = app.navigationBars.buttons["刷新成绩"]
+        XCTAssertTrue(refresh.isHittable)
+        refresh.tap()
+        capture("grade-refresh", app: app)
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 3))
         capture("route-Grades", app: app)
     }
 
@@ -546,10 +551,19 @@ final class AppShellUITests: XCTestCase {
         let quickAmount = app.buttons["payment.network.quick-amount"].firstMatch
         XCTAssertTrue(quickAmount.waitForExistence(timeout: 4))
         scrollUpUntilHittable(quickAmount, app: app)
+        let amounts = app.buttons.matching(identifier: "payment.network.quick-amount").allElementsBoundByIndex
+        XCTAssertEqual(amounts.count, 5)
+        for item in amounts {
+            XCTAssertEqual(item.frame.width, quickAmount.frame.width, accuracy: 1)
+            XCTAssertEqual(item.frame.midY, quickAmount.frame.midY, accuracy: 1)
+        }
         quickAmount.tap()
+        XCTAssertTrue(quickAmount.isSelected)
         let continueButton = app.buttons["payment.network.continue"]
         XCTAssertTrue(continueButton.waitForExistence(timeout: 4))
         scrollUpUntilHittable(continueButton, app: app)
+        XCTAssertLessThanOrEqual(continueButton.frame.maxY, app.tabBars.firstMatch.frame.minY + 1)
+        capture("network-glass-buttons", app: app)
         continueButton.tap()
         let networkPassword = app.secureTextFields["payment.network.password"]
         XCTAssertTrue(networkPassword.waitForExistence(timeout: 3))

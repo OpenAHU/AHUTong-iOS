@@ -221,7 +221,7 @@ struct NetworkRechargeSnapshot: Equatable, Sendable {
             ("本期已使用时长", "126 小时"),
             ("本期已使用流量", "48.6 GB")
         ],
-        quickAmounts: ["10 元", "20 元", "50 元", "100 元"],
+        quickAmounts: ["5", "15", "25", "50", "100"],
         maximumAmountText: "200",
         billingUnit: "元"
     )
@@ -767,6 +767,7 @@ final class NetworkRechargeViewModel: ObservableObject {
 }
 
 struct NetworkRechargeView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var model: NetworkRechargeViewModel
     @StateObject private var coordinator: PaymentCoordinator
@@ -823,34 +824,31 @@ struct NetworkRechargeView: View {
 
     var body: some View {
         AndroidScreen {
-            ScrollView {
-                VStack(spacing: 24) {
-
-                    switch model.state {
-                    case .loading:
-                        loadingCard
-                        if coordinator.phase != .idle {
-                            recoveryActionButton
-                        }
-                    case let .failed(message):
-                        errorCard(message)
-                        if coordinator.phase != .idle {
-                            recoveryActionButton
-                        }
-                    case let .ready(snapshot):
-                        accountCard(snapshot)
-                        amountCard(snapshot)
-                        safetyCard
-                        actionButton(snapshot)
-                        if let demoVerificationMessage {
-                            verificationCard(demoVerificationMessage)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 24) {
+                        switch model.state {
+                        case .loading:
+                            loadingCard
+                            if coordinator.phase != .idle { recoveryActionButton }
+                        case let .failed(message):
+                            errorCard(message)
+                            if coordinator.phase != .idle { recoveryActionButton }
+                        case let .ready(snapshot):
+                            accountCard(snapshot)
+                            amountCard(snapshot)
+                            safetyCard
+                            if let demoVerificationMessage { verificationCard(demoVerificationMessage) }
                         }
                     }
+                    .padding(.bottom, 16)
                 }
-                .padding(.bottom, 48)
+                .scrollDismissesKeyboard(.interactively)
+                .accessibilityIdentifier("payment.network.screen")
+                if case let .ready(snapshot) = model.state {
+                    actionButton(snapshot).padding(.vertical, 8)
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("payment.network.screen")
 
             if showsPasswordDialog {
                 passwordDialog
@@ -909,7 +907,7 @@ struct NetworkRechargeView: View {
                 Button("重试") {
                     Task { await model.load() }
                 }
-                .buttonStyle(.borderedProminent)
+                .componentButton(prominent: true)
                 .accessibilityIdentifier("payment.network.retry")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -947,34 +945,22 @@ struct NetworkRechargeView: View {
     private func amountCard(_ snapshot: NetworkRechargeSnapshot) -> some View {
         AndroidCard(radius: 24) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("充值金额")
-                    .font(.headline)
-
+                Text("充值金额（元）").font(.headline)
                 if !snapshot.quickAmounts.isEmpty {
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.adaptive(minimum: 72), spacing: 12)
-                        ],
-                        alignment: .leading,
-                        spacing: 12
-                    ) {
+                    let count = min(snapshot.quickAmounts.count, typeSize.isAccessibilitySize ? 2 : (typeSize > .xLarge ? 3 : 5))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: count), spacing: 10) {
                         ForEach(snapshot.quickAmounts, id: \.self) { quickAmount in
-                            Button(quickAmount) {
-                                amount = NetworkRechargeAmountParser.inputText(
-                                    from: quickAmount
-                                )
-                                validationMessage = nil
-                                demoVerificationMessage = nil
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("payment.network.quick-amount")
+                            amountButton(NetworkRechargeAmountParser.inputText(from: quickAmount))
                         }
                     }
                 }
 
                 TextField(amountPrompt(snapshot), text: $amount)
                     .keyboardType(.decimalPad)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 46)
+                    .componentSurface(14, fill: Color.secondary.opacity(0.16))
                     .accessibilityIdentifier("payment.network.amount")
                     .onChange(of: amount) { _, value in
                         amount = sanitizeAmountInput(value)
@@ -985,6 +971,28 @@ struct NetworkRechargeView: View {
             .padding(20)
         }
         .padding(.horizontal, 16)
+    }
+
+    private func amountButton(_ value: String) -> some View {
+        let selected = amount == value
+        let button = Button {
+            amount = value
+            validationMessage = nil
+            demoVerificationMessage = nil
+        } label: {
+            Text(value).font(.body.weight(.medium)).monospacedDigit()
+                .foregroundStyle(selected ? AnyShapeStyle(.foreground) : AnyShapeStyle(Color.primary))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 40)
+        }
+
+        return button
+            .componentButton(prominent: selected)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .accessibilityLabel("\(value) 元")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("payment.network.quick-amount")
     }
 
     private var safetyCard: some View {
@@ -1009,7 +1017,8 @@ struct NetworkRechargeView: View {
     private func actionButton(_ snapshot: NetworkRechargeSnapshot) -> some View {
         PaymentStateButton(
             phase: coordinator.phase,
-            identifier: "payment.network.continue"
+            identifier: "payment.network.continue",
+            fullWidth: true
         ) {
             validateAndShowPassword(snapshot)
         } continueConfirmation: {
@@ -1024,7 +1033,8 @@ struct NetworkRechargeView: View {
     private var recoveryActionButton: some View {
         PaymentStateButton(
             phase: coordinator.phase,
-            identifier: "payment.network.continue"
+            identifier: "payment.network.continue",
+            fullWidth: true
         ) {
             coordinator.reset()
         } continueConfirmation: {
@@ -1100,7 +1110,10 @@ struct NetworkRechargeView: View {
             )
             .accessibilityIdentifier("payment.network.password")
             .keyboardType(.numberPad)
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .componentSurface(14, fill: Color.secondary.opacity(0.16))
             if let inlineError = passwordEntry.inlineError {
                 Text(inlineError)
                     .font(.caption)

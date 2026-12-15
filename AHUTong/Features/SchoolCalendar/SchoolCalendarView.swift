@@ -124,7 +124,7 @@ struct SchoolCalendarView: View {
                     Button("重试") {
                         Task { await model.load(policy: .refresh) }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .componentButton(prominent: true)
                 }
                 .padding(32)
                 }

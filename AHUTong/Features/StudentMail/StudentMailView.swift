@@ -132,7 +132,7 @@ struct StudentMailView: View {
     }
 
     var body: some View {
-        List {
+        ComponentList {
             if model.isLoading && model.messages.isEmpty { ProgressView("正在连接校园邮箱…") }
             if let error = model.errorMessage {
                 Section {
@@ -225,7 +225,7 @@ private struct StudentMailDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
+        ComponentList {
             if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await loadDetail() } }
@@ -350,7 +350,7 @@ private struct StudentMailComposeView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 if let error { Section { Text(error).foregroundStyle(.secondary) }.accessibilityIdentifier("mail.compose.error") }
                 if draft.unsupportedResources { Text(StudentMailError.unsupportedDraft.localizedDescription).foregroundStyle(.secondary) }
                 Section {
@@ -460,7 +460,7 @@ private struct StudentMailContactsView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            List {
+            ComponentList {
                 if loading { ProgressView("正在读取联系人…") }
                 if let error { Text(error).foregroundStyle(.secondary) }
                 ForEach(contacts.filter { query.isEmpty || ($0.name + $0.email).localizedCaseInsensitiveContains(query) }) { contact in

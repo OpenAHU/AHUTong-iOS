@@ -60,6 +60,7 @@ struct ScheduleWeekToolbar: ToolbarContent {
     @Binding var selectedWeek: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .headline) private var weekIndicatorSize: CGFloat = 44
+    @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
 
     @ToolbarContentBuilder
     var body: some ToolbarContent {
@@ -83,7 +84,7 @@ struct ScheduleWeekToolbar: ToolbarContent {
                                 .font(.headline.bold())
                                 .foregroundStyle(selectedWeek == week ? Color.white : Color.primary)
                                 .frame(width: weekIndicatorSize, height: weekIndicatorSize)
-                                .background(selectedWeek == week ? AndroidParityPalette.brand : .clear, in: Circle())
+                                .background(selectedWeek == week ? AndroidThemeColor.color(for: theme) : .clear, in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -104,6 +105,7 @@ struct ScheduleWeekToolbar: ToolbarContent {
 }
 
 struct ScheduleWeekGrid: View {
+    @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
     @Environment(\.colorScheme) private var colorScheme
     let courses: [Course]
     let presentation: ScheduleWeekPresentation
@@ -185,7 +187,12 @@ struct ScheduleWeekGrid: View {
                             .accessibilityIdentifier("schedule.date.week.\(week).day.\(weekday)")
                     }
                     .frame(width: dayWidth, height: 64)
-                    .background(presentation.column(for: weekday) == currentWeekdayIndex && week == currentDisplayWeek ? AndroidParityPalette.primaryContainer(colorScheme) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .background {
+                        if presentation.column(for: weekday) == currentWeekdayIndex && week == currentDisplayWeek {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(AndroidThemeColor.color(for: theme).opacity(colorScheme == .dark ? 0.28 : 0.16))
+                        }
+                    }
                 }
             }
             ForEach(Array(times.enumerated()), id: \.offset) { index, time in
@@ -225,7 +232,8 @@ struct ScheduleWeekGrid: View {
             .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
             .padding(4)
             .frame(width: dayWidth, height: height)
-            .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .componentSurface(8, fill: active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme),
+                              tint: active ? courseColor(course.name) : nil)
         }
         .buttonStyle(.plain)
         .offset(
@@ -279,8 +287,8 @@ struct ScheduleWeekGrid: View {
                     .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
                     .padding(4)
                     .frame(width: dayWidth, height: cardHeight)
-                    .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .componentSurface(8, fill: active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme),
+                              tint: active ? courseColor(course.name) : nil)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)

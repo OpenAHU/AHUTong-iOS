@@ -53,6 +53,85 @@ final class SettingsExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundEditorAndComponentOptimization() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Liquid Glass requires iOS 26") }
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session", "--demo-background"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        let preferences = app.buttons["settings.preferences"]
+        XCTAssertTrue(preferences.waitForExistence(timeout: 5))
+        capture("glass-wallpaper-settings", app)
+        preferences.tap()
+        let toggle = app.switches["preferences.component-optimization"]
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable)
+        let original = toggle.value as? String
+        toggle.tapNativeSwitch()
+        XCTAssertEqual(toggle.value as? String, original == "1" ? "0" : "1")
+        capture("glass-toggle-off", app)
+        toggle.tapNativeSwitch()
+        XCTAssertEqual(toggle.value as? String, original)
+        capture("glass-toggle-on", app)
+        app.buttons["preferences.background"].tap()
+        let edit = app.buttons["background.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        let rotate = app.buttons["background.editor.rotate"]
+        XCTAssertTrue(rotate.waitForExistence(timeout: 4))
+        rotate.tap()
+        capture("background-editor-crop", app)
+        let tabs = app.segmentedControls["background.editor.tabs"]
+        tabs.buttons["画面"].tap()
+        XCTAssertTrue(app.sliders["饱和度"].waitForExistence(timeout: 3))
+        capture("background-editor-tone", app)
+        tabs.buttons["视差"].tap()
+        XCTAssertTrue(app.switches["background.editor.motion"].waitForExistence(timeout: 3))
+        app.buttons["background.editor.cancel"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testWeekIndicatorFollowsThemeWithoutReselectingWeek() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        let schedule = app.tabBars.buttons["课表"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 6))
+        schedule.tap()
+        let week = app.buttons["schedule.week.2"]
+        XCTAssertTrue(week.waitForExistence(timeout: 4))
+        week.tap()
+        XCTAssertTrue(week.isSelected)
+        capture("week-theme-before", app)
+        let settings = app.tabBars.buttons["设置"]
+        settings.tap()
+        app.buttons["settings.preferences"].tap()
+        let blue = app.buttons["preferences.theme.default"]
+        for _ in 0..<4 where !blue.isHittable { app.swipeUp() }
+        let purple = app.buttons["preferences.theme.#FF6750A4"]
+        let wasBlue = blue.value as? String == "已选中"
+        let target = wasBlue ? purple : blue
+        let original = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'preferences.theme.' AND value == '已选中'")).firstMatch
+        let originalID = original.exists ? original.identifier : nil
+        target.tap()
+        XCTAssertEqual(target.value as? String, "已选中")
+        schedule.tap()
+        XCTAssertTrue(week.isSelected)
+        capture("week-theme-after", app)
+        if let originalID {
+            settings.tap()
+            let restore = app.buttons[originalID]
+            if restore.isHittable { restore.tap() }
+        }
+    }
+
+    @MainActor
     func testNativeTabOrderAndSelection() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

@@ -172,6 +172,7 @@ final class ExperiencePolishUITests: XCTestCase {
         currentWeek.tap()
         XCTAssertTrue(app.buttons["schedule.week.1"].isSelected)
         refresh.tap()
+        capture(app, "schedule-refresh-outline")
         XCTAssertTrue(app.buttons["schedule.course.demo-3"].waitForExistence(timeout: 4))
         settings.tap()
         XCTAssertTrue(app.switches["schedule.settings.overview"].waitForExistence(timeout: 4))

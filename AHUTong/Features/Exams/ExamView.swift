@@ -150,9 +150,8 @@ struct ExamView: View {
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $query, isPresented: $isSearching, prompt: "搜索课程名称")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新考试", systemImage: "arrow.clockwise") { Task { await model.load(demo: isDemo) } }
-                    .disabled(model.state.isLoading)
+            RefreshToolbar("刷新考试", disabled: model.state.isLoading) {
+                await model.load(demo: isDemo)
             }
         }
         .task { await model.load(demo: isDemo) }
@@ -180,7 +179,7 @@ struct ExamView: View {
         case let .failed(error):
             VStack(spacing: 20) {
                 Text(error.message).foregroundStyle(.red).multilineTextAlignment(.center)
-                Button("重试") { Task { await model.load(demo: isDemo) } }.buttonStyle(.borderedProminent)
+                Button("重试") { Task { await model.load(demo: isDemo) } }.componentButton(prominent: true)
             }
             .padding(24)
         case let .loaded(exams):
@@ -211,7 +210,7 @@ struct ExamView: View {
                         }
                         .font(.subheadline)
                         .padding(16)
-                        .background(AndroidParityPalette.surface(colorScheme), in: .rect(cornerRadius: 12))
+                        .componentSurface(12, fill: AndroidParityPalette.surface(colorScheme))
                         .accessibilityIdentifier("exams.finished-toggle")
                         .accessibilityValue(showsFinishedExams ? "收起" : "展开")
                     }
@@ -261,7 +260,7 @@ struct ExamView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
-        .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 16))
+        .componentSurface(16, fill: AndroidParityPalette.surface(colorScheme))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("exams.card.\(exam.id)")
     }

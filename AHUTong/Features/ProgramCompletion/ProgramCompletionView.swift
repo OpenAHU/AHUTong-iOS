@@ -77,7 +77,7 @@ struct ProgramCompletionView: View {
         _model = StateObject(wrappedValue: ProgramCompletionViewModel(api: appModel.campusAPI, userID: userID))
     }
     var body: some View {
-        List {
+        ComponentList {
             if model.profiles.count > 1 {
                 Picker("学生档案", selection: $model.selectedID) {
                     ForEach(model.profiles) { Text($0.displayName).tag($0.id) }
@@ -123,9 +123,8 @@ struct ProgramCompletionView: View {
             if !old.isEmpty { Task { await model.load(demo: AppRuntime.isDemoSession) } }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await model.load(demo: AppRuntime.isDemoSession, refresh: true) } }
-                    .disabled(model.isLoading)
+            RefreshToolbar("刷新", disabled: model.isLoading) {
+                await model.load(demo: AppRuntime.isDemoSession, refresh: true)
             }
         }
     }

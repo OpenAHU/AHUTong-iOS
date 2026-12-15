@@ -113,15 +113,12 @@ private struct WeatherCurrentCard: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(LinearGradient(colors: [.blue.opacity(0.2), .cyan.opacity(0.06), .clear],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-        }
+        .background(
+            LinearGradient(colors: [.blue.opacity(0.2), .cyan.opacity(0.06), .clear],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+        )
+        .componentSurface(28, fill: Color(uiColor: .secondarySystemGroupedBackground))
         .accessibilityIdentifier("weather.current")
     }
 }
@@ -156,7 +153,7 @@ private struct WeatherForecastCard: View {
             }
         }
         .padding(.vertical, 16).frame(width: 104)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+        .componentSurface(22, fill: Color(uiColor: .secondarySystemGroupedBackground))
         .accessibilityElement(children: .combine)
     }
 }
@@ -182,7 +179,7 @@ private struct WeatherAirQualityCard: View {
             }
         }
         .padding(20)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
+        .componentSurface(24, fill: Color(uiColor: .secondarySystemGroupedBackground))
     }
 }
 
@@ -201,7 +198,7 @@ private struct WeatherUmbrellaCard: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
+        .componentSurface(24, fill: Color(uiColor: .secondarySystemGroupedBackground))
     }
 
     private var nextSix: [WeatherHourlyForecast] { Array((weather.hourlyForecast ?? []).prefix(6)) }
@@ -237,7 +234,7 @@ private struct WeatherHourlyCard: View {
             Text(hour.weather ?? "").font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 16).frame(width: 88)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+        .componentSurface(22, fill: Color(uiColor: .secondarySystemGroupedBackground))
         .accessibilityElement(children: .combine)
     }
 }
@@ -283,7 +280,7 @@ struct WeatherSettingsView: View {
     @AppStorage("weather.home.show-air-quality") private var homeShowsAirQuality = true
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section("首页天气") {
                 Toggle("在首页显示天气", isOn: $showOnHome)
                 Picker("首页样式", selection: $homeMode) {

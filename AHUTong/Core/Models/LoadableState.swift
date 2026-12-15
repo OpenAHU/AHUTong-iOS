@@ -61,10 +61,9 @@ enum AppRuntime {
         #endif
     }
 
-    @MainActor
-    static var sessionDefaults: UserDefaults {
-        usesIsolatedUITestStorage ? UserDefaults(suiteName: uiTestDefaultsSuite)! : .standard
-    }
+    // All AppStorage observers must share the same object, including the isolated test suite.
+    @MainActor static let sessionDefaults: UserDefaults = usesIsolatedUITestStorage
+        ? UserDefaults(suiteName: uiTestDefaultsSuite)! : .standard
 
     static let widgetSnapshotStore: ScheduleWidgetSnapshotStore = usesIsolatedUITestStorage
         ? ScheduleWidgetSnapshotStore(fileURL: FileManager.default.temporaryDirectory
