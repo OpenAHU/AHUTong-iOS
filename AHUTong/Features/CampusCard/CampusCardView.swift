@@ -281,8 +281,8 @@ struct CampusCardPanel: View {
             }
         }
         .frame(height: showsQRCode ? expandedHeight : 140, alignment: .top)
-        .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
         .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.86), value: showsQRCode)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: expandedHeight)
         .sensoryFeedback(.selection, trigger: showsQRCode)
@@ -394,7 +394,7 @@ struct CampusCardPanel: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("campus-card.balance")
 
-            Rectangle().fill(AndroidParityPalette.background(colorScheme)).frame(width: 2)
+            Divider().padding(.vertical, 22)
 
             Button(action: onRecharge) {
                 Text("充\n值").font(.headline).multilineTextAlignment(.center)
@@ -403,6 +403,7 @@ struct CampusCardPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("充值")
             .accessibilityIdentifier("campus-card.recharge")
         }
     }

@@ -1,6 +1,27 @@
 import SwiftUI
 
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 struct RootView: View {
+    @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -94,6 +115,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showsScanner, onDismiss: handleShortcutRequest) { ScanView() }
         .defaultAppStorage(AppRuntime.sessionDefaults)
         .environment(\.componentGlass, componentOptimization)
+        .preferredColorScheme(appearance.colorScheme)
         .overlay { AppToastOverlay(center: toastCenter) }
         .task {
             let isolated = AppRuntime.usesIsolatedUITestStorage

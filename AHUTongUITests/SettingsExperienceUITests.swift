@@ -95,6 +95,39 @@ final class SettingsExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppearanceChangesAndPersistsAcrossRelaunch() {
+        let app = openSettings()
+        defer { app.terminate() }
+        let picker = app.buttons["preferences.appearance"]
+        func openPreferences() {
+            app.buttons["settings.preferences"].tap()
+            for _ in 0..<4 where !picker.exists || !picker.isHittable { app.swipeUp() }
+            XCTAssertTrue(picker.isHittable)
+        }
+        func select(_ mode: String) {
+            picker.tap()
+            let option = app.buttons[mode]
+            XCTAssertTrue(option.waitForExistence(timeout: 3))
+            option.tap()
+            XCTAssertEqual(picker.value as? String, mode)
+        }
+        openPreferences()
+        let original = picker.value as? String ?? "跟随系统"
+        select("浅色")
+        capture("appearance-light", app)
+        select("深色")
+        capture("appearance-dark", app)
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        openPreferences()
+        XCTAssertEqual(picker.value as? String, "深色")
+        select("跟随系统")
+        capture("appearance-system", app)
+        if original != "跟随系统" { select(original) }
+    }
+
+    @MainActor
     func testWeekIndicatorFollowsThemeWithoutReselectingWeek() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

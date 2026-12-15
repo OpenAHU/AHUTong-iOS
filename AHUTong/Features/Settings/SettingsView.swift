@@ -366,6 +366,7 @@ private struct AndroidPreferencesView: View {
     @AppStorage("notifications.course-reminders") private var reminders = false
     @AppStorage("notifications.live-activity") private var liveActivity = false
     @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
     @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @AppStorage private var prefersCMB: Bool
     @State private var showsCustomColor = false
@@ -452,6 +453,15 @@ private struct AndroidPreferencesView: View {
             }
 
             Section("外观") {
+                Picker("显示模式", selection: $appearance) {
+                    ForEach(AppAppearance.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityLabel("显示模式")
+                .accessibilityValue(appearance.title)
+                .accessibilityIdentifier("preferences.appearance")
                 if #available(iOS 26, *) {
                     preferenceToggle(title: "组件优化", detail: "为卡片、按钮和列表使用液态玻璃",
                                      isOn: $componentOptimization, identifier: "preferences.component-optimization")

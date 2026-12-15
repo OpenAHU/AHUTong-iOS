@@ -59,23 +59,40 @@ struct ScheduleWeekToolbar: ToolbarContent {
     let presentation: ScheduleWeekPresentation
     @Binding var selectedWeek: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.componentGlass) private var componentGlass
     @ScaledMetric(relativeTo: .headline) private var weekIndicatorSize: CGFloat = 44
     @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
 
     @ToolbarContentBuilder
     var body: some ToolbarContent {
         if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
-                .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .principal) {
+                weekSelector
+                    .frame(width: weekWidth)
+                    .glassEffect(componentGlass ? .regular : .identity, in: Capsule())
+            }
+            .sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
         }
     }
 
+    private var usesGlass: Bool {
+        if #available(iOS 26, *) { return componentGlass }
+        return false
+    }
+
     private var weekSelector: some View {
-        ScrollViewReader { proxy in
+        // Fit whole circles between the capsule ends, including at larger text sizes.
+        let minimumGap: CGFloat = 4
+        let capacity = Int((weekWidth + minimumGap) / (weekIndicatorSize + minimumGap))
+        let count = max(1, min(presentation.pages.count, capacity))
+        let spacing = usesGlass && count > 1
+            ? (weekWidth - CGFloat(count) * weekIndicatorSize) / CGFloat(count - 1) : 8
+        let leadingWeeks = min(2, count - 1)
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 8) {
+                HStack(spacing: spacing) {
                     ForEach(presentation.pages, id: \.self) { week in
                         Button {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { selectedWeek = week }
@@ -84,7 +101,13 @@ struct ScheduleWeekToolbar: ToolbarContent {
                                 .font(.headline.bold())
                                 .foregroundStyle(selectedWeek == week ? Color.white : Color.primary)
                                 .frame(width: weekIndicatorSize, height: weekIndicatorSize)
-                                .background(selectedWeek == week ? AndroidThemeColor.color(for: theme) : .clear, in: Circle())
+                                .background {
+                                    if selectedWeek == week {
+                                        Circle()
+                                            .fill(AndroidThemeColor.color(for: theme))
+                                            .padding(usesGlass ? 3 : 0)
+                                    }
+                                }
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -96,9 +119,9 @@ struct ScheduleWeekToolbar: ToolbarContent {
                 }
             }
             .scrollIndicators(.hidden)
-            .onAppear { proxy.scrollTo(max(1, selectedWeek - 2), anchor: .leading) }
+            .onAppear { proxy.scrollTo(max(1, selectedWeek - leadingWeeks), anchor: .leading) }
             .onChange(of: selectedWeek) { _, week in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(max(1, week - 2), anchor: .leading) }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(max(1, week - leadingWeeks), anchor: .leading) }
             }
         }
     }

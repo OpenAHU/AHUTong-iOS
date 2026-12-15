@@ -6,7 +6,7 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     private let disabled: Bool
     private let action: @MainActor () async -> Void
     private let controls: (RefreshTrigger) -> Controls
-    @State private var phase: RefreshPhase = .idle
+    @State private var animation: RefreshAnimation?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
     @Environment(\.colorScheme) private var colorScheme
@@ -43,7 +43,7 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
 
     private var buttons: some View {
         HStack(spacing: 0) {
-            controls(RefreshTrigger(title: title, disabled: disabled, busy: phase != .idle, action: refresh))
+            controls(RefreshTrigger(title: title, disabled: disabled, busy: animation?.isRunning == true, action: refresh))
         }
         .labelStyle(.iconOnly)
         .buttonStyle(ToolbarIconStyle())
@@ -52,8 +52,8 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     }
 
     @ViewBuilder private var outline: some View {
-        if phase != .idle {
-            RefreshOutline(moving: phase == .running && !reduceMotion)
+        if let animation {
+            RefreshOutline(animation: animation, reduceMotion: reduceMotion)
                 .foregroundStyle(accent)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -61,18 +61,15 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     }
 
     private func refresh() {
-        guard phase == .idle, !disabled else { return }
-        phase = .running
+        guard animation?.isRunning != true, !disabled else { return }
+        animation = RefreshAnimation(start: .now)
         Task { @MainActor in
-            let firstFrame = ContinuousClock.now
             await action()
-            // Keep a quick cache hit visible without delaying the request or its result.
-            if !reduceMotion {
-                try? await Task.sleep(until: firstFrame.advanced(by: .milliseconds(510)), clock: .continuous)
-                phase = .complete
-                try? await Task.sleep(for: .milliseconds(160))
-            }
-            phase = .idle
+            let completion = Date.now
+            animation?.completion = completion
+            try? await Task.sleep(for: .seconds(RefreshAnimation.finishDuration))
+            // A new tap can start another request during the fade.
+            if animation?.completion == completion { animation = nil }
         }
     }
 }
@@ -91,7 +88,30 @@ struct RefreshTrigger: View {
     }
 }
 
-private enum RefreshPhase { case idle, running, complete }
+struct RefreshAnimation {
+    private static let fill = 0.9
+    private static let hold = 0.2
+    private static let fade = 0.5
+    static let finishDuration = fill + hold + fade
+
+    let start: Date
+    var completion: Date?
+    var isRunning: Bool { completion == nil }
+
+    func frame(at date: Date, reduceMotion: Bool) -> (offset: Double, length: Double, opacity: Double) {
+        let running = max(0, (completion ?? date).timeIntervalSince(start))
+        let finishing = max(0, date.timeIntervalSince(completion ?? date))
+        let fade = min(1, max(0, (finishing - Self.fill - Self.hold) / Self.fade))
+        if reduceMotion { return (0, 1, 1 - fade) }
+
+        // Grow from the arc actually on screen, even for an instant cache hit.
+        let progress = min(1, finishing / Self.fill)
+        let initial = 0.32 * min(1, running / 0.32)
+        let length = initial + (1 - initial) * progress * progress * (3 - 2 * progress)
+        let travel = running + Self.fill * progress * (1 - progress / 2)
+        return ((travel / 1.45).truncatingRemainder(dividingBy: 1), length, 1 - fade)
+    }
+}
 
 private struct ToolbarIconStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
@@ -107,22 +127,22 @@ private struct ToolbarIconStyle: ButtonStyle {
 }
 
 private struct RefreshOutline: View {
-    let moving: Bool
-    @State private var start = Date()
+    let animation: RefreshAnimation
+    let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(paused: !moving)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion && animation.isRunning)) { timeline in
             Canvas { context, size in
                 let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 1.25, dy: 1.25)
                 let path = Capsule().path(in: bounds)
                 let stroke = StrokeStyle(lineWidth: 2, lineCap: .round)
-                guard moving else {
+                let (phase, length, opacity) = animation.frame(at: timeline.date, reduceMotion: reduceMotion)
+                context.opacity = opacity
+                if length >= 1 {
                     context.stroke(path, with: .foreground, style: stroke)
                     return
                 }
-                let elapsed = max(0, timeline.date.timeIntervalSince(start))
-                let phase = (elapsed / 1.45).truncatingRemainder(dividingBy: 1)
-                let end = phase + 0.32
+                let end = phase + length
                 var arc = path.trimmedPath(from: phase, to: min(1, end))
                 if end > 1 { arc.addPath(path.trimmedPath(from: 0, to: end - 1)) }
                 context.stroke(arc, with: .foreground, style: stroke)
