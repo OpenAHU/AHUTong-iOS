@@ -58,7 +58,9 @@ struct WeatherResponse: Codable, Equatable, Sendable {
     }
 
     var isMeaningful: Bool {
-        temperature != nil || weather != nil || city != nil || district != nil
+        temperature != nil || weather?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || forecast?.contains { $0.tempMax != nil || $0.tempMin != nil } == true
+            || hourlyForecast?.contains { $0.temperature != nil } == true
     }
 }
 
@@ -217,6 +219,8 @@ struct WeatherSnapshot: Equatable, Sendable {
     let response: WeatherResponse
     let source: WeatherSnapshotSource
     let updatedAt: Date
+
+    var asCached: Self { Self(response: response, source: .staleCache, updatedAt: updatedAt) }
 }
 
 struct WeatherDisplayPreferences: Codable, Equatable, Sendable {

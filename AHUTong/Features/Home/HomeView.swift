@@ -339,6 +339,9 @@ struct HomeView: View {
             await loadLayout()
             await weatherModel.start()
         }
+        .retryOnReconnect {
+            if effectiveShowWeatherOnHome { await weatherModel.recoverIfNeeded() }
+        }
         .onChange(of: layout) { _, newValue in
             Task { try? await layoutStore.save(newValue) }
         }

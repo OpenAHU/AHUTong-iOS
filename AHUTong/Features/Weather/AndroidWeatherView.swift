@@ -11,8 +11,8 @@ struct WeatherView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) { stateContent }
-            .appBackground()
+        AndroidScreen { stateContent }
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(locationTitle)
             .toolbar(.visible, for: .navigationBar)
             .searchable(text: $cityQuery, isPresented: $isSearchActive, prompt: "输入城市名，如 合肥")
@@ -29,6 +29,7 @@ struct WeatherView: View {
                     .presentationDragIndicator(.visible)
             }
             .task { await model.start(autoLocate: !AppRuntime.isDemoSession) }
+            .retryOnReconnect { await model.recoverIfNeeded() }
     }
 
     private var locationTitle: String {
@@ -44,16 +45,40 @@ struct WeatherView: View {
             WeatherReport(snapshot: snapshot, preferences: model.preferences, notice: model.notice)
                 .refreshable { await model.refresh() }
         case .empty:
-            AndroidEmptyState(text: "暂无天气数据")
-            Spacer()
+            unavailable("暂无天气数据", message: "该位置没有可用的预报，请稍后重试或更换城市。")
         case let .failed(error):
-            VStack(spacing: 16) {
-                Text(error.message).foregroundStyle(AndroidParityPalette.error).multilineTextAlignment(.center)
-                Button("重试") { Task { await model.refresh() } }.componentButton(prominent: true)
-            }
-            .padding(32)
-            Spacer()
+            unavailable(error.title, message: error.message)
         }
+    }
+
+    private func unavailable(_ title: String, message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "cloud.sun.fill")
+                .symbolRenderingMode(.multicolor)
+                .font(.system(size: 46))
+                .accessibilityHidden(true)
+            Text(title).font(.title3.bold())
+            Text(message).font(.subheadline).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { recoveryButtons }
+                VStack(spacing: 12) { recoveryButtons }
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: 390)
+        .componentSurface(28, fill: Color(uiColor: .secondarySystemGroupedBackground))
+        .padding(20)
+    }
+
+    @ViewBuilder private var recoveryButtons: some View {
+        Button("搜索城市") { isSearchActive = true }
+            .foregroundStyle(.primary)
+            .componentButton()
+            .accessibilityIdentifier("weather.search-city")
+        Button("重试", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+            .componentButton(prominent: true)
+            .accessibilityIdentifier("weather.retry")
     }
 
     private func search() {

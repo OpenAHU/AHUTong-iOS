@@ -18,26 +18,26 @@ struct WeatherRepository: Sendable {
         WeatherRepository(remote: UAPIsWeatherRemote(), cache: AppPersistence.migratingFileCache())
     }
 
-    func load(query: WeatherQuery) async throws -> WeatherSnapshot {
+    func load(
+        query: WeatherQuery,
+        onCached: (@MainActor @Sendable (WeatherSnapshot) -> Void)? = nil
+    ) async throws -> WeatherSnapshot {
         let key = "weather.response.\(query.cacheKey)"
-        let cached = await loadCacheRecoveringCorruption(key: key)
+        let cached = await loadCacheRecoveringCorruption(key: key).flatMap { entry in
+            entry.response.isMeaningful
+                ? WeatherSnapshot(response: entry.response, source: .staleCache, updatedAt: entry.updatedAt)
+                : nil
+        }
+        if let cached { await onCached?(cached) }
         do {
             let response = try await remote.fetchWeather(query: query)
+            guard response.isMeaningful else { throw WeatherError.invalidPayload }
             let entry = WeatherCacheEntry(response: response, updatedAt: Date())
-            try await cache.set(JSONEncoder().encode(entry), forKey: key)
-            return WeatherSnapshot(
-                response: response,
-                source: .remote,
-                updatedAt: entry.updatedAt
-            )
+            // A disk write failure must not replace live data with an older forecast.
+            try? await cache.set(JSONEncoder().encode(entry), forKey: key)
+            return WeatherSnapshot(response: response, source: .remote, updatedAt: entry.updatedAt)
         } catch {
-            if let cached {
-                return WeatherSnapshot(
-                    response: cached.response,
-                    source: .staleCache,
-                    updatedAt: cached.updatedAt
-                )
-            }
+            if let cached { return cached }
             throw error
         }
     }
