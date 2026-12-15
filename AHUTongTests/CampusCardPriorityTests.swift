@@ -76,6 +76,23 @@ final class CampusCardPriorityTests: XCTestCase {
         XCTAssertEqual(completedEvents, ["qr", "balance"])
     }
 
+    func testOpeningDuringDeferredPrefetchRetriesOnceOutsidePassiveCooldown() async {
+        let api = DeferredCampusCardAPI(suspendFirstQR: true, failsFirstQR: true)
+        let defaults = makeDefaults()
+        defer { defaults.0.removePersistentDomain(forName: defaults.1) }
+        let model = CampusCardViewModel(api: api, userID: "qr-fixture", defaults: defaults.0)
+        let prefetch = Task { await model.prefetchQRCode(demo: false) }
+        await api.waitForQR()
+        await model.loadQRCode(demo: false, retryFailure: true)
+        await api.releaseQR()
+        await prefetch.value
+        XCTAssertEqual(model.qrState, .loaded("QR-2"))
+        let modes = await api.passiveReads
+        XCTAssertEqual(modes, [true, false])
+        let events = await api.events()
+        XCTAssertEqual(events, ["qr", "qr", "balance"])
+    }
+
     func testExpiredPrefetchGetsANewCodeInsteadOfShowingOldPayload() async {
         let api = DeferredCampusCardAPI()
         let clock = MutableTestClock()
@@ -249,7 +266,9 @@ private actor DeferredCampusCardAPI: CampusCoreAPI {
         }
         return call == 1 ? 42 : 84
     }
+    private(set) var passiveReads: [Bool] = []
     func cardQRCode() async throws -> String {
+        passiveReads.append(SessionRefreshCoordinator.isPassive)
         qrCalls += 1
         let call = qrCalls
         recordedEvents.append("qr")

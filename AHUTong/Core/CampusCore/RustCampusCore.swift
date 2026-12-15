@@ -234,7 +234,9 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             guard (try await self.sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
             let observed = await self.refreshCoordinator.revision(scope: .campusCard)
             let payload = try self.cardParser.qrPayload(from: await self.request(path: "/ycard/qrcode", timeout: 12))
-            try? await self.persistCookies(scope: .campusCard, observed: observed)
+            // A valid code can be shown while the shared cookie writer is busy.
+            // Account and revision are checked again inside the queued write.
+            Task { try? await self.persistCookies(scope: .campusCard, observed: observed) }
             return payload
         } refresh: {
             try Task.checkCancellation()

@@ -64,8 +64,9 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var currentWeek = 1
     @Published private(set) var errorMessage: String?
     @Published private(set) var referenceDate = Date()
-    private var currentWeekIsKnown = false
-    private var isLoading = false
+    @Published private var currentWeekIsKnown = false
+    @Published private var hasCourseList = false
+    @Published private var isLoading = false
     private var nextRefresh: Date?
     private var loadedSemester: Semester?
     private var isDemo = false
@@ -102,9 +103,10 @@ final class HomeViewModel: ObservableObject {
         nextRefresh = now().addingTimeInterval(Self.foregroundCheckInterval)
         defer {
             isLoading = false
-            if Task.isCancelled { loadedSemester = nil }
+            if Task.isCancelled && !hasCourseList { loadedSemester = nil }
         }
         if demo {
+            hasCourseList = true
             currentWeekIsKnown = true
             courses = DemoDataState.current == .normal ? ScheduleViewModel.demoCourses : []
             currentWeek = 1
@@ -113,16 +115,25 @@ final class HomeViewModel: ObservableObject {
         }
         let semester = Semester.current(date: now(), calendar: ScheduleCalendar.campus)
         let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
-        if let loadedSemester, loadedSemester != semester { courses = [] }
+        if let loadedSemester, loadedSemester != semester {
+            courses = []
+            hasCourseList = false
+            currentWeekIsKnown = false
+        }
         loadedSemester = semester
         let cached = await weekRepository.cached()
-        currentWeekIsKnown = !cached.isFallback
-        currentWeek = cached.week
-        referenceDate = cached.referenceDate
+        if !cached.isFallback || !currentWeekIsKnown {
+            currentWeekIsKnown = !cached.isFallback
+            currentWeek = cached.week
+            referenceDate = cached.referenceDate
+        } else {
+            advanceDate()
+        }
         do {
             let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst)
             guard !Task.isCancelled else { return }
             courses = result.courses
+            hasCourseList = true
             errorMessage = result.source == .staleCache && !SessionRefreshCoordinator.isPassive
                 ? "刷新失败，显示上次同步的课表" : nil
             // A valid cached week can populate the widget immediately. A slow
@@ -197,7 +208,14 @@ final class HomeViewModel: ObservableObject {
     }
 
     var summary: HomeCourseSummary {
-        HomeCourseSummary.make(courses: todayCourses, now: referenceDate, calendar: ScheduleCalendar.campus)
+        guard hasCourseList && currentWeekIsKnown else {
+            let pending = isLoading || loadedSemester == nil
+            return HomeCourseSummary(
+                title: "今日课程", headline: pending ? "正在读取课表" : "课表待同步",
+                detail: pending ? "" : "联网同步后即可查看今日课程", focusedCourseID: nil
+            )
+        }
+        return HomeCourseSummary.make(courses: todayCourses, now: referenceDate, calendar: ScheduleCalendar.campus)
     }
 
     func advanceDate() {

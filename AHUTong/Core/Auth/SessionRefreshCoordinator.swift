@@ -18,11 +18,7 @@ actor SessionRefreshCoordinator {
     // Only unattended requests observe backoff. An explicit payment code
     // request or manual refresh can always try again or join an active login.
     @TaskLocal static var isPassive = false
-    private struct Cooldown {
-        let until: Date
-        let interval: TimeInterval
-    }
-    private var cooldowns: [CampusSessionScope: Cooldown] = [:]
+    private var retryAfter: [CampusSessionScope: Date] = [:]
     private let now: @Sendable () -> Date
 
     init(now: @escaping @Sendable () -> Date = { Date() }) {
@@ -46,7 +42,7 @@ actor SessionRefreshCoordinator {
         account = UUID()
         for refresh in activeRefreshes.values { refresh.task.cancel() }
         activeRefreshes.removeAll()
-        cooldowns.removeAll()
+        retryAfter.removeAll()
         // Finish any write already inside initialize() before replacing the account.
         _ = await cookieWrite?.task.result
     }
@@ -98,7 +94,7 @@ actor SessionRefreshCoordinator {
             return
         }
 
-        if Self.isPassive, let cooldown = cooldowns[scope], now() < cooldown.until {
+        if Self.isPassive, let deadline = retryAfter[scope], now() < deadline {
             throw CampusCoreError.sessionRefreshDeferred
         }
         let id = UUID()
@@ -112,7 +108,7 @@ actor SessionRefreshCoordinator {
                 try Task.checkCancellation()
                 // Publish before waking any caller waiting on this task.
                 revisions[scope, default: 0] += 1
-                cooldowns[scope] = nil
+                retryAfter[scope] = nil
             } catch {
                 try Task.checkCancellation()
                 guard !(error is CancellationError), (error as? URLError)?.code != .cancelled,
@@ -123,8 +119,8 @@ actor SessionRefreshCoordinator {
                 switch failure {
                 case .notForeground, .credentialsUnavailable, .credentialsRejected: break
                 default:
-                    let delay = min(120, (cooldowns[scope]?.interval ?? 15) * 2)
-                    cooldowns[scope] = Cooldown(until: now().addingTimeInterval(delay), interval: delay)
+                    let delay: TimeInterval = retryAfter[scope] == nil ? 15 : 60
+                    retryAfter[scope] = now().addingTimeInterval(delay)
                 }
                 if error as? CampusCoreError == .unauthorized ||
                     (scope == .academic && error is CampusWebAuthenticationError) {

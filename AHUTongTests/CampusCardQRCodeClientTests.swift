@@ -67,6 +67,40 @@ final class CampusCardQRCodeClientTests: XCTestCase {
         XCTAssertEqual(QRTransportProtocol.state.requests().map { $0.url?.host }, ["adwmh.ahu.edu.cn"])
     }
 
+    func testFallbackCodeIsAvailableWhileAcademicCookieCommitIsSuspended() async throws {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        QRTransportProtocol.state.reset(status: 503)
+        let store = CampusSessionStore(secureStore: InMemorySecureStore())
+        try await store.save(CampusSessionSnapshot(user: User(name: "Fixture", studentID: "QR-FIXTURE"), cookiesJSON: "[]"))
+        let coordinator = SessionRefreshCoordinator()
+        let api = RustCampusCoreAPI(qrClient: CampusCardQRCodeClient(session: session), session: session,
+                                    sessionStore: store, refreshCoordinator: coordinator)
+        let writing = expectation(description: "Academic commit started")
+        let available = expectation(description: "Code delivered before commit finishes")
+        let gate = AsyncStream<Void>.makeStream()
+        let revision = await coordinator.revision()
+        let write = Task {
+            try await coordinator.serializeCookieWrite(observed: revision, scope: .academic) {
+                writing.fulfill()
+                for await _ in gate.stream {}
+            }
+        }
+        await fulfillment(of: [writing], timeout: 2)
+        let read = Task {
+            let payload = try await api.cardQRCode()
+            available.fulfill()
+            return payload
+        }
+        await fulfillment(of: [available], timeout: 3)
+        gate.continuation.finish()
+        try await write.value
+        let payload = try await read.value
+        XCTAssertEqual(payload, "FALLBACK-QR")
+        // Drain any queued persistence before invalidating the isolated session.
+        try await coordinator.serializeCookieWrite(observed: revision, scope: .academic) {}
+    }
+
     func testRecoveryUsesFallbackAfterTransportFailure() async throws {
         let calls = QRRecoveryCalls()
         let payload = try await CampusCardQRRecovery.payload {
@@ -202,7 +236,14 @@ private final class QRTransportState: @unchecked Sendable {
         lock.withLock { self.status = status; self.body = body; captured = [] }
     }
     func record(_ request: URLRequest) -> (Int, String) {
-        lock.withLock { captured.append(request); return (status, body) }
+        lock.withLock {
+            captured.append(request)
+            switch request.url?.path {
+            case "/ycard/qrcode": return (200, #"{"code":10000,"object":"FALLBACK-QR"}"#)
+            case "/cookies/flat": return (200, "[]")
+            default: return (status, body)
+            }
+        }
     }
     func requests() -> [URLRequest] { lock.withLock { captured } }
 }

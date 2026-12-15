@@ -27,6 +27,8 @@
 | `credentialsUnavailable` / `credentialsRejected` | 缺少登录信息 / 明确拒绝凭据 |
 | `captchaRecognitionFailed` / `captchaRejected` | 验证码识别失败 / 校方拒绝验证码 |
 
+教务和校园卡分别冷却。首次临时失败后，自动续登等待 15 秒，连续失败时每次等待 60 秒。成功或切换账号后重置，主动重试不受限。
+
 同一进程内相同的失败记录会去重。取消和冷却期间跳过的续登不重复上报，事件数不代表提示次数。
 
 ## 采集范围

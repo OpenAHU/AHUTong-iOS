@@ -111,7 +111,7 @@ final class SessionRefreshCoordinatorTests: XCTestCase {
         let coordinator = SessionRefreshCoordinator(now: { clock.now() })
         let logins = SessionRefreshAttemptProbe()
         try await SessionRefreshCoordinator.$isPassive.withValue(true) {
-            for interval: TimeInterval in [30, 60, 120, 120] {
+            for interval: TimeInterval in [15, 60, 60, 60] {
                 do {
                     try await coordinator.refresh {
                         await logins.record()

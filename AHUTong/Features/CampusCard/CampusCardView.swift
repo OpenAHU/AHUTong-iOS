@@ -40,6 +40,7 @@ final class CampusCardViewModel: ObservableObject {
     private var qrRequestTask: Task<String, Error>?
     private var balanceRequestTask: Task<Double, Error>?
     private var latestQRRequestID: UUID?
+    private var openingDuringPrefetch: UUID?
     private var latestBalanceRequestID: UUID?
     private var lastBalanceAttempt: Date?
 
@@ -140,7 +141,13 @@ final class CampusCardViewModel: ObservableObject {
     }
 
     func loadQRCode(demo: Bool, force: Bool = false, retryFailure: Bool = false) async {
-        if case .loading = qrState, !force { return }
+        if case .loading = qrState, !force {
+            // Keep one in-flight read when the user opens a preloading code.
+            if retryFailure && !SessionRefreshCoordinator.isPassive {
+                openingDuringPrefetch = latestQRRequestID
+            }
+            return
+        }
         if !force {
             switch qrState {
             case .loaded:
@@ -185,6 +192,14 @@ final class CampusCardViewModel: ObservableObject {
         } catch {
             guard latestQRRequestID == requestID else { return }
             qrRequestTask = nil
+            // A tap that joined a passive read must not inherit its cooldown.
+            if openingDuringPrefetch == requestID, SessionRefreshCoordinator.isPassive,
+               error as? CampusCoreError == .sessionRefreshDeferred, !Task.isCancelled {
+                await SessionRefreshCoordinator.$isPassive.withValue(false) {
+                    await loadQRCode(demo: demo, force: true)
+                }
+                return
+            }
             let message: String
             if let networkError = error as? URLError {
                 message = networkError.code == .notConnectedToInternet ? "请检查网络连接" : "暂时无法连接校园服务"
