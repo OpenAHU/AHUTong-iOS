@@ -55,6 +55,18 @@ final class CampusCardQRCodeClientTests: XCTestCase {
         } catch { XCTAssertEqual(error as? CampusCoreError, .invalidResponse) }
     }
 
+    func testNativeBalanceDoesNotDependOnTheLocalService() async throws {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        QRTransportProtocol.state.reset(body: #"{"code":10000,"object":23.45}"#)
+        let store = CampusSessionStore(secureStore: InMemorySecureStore())
+        try await store.save(CampusSessionSnapshot(user: User(name: "Fixture", studentID: "CARD"), cookiesJSON: "[]"))
+        let api = RustCampusCoreAPI(qrClient: CampusCardQRCodeClient(session: session), session: session, sessionStore: store)
+        let amount = try await api.cardBalance()
+        XCTAssertEqual(amount, 23.45)
+        XCTAssertEqual(QRTransportProtocol.state.requests().map { $0.url?.path }, ["/xzxcard/yue"])
+    }
+
     func testSavedFirstPartySessionWorksWithoutAnyLoopbackRequest() async throws {
         let session = makeSession()
         defer { session.invalidateAndCancel() }

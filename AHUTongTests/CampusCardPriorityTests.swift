@@ -173,6 +173,60 @@ final class CampusCardPriorityTests: XCTestCase {
         XCTAssertEqual(events, ["qr", "balance", "qr", "balance"])
     }
 
+    func testVisibleCodeRecoversAfterTransientFailureWithoutRelaunch() async {
+        let api = DeferredCampusCardAPI(failsFirstQR: true)
+        let clock = MutableTestClock()
+        let defaults = makeDefaults()
+        defer { defaults.0.removePersistentDomain(forName: defaults.1) }
+        let model = CampusCardViewModel(api: api, userID: "retry", defaults: defaults.0, now: { clock.now() })
+        await model.prefetchQRCode(demo: false)
+        clock.advance(seconds: 14)
+        await model.refreshVisibleCodeIfNeeded(demo: false)
+        if case .failed = model.qrState {} else { XCTFail("Retry must wait for the cooldown") }
+        clock.advance(seconds: 1)
+        await model.refreshVisibleCodeIfNeeded(demo: false)
+        XCTAssertEqual(model.qrState, .loaded("QR-2"))
+        let attempts = await api.passiveReads
+        XCTAssertEqual(attempts, [true, true])
+    }
+
+    func testSlowBalanceCannotBlockNextVisibleCode() async {
+        let api = DeferredCampusCardAPI(suspendFirstBalance: true)
+        let clock = MutableTestClock()
+        let defaults = makeDefaults()
+        defer { defaults.0.removePersistentDomain(forName: defaults.1) }
+        let model = CampusCardViewModel(api: api, userID: "slow", defaults: defaults.0, now: { clock.now() })
+        let first = Task { await model.prefetchQRCode(demo: false) }
+        await api.waitForBalance()
+        clock.advance(seconds: 15)
+        await model.refreshVisibleCodeIfNeeded(demo: false)
+        XCTAssertEqual(model.qrState, .loaded("QR-2"))
+        await api.releaseBalance()
+        await first.value
+        XCTAssertEqual(model.balance, 84)
+    }
+
+    func testVisibleCodeStopsAfterThreeTransientRetriesAndCanRecoverOnReconnect() async {
+        let api = DeferredCampusCardAPI(transientFailures: 4)
+        let clock = MutableTestClock()
+        let defaults = makeDefaults()
+        defer { defaults.0.removePersistentDomain(forName: defaults.1) }
+        let model = CampusCardViewModel(api: api, userID: "bounded", defaults: defaults.0, now: { clock.now() })
+        await model.prefetchQRCode(demo: false)
+        for seconds: TimeInterval in [15, 60, 60] {
+            XCTAssertEqual(model.nextCodeCheck, clock.now().addingTimeInterval(seconds))
+            clock.advance(seconds: seconds)
+            await model.refreshVisibleCodeIfNeeded(demo: false)
+        }
+        XCTAssertNil(model.nextCodeCheck)
+        clock.advance(seconds: 600)
+        await model.refreshVisibleCodeIfNeeded(demo: false)
+        let calls = await api.passiveReads
+        XCTAssertEqual(calls.count, 4)
+        await model.recoverIfNeeded(demo: false)
+        XCTAssertEqual(model.qrState, .loaded("QR-5"))
+    }
+
     func testExplicitRetryReplacesHungRequestAndLateResultCannotOverwrite() async {
         let api = DeferredCampusCardAPI(suspendFirstQR: true)
         let defaults = makeDefaults()
@@ -239,6 +293,7 @@ private actor DeferredCampusCardAPI: CampusCoreAPI {
     private let suspendFirstQR: Bool
     private let failsQR: Bool
     private let failsFirstQR: Bool
+    private let transientFailures: Int
     private var recordedEvents: [String] = []
     private var balanceCalls = 0
     private var qrCalls = 0
@@ -247,7 +302,8 @@ private actor DeferredCampusCardAPI: CampusCoreAPI {
     private var balanceWaiter: CheckedContinuation<Void, Never>?
     private var qrWaiter: CheckedContinuation<Void, Never>?
 
-    init(suspendFirstBalance: Bool = false, suspendFirstQR: Bool = false, failsQR: Bool = false, failsFirstQR: Bool = false) {
+    init(suspendFirstBalance: Bool = false, suspendFirstQR: Bool = false, failsQR: Bool = false, failsFirstQR: Bool = false, transientFailures: Int = 0) {
+        self.transientFailures = transientFailures
         self.suspendFirstBalance = suspendFirstBalance
         self.suspendFirstQR = suspendFirstQR
         self.failsQR = failsQR
@@ -275,6 +331,7 @@ private actor DeferredCampusCardAPI: CampusCoreAPI {
         qrWaiter?.resume()
         qrWaiter = nil
         if suspendFirstQR && call == 1 { await withCheckedContinuation { qrGate = $0 } }
+        if call <= transientFailures { throw URLError(.notConnectedToInternet) }
         if failsQR { throw CampusCoreError.invalidResponse }
         if failsFirstQR && call == 1 { throw CampusCoreError.sessionRefreshDeferred }
         return "QR-\(call)"

@@ -7,13 +7,19 @@ struct CampusCardQRCodeClient: Sendable {
 
     init(session: URLSession = Self.makeSession()) { self.session = session }
 
-    func payload(cookiesJSON: String) async throws -> String {
+    func balance(cookiesJSON: String) async throws -> Double {
+        let url = Self.endpoint.deletingLastPathComponent().appendingPathComponent("yue")
+        let data = try await read(url, cookiesJSON: cookiesJSON)
+        return try CampusCardResponseParser().balance(from: data)
+    }
+
+    private func read(_ endpoint: URL, cookiesJSON: String) async throws -> Data {
         let cookies = try JSONDecoder().decode([CampusCookie].self, from: Data(cookiesJSON.utf8))
-        var request = URLRequest(url: Self.endpoint)
+        var request = URLRequest(url: endpoint)
         request.timeoutInterval = 12
         request.httpShouldHandleCookies = false
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        let header = cookies.filter { $0.matches(Self.endpoint) }
+        let header = cookies.filter { $0.matches(endpoint) }
             .map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
         if !header.isEmpty { request.setValue(header, forHTTPHeaderField: "Cookie") }
         // A login redirect must never forward a manually attached Cookie header.
@@ -27,6 +33,11 @@ struct CampusCardQRCodeClient: Sendable {
         guard (200..<300).contains(response.statusCode) else {
             throw CampusCoreError.campus("校园码服务暂不可用，请重试")
         }
+        return data
+    }
+
+    func payload(cookiesJSON: String) async throws -> String {
+        let data = try await read(Self.endpoint, cookiesJSON: cookiesJSON)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let code = (root["code"] as? NSNumber)?.intValue
                 ?? (root["code"] as? String).flatMap(Int.init) else {

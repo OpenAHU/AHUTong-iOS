@@ -144,6 +144,16 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertNil(savedCredentials)
     }
 
+    func testBalanceBusinessExpiryRenewsThenReadsWithoutRelaunch() async throws {
+        RecoveryURLProtocol.state.reset()
+        let (api, _, _, session) = try await makeAPI()
+        defer { session.invalidateAndCancel() }
+        let balance = try await api.cardBalance()
+        XCTAssertEqual(balance, 26.5)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/balance"), 2)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/init"), 1)
+    }
+
     func testCaptchaAndServerBannersAreNotPasswordRejections() {
         for message in ["验证码错误", "账户已锁定，请稍后重试", "系统繁忙", "请完成设备验证", "", "用户 AB220001 登录失败"] {
             XCTAssertEqual(AcademicLoginFailurePolicy.error(for: message), .interactionRequired)
@@ -160,8 +170,8 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         try await credentials.save(Self.credentials)
         let session = makeSession()
         let api = RustCampusCoreAPI(
-            session: session, sessionStore: store, credentialStore: credentials,
-            refreshCoordinator: coordinator,
+            qrClient: CampusCardQRCodeClient(session: session), session: session,
+            sessionStore: store, credentialStore: credentials, refreshCoordinator: coordinator,
             authenticate: { _, credentials in
                 CampusWebAuthenticationResult(credentials: credentials, cookies: [
                     CampusCookie(name: "SESSION", value: "renewed-test-only", domain: "jw.ahu.edu.cn", path: "/", secure: true, httpOnly: true)
@@ -239,6 +249,11 @@ private final class RecoveryResponseState: @unchecked Sendable {
                     ? (401, #"{"error":"campus_session_expired"}"#) : (200, "6")
             }
             switch path {
+            case "/xzxcard/yue": return (503, "{}")
+            case "/ycard/balance":
+                return counts[path] == 1 ? (200, #"{"code":50000,"msg":"登录已过期"}"#)
+                    : (200, #"{"code":10000,"object":26.5}"#)
+            case "/ycard/qrcode": return (200, #"{"code":10000,"object":"TEST"}"#)
             case "/cookies/flat": return (200, SessionExpiryRecoveryTests.renewedCookies)
             case "/exam": return (200, #"[{"course":"操作系统","time":"2026-10-20 09:00~11:00","seatNum":"18","location":"博学南楼-A210","finished":false}]"#)
             case "/grade": return (200, #"{"gpa":3.92,"items":[{"courseName":"高等数学","courseCode":"MATH1001","credit":"5","grade":"92","gradePoint":"4.2"}]}"#)

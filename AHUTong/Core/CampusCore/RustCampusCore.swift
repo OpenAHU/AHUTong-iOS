@@ -39,9 +39,20 @@ enum RustCampusServiceErrorMapper {
 actor RustLocalServer {
     static let shared = RustLocalServer()
 
+    typealias Endpoint = (baseURL: URL, token: String)
     private var descriptor: RustServerDescriptor?
 
-    func start() throws -> (baseURL: URL, token: String) {
+    // Rust keeps the cookie jar independently of the loopback listener.
+    // Only the first failure for this listener may replace it.
+    func restartIfCurrent(_ endpoint: Endpoint) throws -> Endpoint {
+        if descriptor?.token == endpoint.token {
+            ahutong_stop_server()
+            descriptor = nil
+        }
+        return try start()
+    }
+
+    func start() throws -> Endpoint {
         if let descriptor,
            let port = descriptor.port,
            let token = descriptor.token,
@@ -219,10 +230,24 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func cardBalance(allowsInteractiveLogin _: Bool) async throws -> Double {
-        try cardParser.balance(from: try await authenticatedRequest(
-            path: "/ycard/balance",
-            scope: .campusCard
-        ))
+        let observed = await refreshCoordinator.revision(scope: .campusCard)
+        if let snapshot = try await sessionStore.load(), CampusCookieSnapshotPolicy.isFlat(snapshot.cookiesJSON) {
+            // A working first-party session can still serve the balance while the local SDK is unavailable.
+            do {
+                let value = try await qrClient.balance(cookiesJSON: snapshot.cookiesJSON)
+                try Task.checkCancellation()
+                try await refreshCoordinator.checkAccount(observed)
+                return value
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+            }
+        }
+        try await refreshCoordinator.checkAccount(observed)
+        return try await withSession(scope: .campusCard, retryPolicy: .safeRead) {
+            let data = try await request(path: "/ycard/balance", timeout: 12)
+            return try cardParser.balance(from: data)
+        }
     }
 
     func cardQRCode() async throws -> String {
@@ -382,10 +407,19 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         scope: CampusSessionScope = .academic,
         timeout: TimeInterval = 60
     ) async throws -> Data {
-        let retryPolicy = retryPolicy ?? .automatic(forHTTPMethod: method)
+        try await withSession(scope: scope, retryPolicy: retryPolicy ?? .automatic(forHTTPMethod: method)) {
+            try await request(path: path, method: method, body: body, timeout: timeout)
+        }
+    }
+
+    // Validate business responses before persisting cookies. An HTTP 200 may still mean login expired.
+    private func withSession<Value: Sendable>(
+        scope: CampusSessionScope, retryPolicy: CampusRequestRetryPolicy,
+        read: () async throws -> Value
+    ) async throws -> Value {
         let revision = await refreshCoordinator.revision(scope: scope)
         do {
-            let data = try await request(path: path, method: method, body: body, timeout: timeout)
+            let data = try await read()
             try await refreshCoordinator.checkAccount(revision)
             try? await persistCookies(scope: scope, observed: revision)
             return data
@@ -399,7 +433,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             let renewed = await refreshCoordinator.revision(scope: scope)
             try await refreshCoordinator.checkAccount(revision)
             do {
-                let data = try await request(path: path, method: method, body: body, timeout: timeout)
+                let data = try await read()
                 try await refreshCoordinator.checkAccount(revision)
                 try? await persistCookies(scope: scope, observed: renewed)
                 return data
@@ -414,6 +448,24 @@ actor RustCampusCoreAPI: CampusCoreAPI {
 
     private func request(path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 60) async throws -> Data {
         let service = try await server.start()
+        let revision = await refreshCoordinator.revision()
+        do {
+            return try await send(to: service, path: path, method: method, body: body, timeout: timeout)
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .networkConnectionLost {
+            try Task.checkCancellation()
+            let endpoint = error.code == .cannotConnectToHost
+                ? try await server.restartIfCurrent(service) : try await server.start()
+            // Only replay reads, once. No campus HTTP response, timeout or payment write enters this retry.
+            guard method == "GET" else { throw error }
+            try await refreshCoordinator.checkAccount(revision)
+            try Task.checkCancellation()
+            return try await send(to: endpoint, path: path, method: method, body: body, timeout: timeout)
+        }
+    }
+
+    private func send(
+        to service: RustLocalServer.Endpoint, path: String, method: String, body: Data?, timeout: TimeInterval
+    ) async throws -> Data {
         let pieces = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         var components = URLComponents(
             url: service.baseURL.appendingPathComponent(String(pieces[0])),
