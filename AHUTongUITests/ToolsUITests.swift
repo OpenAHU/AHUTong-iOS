@@ -267,8 +267,17 @@ final class ToolsUITests: XCTestCase {
     func testExamPredictionShowsOfficialAndMultipleBatches() {
         let app = launch(arguments: ["-appearance.mode", "light"])
         defer { app.terminate() }
-        app.revealTool("tools.exam").tap()
-        XCTAssertTrue(app.buttons["exams.prediction"].waitForExistence(timeout: 4))
+        let tool = app.revealTool("tools.exam")
+        XCTAssertTrue(tool.label.contains("考试安排"))
+        tool.tap()
+        XCTAssertTrue(app.navigationBars["考试安排"].waitForExistence(timeout: 4))
+        let prediction = app.buttons["exams.prediction"]
+        let refresh = app.buttons["exams.refresh"]
+        XCTAssertTrue(prediction.waitForExistence(timeout: 4))
+        XCTAssertTrue(refresh.isHittable)
+        XCTAssertEqual(prediction.frame.width, refresh.frame.width, accuracy: 1)
+        XCTAssertEqual(prediction.frame.midY, refresh.frame.midY, accuracy: 1)
+        XCTAssertFalse(app.staticTexts["exams.prediction-hint"].exists)
         capture(app, name: "prediction-entry")
         app.buttons["exams.prediction"].tap()
         let formal = app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch
@@ -276,13 +285,52 @@ final class ToolsUITests: XCTestCase {
         XCTAssertTrue(formal.label.contains("已出正式安排"))
         XCTAssertTrue(formal.label.contains("09:00"))
         XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.数据结构"].firstMatch.label.contains("多批次"))
+        app.buttons["刷新预测"].tap()
+        XCTAssertTrue(formal.exists)
         capture(app, name: "prediction-results")
+    }
+
+    func testPredictionsPreloadWhenAllExamsHaveEnded() {
+        let ended = #"[{"course":"已考课程","time":"2026-07-10 9:00～11:00","finished":false}]"#
+        let app = launch(arguments: ["--demo-endpoint-exam=\(ended)", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        XCTAssertTrue(app.staticTexts["exams.prediction-hint"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["exams.finished-toggle"].firstMatch.exists)
+        capture(app, name: "prediction-after-exams")
+        app.buttons["查看考试预测"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.数据结构"].firstMatch.waitForExistence(timeout: 4))
+    }
+
+    func testPendingTimeStillShowsPredictionHint() {
+        let pending = #"[{"course":"高等数学","time":"待公布","finished":false}]"#
+        let app = launch(arguments: ["--demo-endpoint-exam=\(pending)"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        XCTAssertTrue(app.staticTexts["exams.prediction-hint"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["查看考试预测"].isHittable)
+    }
+
+    func testExamSearchCannotTurnUpcomingExamsIntoAnEmptySchedule() {
+        let app = launch()
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        let search = app.searchFields["搜索课程名称"]
+        if !search.isHittable { app.swipeDown() }
+        XCTAssertTrue(search.waitForExistence(timeout: 4))
+        search.tap()
+        search.typeText("ZZZ")
+        XCTAssertTrue(app.staticTexts["未找到包含「ZZZ」的考试"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["exams.prediction-hint"].exists)
+        XCTAssertFalse(app.buttons["查看考试预测"].exists)
     }
 
     func testPredictionsRemainReachableBeforeExamPublication() {
         let app = launch(arguments: ["--demo-state=empty", "-appearance.mode", "dark"])
         defer { app.terminate() }
         app.revealTool("tools.exam").tap()
+        XCTAssertTrue(app.staticTexts["exams.prediction-hint"].waitForExistence(timeout: 4))
+        capture(app, name: "prediction-before-exams")
         app.buttons["查看考试预测"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch.waitForExistence(timeout: 5))
         capture(app, name: "prediction-unpublished")

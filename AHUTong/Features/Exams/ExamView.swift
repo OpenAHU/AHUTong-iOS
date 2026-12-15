@@ -1,6 +1,30 @@
 import SwiftUI
 
-enum CampusExamDisplayStatus: Equatable {
+/// Official arrangements use local campus time, even when the phone is abroad.
+struct ExamTimeRange {
+    let date: String
+    let start: String
+    let end: String
+    let startsAt: Date
+    let endsAt: Date
+
+    init?(_ raw: String) {
+        let pattern = #/(\d{4}-\d{2}-\d{2})[\sT]+(\d{1,2}):(\d{2})\s*[~～—–至-]\s*(\d{1,2}):(\d{2})/#
+        guard let match = raw.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: pattern) else { return nil }
+        let (_, day, h1, m1, h2, m2) = match.output
+        let format = Date.ISO8601FormatStyle(timeZone: ScheduleCalendar.campus.timeZone).year().month().day()
+        guard let midnight = try? format.parse(String(day)), format.format(midnight) == day,
+              let sh = Int(h1), let sm = Int(m1), let eh = Int(h2), let em = Int(m2),
+              sh < 24, eh < 24, sm < 60, em < 60, (sh, sm) < (eh, em) else { return nil }
+        date = String(day)
+        start = String(format: "%02d:%02d", sh, sm)
+        end = String(format: "%02d:%02d", eh, em)
+        startsAt = midnight.addingTimeInterval(TimeInterval((sh * 60 + sm) * 60))
+        endsAt = midnight.addingTimeInterval(TimeInterval((eh * 60 + em) * 60))
+    }
+}
+
+enum CampusExamDisplayStatus: Int {
     case ongoing
     case notStarted
     case finished
@@ -16,20 +40,10 @@ enum CampusExamDisplayStatus: Equatable {
     }
 
     static func resolve(time: String, isFinished: Bool, now: Date = Date()) -> Self {
-        let values = time.components(separatedBy: "~")
-        guard values.count == 2 else { return isFinished ? .finished : .invalid }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        let datePart = values[0].prefix(10)
-        guard
-            let start = formatter.date(from: values[0].trimmingCharacters(in: .whitespaces)),
-            let end = formatter.date(from: "\(datePart) \(values[1].trimmingCharacters(in: .whitespaces))")
-        else { return isFinished ? .finished : .invalid }
-        if now < start { return .notStarted }
-        if now > end { return .finished }
+        if isFinished { return .finished }
+        guard let range = ExamTimeRange(time) else { return .invalid }
+        if now < range.startsAt { return .notStarted }
+        if now > range.endsAt { return .finished }
         return .ongoing
     }
 }
@@ -50,6 +64,7 @@ final class ExamViewModel: ObservableObject {
     private let api: any CampusCoreAPI
     private let cache: JSONStore<[CampusExam]>
     let predictions: ExamPredictionModel
+    private var opening: Task<Void, Never>?
 
     init(api: any CampusCoreAPI, userID: String, store: any DataStore = AppPersistence.migratingFileCache()) {
         self.api = api
@@ -59,6 +74,20 @@ final class ExamViewModel: ObservableObject {
             key: "exams.v1"
         )
     }
+
+    // Both screens share these requests, including when the user opens predictions immediately.
+    func open(now: Date, demo: Bool) {
+        guard opening == nil else { return }
+        opening = Task { [weak self, predictions] in
+            async let preload: Void = SessionRefreshCoordinator.$isPassive.withValue(true) {
+                await predictions.load(now: now, demo: demo)
+            }
+            await self?.load(demo: demo)
+            await preload
+        }
+    }
+
+    deinit { opening?.cancel() }
 
     func load(demo: Bool = false) async {
         guard !isRefreshing else { return }
@@ -97,16 +126,16 @@ final class ExamViewModel: ObservableObject {
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.calendar = Calendar(identifier: .gregorian)
-        day.timeZone = .current
+        day.timeZone = ScheduleCalendar.campus.timeZone
         day.dateFormat = "yyyy-MM-dd"
-        let calendar = Calendar(identifier: .gregorian)
+        let calendar = ScheduleCalendar.campus
         let today = DemoDataState.referenceDate
         func date(_ offset: Int) -> String {
             day.string(from: calendar.date(byAdding: .day, value: offset, to: today) ?? today)
         }
         let clock = DateFormatter()
         clock.locale = Locale(identifier: "en_US_POSIX")
-        clock.timeZone = .current
+        clock.timeZone = ScheduleCalendar.campus.timeZone
         clock.dateFormat = "HH:mm"
         return [
             CampusExam(course: "操作系统", time: "\(date(0)) \(clock.string(from: today.addingTimeInterval(-20 * 60)))~\(clock.string(from: today.addingTimeInterval(80 * 60)))", seatNumber: "18", location: "博学南楼 A210", isFinished: false),
@@ -114,6 +143,38 @@ final class ExamViewModel: ObservableObject {
             CampusExam(course: "数据库系统", time: "\(date(5)) 14:30~16:30", seatNumber: "07", location: "文典阁 205", isFinished: false),
             CampusExam(course: "软件工程", time: "\(date(-3)) 08:00~10:00", seatNumber: "21", location: "博学南楼 A101", isFinished: true)
         ]
+    }
+}
+
+private struct ExamPredictionPrompt: View {
+    @ObservedObject var model: ExamPredictionModel
+    let now: Date
+    let empty: Bool
+    let open: () -> Void
+
+    private var hasMatches: Bool {
+        guard let saved = model.saved else { return false }
+        return !ExamPrediction.match(saved.feed, semester: Semester.current(date: now).rawValue,
+                                     codes: saved.codes, official: [], now: now).isEmpty
+    }
+
+    var body: some View {
+        let matched = hasMatches
+        if matched || empty {
+            VStack(spacing: 10) {
+                if matched {
+                    Text("暂无新的正式排考，已匹配到本学期的预测安排。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("exams.prediction-hint")
+                } else {
+                    Text("目前没有任何考试").foregroundStyle(.secondary)
+                }
+                Button("查看考试预测", systemImage: "calendar.badge.clock", action: open)
+                    .componentButton()
+            }
+            .padding(.horizontal, 16)
+        }
     }
 }
 
@@ -148,34 +209,45 @@ struct ExamView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("exams.cached-warning")
                     }
-                    content
+                    TimelineView(.everyMinute) { tick in
+                        content(now: isDemo ? DemoDataState.referenceDate : tick.date)
+                    }
                 }
                 .padding(.bottom, 80)
             }
             .scrollIndicators(.hidden)
         }
-        .navigationTitle("考场查询")
+        .navigationTitle(ToolItem.exam.title)
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $query, isPresented: $isSearching, prompt: "搜索课程名称")
         .toolbar {
             RefreshToolbar("刷新考试", disabled: model.isRefreshing, action: {
                 await model.load(demo: isDemo)
             }) { refresh in
-                Button("考试预测", systemImage: "calendar.badge.clock") { showsPredictions = true }
-                    .accessibilityIdentifier("exams.prediction")
-                refresh
+                Button { showsPredictions = true } label: {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 15, weight: .medium))
+                        .accessibilityLabel("考试预测")
+                }
+                .accessibilityIdentifier("exams.prediction")
+                refresh.accessibilityIdentifier("exams.refresh")
             }
         }
         .navigationDestination(isPresented: $showsPredictions) {
             ExamPredictionView(model: model.predictions, exams: model)
         }
-        .task { await model.load(demo: isDemo) }
+        .onAppear { model.open(now: statusReferenceDate, demo: isDemo) }
+        .retryOnReconnect {
+            if model.predictions.message != nil {
+                await model.predictions.load(now: statusReferenceDate, refresh: true, demo: isDemo)
+            }
+        }
         .refreshable { await model.load(demo: isDemo) }
         .accessibilityIdentifier("exams.screen")
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(now: Date) -> some View {
         switch model.state {
         case .idle, .loading:
             VStack(spacing: 12) {
@@ -190,11 +262,8 @@ struct ExamView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 120)
         case .empty:
-            VStack(spacing: 10) {
-                Text("目前没有任何考试").foregroundStyle(.secondary)
-                Button("查看考试预测", systemImage: "calendar.badge.clock") { showsPredictions = true }
-                    .componentButton()
-            }.padding(.vertical, 72)
+            predictionPrompt(now: now, empty: true)
+                .padding(.vertical, 72)
         case let .failed(error):
             VStack(spacing: 20) {
                 Text(error.message).foregroundStyle(.red).multilineTextAlignment(.center)
@@ -202,30 +271,28 @@ struct ExamView: View {
             }
             .padding(24)
         case let .loaded(exams):
-            let matched = exams.filter { !isSearching || query.isEmpty || $0.course.localizedCaseInsensitiveContains(query) }
+            let rows = exams.map { exam in
+                (exam: exam, status: CampusExamDisplayStatus.resolve(time: exam.time, isFinished: exam.isFinished, now: now))
+            }
+            let searching = isSearching && !query.isEmpty
+            if !searching && !rows.contains(where: { $0.status == .ongoing || $0.status == .notStarted }) {
+                predictionPrompt(now: now)
+                    .padding(.vertical, 8)
+            }
+            let matched = rows.filter { !searching || $0.exam.course.localizedCaseInsensitiveContains(query) }
             if matched.isEmpty {
-                emptyText(isSearching && !query.isEmpty ? "未找到包含「\(query)」的考试" : "目前没有任何考试")
+                emptyText(searching ? "未找到包含「\(query)」的考试" : "目前没有任何考试")
             } else {
-                let sorted = matched.sorted(by: examSort)
-                let active = sorted.filter {
-                    CampusExamDisplayStatus.resolve(
-                        time: $0.time,
-                        isFinished: $0.isFinished,
-                        now: statusReferenceDate
-                    ) != .finished
+                let sorted = matched.sorted {
+                    ($0.status.rawValue, $0.exam.time) < ($1.status.rawValue, $1.exam.time)
                 }
-                let finished = sorted.filter {
-                    CampusExamDisplayStatus.resolve(
-                        time: $0.time,
-                        isFinished: $0.isFinished,
-                        now: statusReferenceDate
-                    ) == .finished
-                }
+                let active = sorted.filter { $0.status != .finished }
+                let finished = sorted.filter { $0.status == .finished }
                 LazyVStack(spacing: 12) {
-                    ForEach(active) { exam in examCard(exam) }
+                    ForEach(active, id: \.exam.id) { row in examCard(row.exam, status: row.status) }
                     if !finished.isEmpty {
                         DisclosureGroup("已结束 (\(finished.count))", isExpanded: $showsFinishedExams) {
-                            ForEach(finished) { exam in examCard(exam) }
+                            ForEach(finished, id: \.exam.id) { row in examCard(row.exam, status: row.status) }
                         }
                         .font(.subheadline)
                         .padding(16)
@@ -248,20 +315,18 @@ struct ExamView: View {
             .padding(.vertical, 80)
     }
 
-    private func examSort(_ lhs: CampusExam, _ rhs: CampusExam) -> Bool {
-        let order: [CampusExamDisplayStatus] = [.ongoing, .notStarted, .finished, .invalid]
-        let left = order.firstIndex(of: .resolve(time: lhs.time, isFinished: lhs.isFinished, now: statusReferenceDate)) ?? 3
-        let right = order.firstIndex(of: .resolve(time: rhs.time, isFinished: rhs.isFinished, now: statusReferenceDate)) ?? 3
-        return left == right ? lhs.time < rhs.time : left < right
+    private func predictionPrompt(now: Date, empty: Bool = false) -> some View {
+        ExamPredictionPrompt(model: model.predictions, now: now, empty: empty) {
+            showsPredictions = true
+        }
     }
 
-    private func examCard(_ exam: CampusExam) -> some View {
-        let status = CampusExamDisplayStatus.resolve(time: exam.time, isFinished: exam.isFinished, now: statusReferenceDate)
-        return VStack(alignment: .leading, spacing: 10) {
+    private func examCard(_ exam: CampusExam, status: CampusExamDisplayStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(exam.course).font(.headline.bold()).lineLimit(1)
                 Spacer(minLength: 0)
-                Label(status.title, systemImage: statusIcon(status))
+                Label(status == .invalid && exam.time == "待公布" ? "时间待公布" : status.title, systemImage: statusIcon(status))
                     .font(.caption)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10).padding(.vertical, 5)

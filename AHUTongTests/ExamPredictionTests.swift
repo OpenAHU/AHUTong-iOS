@@ -51,19 +51,30 @@ final class ExamPredictionTests: XCTestCase {
         let first = ExamPredictionModel(source: source, userID: "one", store: store)
         await first.load(now: Self.now)
         XCTAssertNotNil(first.saved)
+        await first.load(now: Self.now.addingTimeInterval(1), refresh: true)
+        let refreshCount = await source.calls
+        let codeCount = await source.codeCalls
+        XCTAssertEqual(refreshCount, 2)
+        XCTAssertEqual(codeCount, 1, "手动刷新预测不应重新请求教务课表")
         await source.goOffline()
         let second = ExamPredictionModel(source: source, userID: "one", store: store)
-        await second.load(now: Self.now.addingTimeInterval(21599))
-        XCTAssertNotNil(second.saved)
-        XCTAssertNil(second.message)
         await second.load(now: Self.now.addingTimeInterval(21600))
         XCTAssertNotNil(second.saved)
+        XCTAssertNil(second.message)
+        let cachedCalls = await source.calls
+        XCTAssertEqual(cachedCalls, refreshCount)
+        await second.load(now: Self.now.addingTimeInterval(21601))
+        XCTAssertNotNil(second.saved)
         XCTAssertNotNil(second.message)
+        let expiredCalls = await source.calls
+        let cachedCodeCalls = await source.codeCalls
+        XCTAssertEqual(expiredCalls, refreshCount + 1)
+        XCTAssertEqual(cachedCodeCalls, 1)
         let other = ExamPredictionModel(source: source, userID: "two", store: store)
         await other.load(now: Self.now)
         XCTAssertNil(other.saved)
-        let calls = await source.calls
-        XCTAssertEqual(calls, 2)
+        let accountCodeCalls = await source.codeCalls
+        XCTAssertEqual(accountCodeCalls, 2, "新账号必须单独读取课程号")
     }
 }
 
@@ -71,9 +82,11 @@ private actor PredictionFixture: ExamPredictionSource {
     let snapshot: ExamPredictionFeed
     var offline = false
     private(set) var calls = 0
+    private(set) var codeCalls = 0
     init(snapshot: ExamPredictionFeed) { self.snapshot = snapshot }
     func goOffline() { offline = true }
     func courseCodes(semester: String) throws -> [String: String] {
+        codeCalls += 1
         if offline { throw URLError(.notConnectedToInternet) }
         return ["GG61115": "大学英语"]
     }
