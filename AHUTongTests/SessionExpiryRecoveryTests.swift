@@ -144,6 +144,19 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertNil(savedCredentials)
     }
 
+    func testExpiredCardAccessTokenRenewsOnlyTheCampusCardSession() async throws {
+        RecoveryURLProtocol.state.reset()
+        let (api, _, _, session) = try await makeAPI()
+        defer { session.invalidateAndCancel() }
+
+        let token = try await api.cardAccessToken()
+
+        XCTAssertEqual(token, "renewed-card-token")
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/refresh_token"), 2)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/qrcode"), 1)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/schedule/current-week"), 0)
+    }
+
     func testBalanceBusinessExpiryRenewsThenReadsWithoutRelaunch() async throws {
         RecoveryURLProtocol.state.reset()
         let (api, _, _, session) = try await makeAPI()
@@ -241,7 +254,7 @@ private final class RecoveryResponseState: @unchecked Sendable {
     func response(for path: String) -> (Int, String) {
         lock.withLock {
             counts[path, default: 0] += 1
-            if ["/exam", "/grade"].contains(path), alwaysExpired || counts[path] == 1 {
+            if ["/exam", "/grade", "/ycard/refresh_token"].contains(path), alwaysExpired || counts[path] == 1 {
                 return (401, #"{"error":"campus_session_expired"}"#)
             }
             if path == "/schedule/current-week" {
@@ -250,6 +263,7 @@ private final class RecoveryResponseState: @unchecked Sendable {
             }
             switch path {
             case "/xzxcard/yue": return (503, "{}")
+            case "/ycard/refresh_token": return (200, #"{"access_token":"renewed-card-token"}"#)
             case "/ycard/balance":
                 return counts[path] == 1 ? (200, #"{"code":50000,"msg":"登录已过期"}"#)
                     : (200, #"{"code":10000,"object":26.5}"#)
