@@ -73,13 +73,15 @@ final class OnboardingViewModel: ObservableObject {
         }
     }
 
-    func resetConsent() async {
+    func resetConsent() async -> Bool {
+        consent = .empty
         do {
             try await store.reset()
-            consent = .empty
             errorMessage = nil
+            return true
         } catch {
             errorMessage = "无法撤回协议状态，请重试。"
+            return false
         }
     }
 

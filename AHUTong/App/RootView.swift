@@ -147,6 +147,7 @@ struct RootView: View {
         } message: { Text(updatePrompt?.message ?? "") }
         #endif
         .onChange(of: onboardingModel.consent) { _, consent in
+            if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
             Task {
                 await restoreForCurrentConsent()

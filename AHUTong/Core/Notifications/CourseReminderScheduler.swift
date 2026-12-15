@@ -39,6 +39,13 @@ actor SystemNotificationScheduler: NotificationScheduling {
         try await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    func removeCourseReminders() async throws {
+        try await replaceCourseReminders(with: [])
+        let delivered = await center.deliveredNotifications()
+        let ids = delivered.map(\.request.identifier).filter { $0.hasPrefix("course-reminder.") }
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     func replaceCourseReminders(with requests: [CourseReminderRequest]) async throws {
         let pending = await center.pendingNotificationRequests()
         center.removePendingNotificationRequests(

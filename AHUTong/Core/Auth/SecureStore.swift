@@ -5,6 +5,7 @@ protocol SecureStore: Sendable {
     func data(forAccount account: String) async throws -> Data?
     func set(_ data: Data, forAccount account: String) async throws
     func removeValue(forAccount account: String) async throws
+    func clearService() async throws
 }
 
 enum SecureStoreError: Error, Equatable, Sendable {
@@ -68,6 +69,18 @@ actor KeychainSecureStore: SecureStore {
         }
     }
 
+    /// One app-owned service only, including credentials for previously used accounts.
+    func clearService() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw SecureStoreError.unexpectedStatus(status)
+        }
+    }
+
     private func baseQuery(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -91,4 +104,6 @@ actor InMemorySecureStore: SecureStore {
     func removeValue(forAccount account: String) async throws {
         values.removeValue(forKey: account)
     }
+
+    func clearService() { values.removeAll() }
 }

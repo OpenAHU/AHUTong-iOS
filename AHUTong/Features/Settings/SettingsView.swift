@@ -86,14 +86,17 @@ struct SettingsView: View {
         .confirmationDialog("清除本机数据？", isPresented: $showClearConfirmation, titleVisibility: .visible) {
             Button("清除", role: .destructive) {
                 Task {
-                    await AppDataCleaner.clearCaches()
-                    await appModel.signOut()
-                    await onboardingModel.resetConsent()
+                    let issues = await appModel.resetLocalData(consent: onboardingModel)
+                    if issues.isEmpty {
+                        toastCenter.show("已清除本机数据")
+                    } else {
+                        toastCenter.show("部分数据未能清除（\(issues.joined(separator: "、"))），请重试。", duration: .seconds(8))
+                    }
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将退出登录，并清除课表、缓存和隐私选择。")
+            Text("将退出登录，清除本机课表、缓存、偏好、背景副本和隐私选择，并取消课程提醒。相册原图不受影响。待确认的支付记录会保留。手动添加的课表码需在小组件中清除。")
         }
         .alert("更新说明", isPresented: $showUpdateLog) {
             Button("确定", role: .cancel) {}
@@ -630,27 +633,6 @@ struct IOSLicenseEntry: Identifiable, Equatable, Sendable {
 enum IOSLicenseCatalog {
     static let entries = [
         IOSLicenseEntry(
-            name: "holiday-cn",
-            author: "NateScarlet",
-            url: URL(string: "https://github.com/NateScarlet/holiday-cn")!,
-            license: "MIT License",
-            bundledDocuments: ["HolidayCN-LICENSE.txt"]
-        ),
-        IOSLicenseEntry(
-            name: "Sentry SDK 9.31.0",
-            author: "Sentry",
-            url: URL(string: "https://github.com/getsentry/sentry-cocoa")!,
-            license: "MIT License",
-            bundledDocuments: ["Sentry-LICENSE.txt"]
-        ),
-        IOSLicenseEntry(
-            name: "Material Icons",
-            author: "The Android Open Source Project",
-            url: URL(string: "https://github.com/google/material-design-icons")!,
-            license: "Apache License 2.0",
-            bundledDocuments: ["MaterialIcons-NOTICE.txt", "MaterialIcons-LICENSE.txt"]
-        ),
-        IOSLicenseEntry(
             name: "GuiXu (Rust rewrite)",
             author: "Delsart 与 GuiXu Rust contributors",
             url: URL(string: "https://github.com/Yukon163/GuiXu/tree/rust-rewrite")!,
@@ -670,6 +652,27 @@ enum IOSLicenseCatalog {
             url: URL(string: "https://github.com/OpenAHU/AHUTong-sdk/blob/master/Cargo.lock")!,
             license: "精确版本由随构建固定的 Cargo.lock 记录；各项遵循其上游许可证",
             bundledDocuments: []
+        ),
+        IOSLicenseEntry(
+            name: "Material Icons",
+            author: "The Android Open Source Project",
+            url: URL(string: "https://github.com/google/material-design-icons")!,
+            license: "Apache License 2.0",
+            bundledDocuments: ["MaterialIcons-NOTICE.txt", "MaterialIcons-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
+            name: "Sentry SDK 9.31.0",
+            author: "Sentry",
+            url: URL(string: "https://github.com/getsentry/sentry-cocoa")!,
+            license: "MIT License",
+            bundledDocuments: ["Sentry-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
+            name: "holiday-cn",
+            author: "NateScarlet",
+            url: URL(string: "https://github.com/NateScarlet/holiday-cn")!,
+            license: "MIT License",
+            bundledDocuments: ["HolidayCN-LICENSE.txt"]
         )
     ]
 }
@@ -743,24 +746,5 @@ private struct ThirdPartyLicensesView: View {
             return value
         }
         .joined(separator: "\n\n")
-    }
-}
-
-@MainActor
-enum AppDataCleaner {
-    static func clearCaches() async {
-        _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(false, courses: [], currentWeek: 1)
-        await AppPersistence.clearCaches()
-        if let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/Cache", isDirectory: true))
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/Repository", isDirectory: true))
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/schedule-widget.json"))
-        }
-        let exact = ["home.widget-layout", "schedule.show-all", "schedule.preview-next", "home.default-payment-code", "notifications.course-reminders", "notifications.live-activity"]
-        let prefixes = ["campus-card.balance.", "payments.pending-order.", DebugRuntimeSettings.endpointKeyPrefix]
-        for key in UserDefaults.standard.dictionaryRepresentation().keys where exact.contains(key) || prefixes.contains(where: key.hasPrefix) {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        try? await AppRuntime.widgetSnapshotStore.save(.unavailable(.signedOut))
     }
 }

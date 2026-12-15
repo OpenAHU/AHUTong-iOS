@@ -312,6 +312,26 @@ final class AppModel: ObservableObject {
         sessionState = .signedOut
     }
 
+    func resetLocalData(consent: OnboardingViewModel) async -> [String] {
+        sessionGeneration = UUID()
+        sessionState = .loading
+        reauthenticationMessage = nil
+        AppDiagnostics.shared.updateConsent(.empty)
+        AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
+
+        var issues = [String]()
+        do { try await sessionStore.clear() } catch { issues.append("校园会话") }
+        do { try await credentialStore.removeAllCredentials() } catch { issues.append("钥匙串") }
+        if !AppRuntime.usesIsolatedUITestStorage {
+            do { try await campusAPI.initialize(cookiesJSON: "") } catch { issues.append("校园登录状态") }
+        }
+        issues += await AppDataCleaner.reset()
+        if !(await consent.resetConsent()) { issues.append("隐私选择") }
+        sessionState = .signedOut
+        return issues
+    }
+
     func signOut() async {
         sessionGeneration = UUID()
         AppDiagnostics.shared.accountChanged()
@@ -322,6 +342,9 @@ final class AppModel: ObservableObject {
         try? await sessionStore.clear()
         try? await campusAPI.initialize(cookiesJSON: "")
         try? await AppRuntime.widgetSnapshotStore.save(.unavailable(.signedOut))
+        if !AppRuntime.usesIsolatedUITestStorage {
+            try? await SystemNotificationScheduler().removeCourseReminders()
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
         defaults.set(false, forKey: Self.experienceEnabledKey)
         sessionState = .signedOut

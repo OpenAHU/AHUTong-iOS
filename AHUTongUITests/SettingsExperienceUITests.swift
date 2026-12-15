@@ -230,12 +230,29 @@ final class SettingsExperienceUITests: XCTestCase {
         if !clear.isHittable { app.swipeUp() }
         XCTAssertTrue(clear.waitForExistence(timeout: 3))
         clear.tap()
-        XCTAssertTrue(app.staticTexts["将退出登录，并清除课表、缓存和隐私选择。"].waitForExistence(timeout: 3))
+        let description = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "相册原图不受影响")).firstMatch
+        XCTAssertTrue(description.waitForExistence(timeout: 3))
         capture("clear-data-confirmation", app)
         // iOS may present this as a popover without a separate Cancel row.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
-        XCTAssertTrue(app.staticTexts["将退出登录，并清除课表、缓存和隐私选择。"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(description.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["settings.account-login"].exists)
+    }
+
+    @MainActor
+    func testConfirmedLocalResetReturnsToConsentWithoutRelaunch() {
+        // --demo-session routes credentials, defaults, background and widget storage to isolated fixtures.
+        let app = openSettings()
+        defer { app.terminate() }
+        let clear = app.buttons["settings.clear-data"]
+        if !clear.isHittable { app.swipeUp() }
+        clear.tap()
+        let confirmation = app.buttons["清除"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 3))
+        confirmation.tap()
+        XCTAssertTrue(app.staticTexts["onboarding.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["隐私政策"].exists)
+        capture("privacy-after-reset", app)
     }
 
     @MainActor
