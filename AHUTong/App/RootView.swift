@@ -22,8 +22,10 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
+    #if !AHUTONG_TESTFLIGHT
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
+    #endif
 
     init(
         consentStore: any AgreementConsentStoring = AgreementConsentStore(
@@ -102,6 +104,7 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
+        #if !AHUTONG_TESTFLIGHT
         .task(id: canPresentUpdate) {
             guard canPresentUpdate else { return }
             await updateMonitor.check()
@@ -117,6 +120,7 @@ struct RootView: View {
             }
             Button("稍后", role: .cancel) { updatePrompt = nil }
         } message: { Text(updatePrompt?.message ?? "") }
+        #endif
         .onChange(of: onboardingModel.consent) { _, consent in
             AppDiagnostics.shared.updateConsent(consent)
             Task {
@@ -192,6 +196,7 @@ struct RootView: View {
         }
     }
 
+    #if !AHUTONG_TESTFLIGHT
     private var canPresentUpdate: Bool {
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
@@ -202,6 +207,7 @@ struct RootView: View {
         case .loading, .signedOut: return false
         }
     }
+    #endif
 
     private var tabSelection: Binding<AppTab> {
         Binding(get: { selectedTab }, set: { tab in

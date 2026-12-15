@@ -13,8 +13,10 @@ struct SettingsView: View {
     @ObservedObject var appModel: AppModel
     @State private var showClearConfirmation = false
     @State private var showUpdateLog = false
+    #if !AHUTONG_TESTFLIGHT
     @State private var updateResult: AppUpdateResult?
     @State private var isCheckingUpdate = false
+    #endif
     @State private var showsPrivacyConsent = false
 
     var body: some View {
@@ -43,6 +45,7 @@ struct SettingsView: View {
                     showClearConfirmation = true
                 }
                 .accessibilityIdentifier("settings.clear-data")
+                #if !AHUTONG_TESTFLIGHT
                 settingsButton(isCheckingUpdate ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                     guard !isCheckingUpdate else { return }
                     isCheckingUpdate = true
@@ -57,6 +60,7 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(isCheckingUpdate)
+                #endif
                 settingsButton("更新说明", systemImage: "doc.text") { showUpdateLog = true }
                     .accessibilityIdentifier("settings.update-notes")
             }
@@ -89,8 +93,13 @@ struct SettingsView: View {
         .alert("更新说明", isPresented: $showUpdateLog) {
             Button("确定", role: .cancel) {}
         } message: {
+            #if AHUTONG_TESTFLIGHT
+            Text("• 修复会话续期时重复登录和空教室切换校区后显示旧结果的问题。\n• 新增小组件课表码导入，学期结束后会提示更新课表。")
+            #else
             Text("1.0.9\n\n• 新增“打开扫一扫”快捷指令。\n• 付款码快捷指令直接全屏显示并提高亮度。\n• 扫码支持全屏取景、手电筒和双指缩放。\n• 修复扫码识别与前后台恢复。")
+            #endif
         }
+        #if !AHUTONG_TESTFLIGHT
         .alert("检查更新", isPresented: Binding(
             get: { updateResult != nil },
             set: { if !$0 { updateResult = nil } }
@@ -100,6 +109,7 @@ struct SettingsView: View {
             }
             Button("知道了", role: .cancel) { updateResult = nil }
         } message: { Text(updateResult?.message ?? "") }
+        #endif
         .sheet(isPresented: $showsPrivacyConsent) {
             PrivacyConsentSheet(
                 accept: onboardingModel.consent.privacyDecision == .accepted ? nil : {
