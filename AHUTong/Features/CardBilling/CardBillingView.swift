@@ -82,7 +82,7 @@ struct CardBillingView: View {
                 }
                 .navigationTitle("筛选账单")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showsFilters = false } } }
-            }.presentationDetents([.medium, .large])
+            }.componentSheet()
         }
     }
     private func refresh() async { await model.refresh(range: range, type: type == "all" ? nil : type, demo: AppRuntime.isDemoSession) }

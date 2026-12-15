@@ -25,7 +25,7 @@ struct WeatherView: View {
             }
             .sheet(isPresented: $showSettings) {
                 NavigationStack { WeatherSettingsView() }
-                    .presentationDetents([.medium, .large])
+                    .componentSheet()
                     .presentationDragIndicator(.visible)
             }
             .task { await model.start(autoLocate: !AppRuntime.isDemoSession) }

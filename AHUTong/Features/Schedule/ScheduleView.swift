@@ -523,7 +523,7 @@ private struct ScheduleSettingsView: View {
             // for partial-height sheets; painting an opaque background hides it.
             .background(Color.clear)
         }
-        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(isExperienceMode ? 460 : 400), .large])
+        .componentSheet(detents: dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(isExperienceMode ? 460 : 400), .large])
         .presentationDragIndicator(.visible)
     }
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BackgroundEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var draft: BackgroundDraft
     let store: AppBackgroundStore
@@ -89,7 +90,10 @@ struct BackgroundEditor: View {
                 adjustment("遮罩", $draft.adjustments.maskOpacity, 0...1)
                 adjustment("亮度", $draft.adjustments.brightness, -0.5...0.5)
                 adjustment("饱和度", $draft.adjustments.saturation, 0...2)
-                adjustment("模糊", $draft.adjustments.blur, 0...24, suffix: " pt")
+                adjustment("模糊", Binding(
+                    get: { draft.adjustments.blurPixels(at: displayScale) },
+                    set: { draft.adjustments.blur = $0 / displayScale }
+                ), BackgroundAdjustments.blurRange, suffix: " px", step: BackgroundAdjustments.blurStep)
             case .motion:
                 Toggle("动态视差", isOn: $draft.adjustments.motionEnabled)
                     .accessibilityIdentifier("background.editor.motion")
@@ -102,13 +106,20 @@ struct BackgroundEditor: View {
     }
 
     private func adjustment<T: BinaryFloatingPoint>(
-        _ title: String, _ value: Binding<T>, _ range: ClosedRange<T>, suffix: String = "%"
+        _ title: String, _ value: Binding<T>, _ range: ClosedRange<T>, suffix: String = "%", step: T.Stride? = nil
     ) -> some View where T.Stride: BinaryFloatingPoint {
         let number = Double(value.wrappedValue) * (suffix == "%" ? 100 : 1)
+        let digits = step != nil ? 0...1 : (suffix == "×" ? 2...2 : 0...0)
+        let label = number.formatted(.number.precision(.fractionLength(digits))) + suffix
         return HStack(spacing: 12) {
             Text(title).font(.subheadline)
-            Slider(value: value, in: range).accessibilityLabel(title)
-            Text(number.formatted(.number.precision(.fractionLength(suffix == "×" ? 2 : 0))) + suffix)
+            Group {
+                if let step { Slider(value: value, in: range, step: step) }
+                else { Slider(value: value, in: range) }
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(label)
+            Text(label)
                 .font(.caption.monospacedDigit()).frame(minWidth: 48, alignment: .trailing)
         }
     }

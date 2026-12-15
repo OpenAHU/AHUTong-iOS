@@ -87,6 +87,15 @@ final class SettingsExperienceUITests: XCTestCase {
         let tabs = app.segmentedControls["background.editor.tabs"]
         tabs.buttons["画面"].tap()
         XCTAssertTrue(app.sliders["饱和度"].waitForExistence(timeout: 3))
+        let blur = app.sliders["模糊"]
+        blur.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertEqual(blur.value as? String, "16 px")
+        // XCUI drags approximate the target. Check the displayed step, not the thumb coordinates.
+        blur.adjust(toNormalizedSliderPosition: 0.53125)
+        let value = try XCTUnwrap(blur.value as? String)
+        let pixels = try XCTUnwrap(Double(value.replacingOccurrences(of: " px", with: "")))
+        XCTAssertEqual(pixels, 8.5, accuracy: 1.5)
+        XCTAssertEqual(pixels.truncatingRemainder(dividingBy: 0.5), 0)
         capture("background-editor-tone", app)
         tabs.buttons["视差"].tap()
         XCTAssertTrue(app.switches["background.editor.motion"].waitForExistence(timeout: 3))

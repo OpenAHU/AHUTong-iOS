@@ -45,17 +45,22 @@ final class AppShellUITests: XCTestCase {
     @MainActor
     func testStudyRepositoryFromTools() {
         let app = XCUIApplication()
-        launchDemo(app)
+        launchDemo(app, additionalArguments: ["--demo-background", "-appearance.mode", "dark", "-appearance.componentOptimization", "YES"])
         defer { app.terminate() }
         openTool("tools.study-repository", app: app)
         XCTAssertTrue(app.buttons["repository.downloads"].waitForExistence(timeout: 5))
         capture("route-StudyRepository", app: app)
+        app.buttons["repository.settings"].tap()
+        XCTAssertTrue(app.staticTexts["GitHub 加速源"].waitForExistence(timeout: 4))
+        capture("repository-settings-sheet", app: app)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["repository.settings"].wait(for: \.isHittable, toEqual: true, timeout: 4))
     }
 
     @MainActor
     func testGradesFromTools() {
         let app = XCUIApplication()
-        launchDemo(app)
+        launchDemo(app, additionalArguments: ["--demo-background", "-appearance.mode", "dark", "-appearance.componentOptimization", "YES"])
         defer { app.terminate() }
         openTool("tools.grade", app: app)
         XCTAssertTrue(app.descendants(matching: .any)["grades.screen"].waitForExistence(timeout: 5))
@@ -65,6 +70,14 @@ final class AppShellUITests: XCTestCase {
         capture("grade-refresh", app: app)
         XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 3))
         capture("route-Grades", app: app)
+        let semester = app.buttons["grades.semester-filter"]
+        XCTAssertTrue(semester.waitForExistence(timeout: 4))
+        semester.tap()
+        let option = app.buttons["2024-2025 第1学期"]
+        XCTAssertTrue(option.waitForExistence(timeout: 3))
+        option.tap()
+        XCTAssertTrue(app.staticTexts["数据库系统"].waitForExistence(timeout: 4))
+        capture("grades-semester-changed", app: app)
     }
 
     @MainActor
@@ -625,10 +638,10 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchDemo(_ app: XCUIApplication) {
+    private func launchDemo(_ app: XCUIApplication, additionalArguments: [String] = []) {
         app.terminate()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
-        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launchArguments = ["--demo-consent", "--demo-session"] + additionalArguments
         app.launch()
         XCTAssertTrue(app.staticTexts["screen.home"].waitForExistence(timeout: 5))
     }

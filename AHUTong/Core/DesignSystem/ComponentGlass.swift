@@ -9,6 +9,12 @@ extension View {
         modifier(ComponentSurface(radius: radius, fill: fill, tint: tint, border: border))
     }
 
+    // A partial-height sheet already provides its own system glass surface.
+    func componentSheet(detents: Set<PresentationDetent> = [.medium, .large]) -> some View {
+        environment(\.componentGlass, false)
+            .presentationDetents(detents)
+    }
+
     func componentButton(prominent: Bool = false) -> some View {
         modifier(ComponentButton(prominent: prominent))
     }
@@ -24,7 +30,8 @@ private struct ComponentSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(iOS 26, *), enabled {
-            content.glassEffect(.regular.tint(tint), in: shape)
+            content.environment(\.componentGlass, false)
+                .glassEffect(.regular.tint(tint), in: shape)
         } else {
             content.background(fill, in: shape).overlay {
                 if border { shape.strokeBorder(Color(uiColor: .separator).opacity(0.5)).allowsHitTesting(false) }

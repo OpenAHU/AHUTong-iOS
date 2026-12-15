@@ -17,7 +17,7 @@ final class ExperiencePolishUITests: XCTestCase {
 
     func testWidgetInstallationGuideCanBeReadAndDismissed() {
         // This in-memory demo session never logs in, logs out, or writes Keychain.
-        let app = launch(additionalArguments: ["--demo-session"])
+        let app = launch(additionalArguments: ["--demo-session", "--demo-background", "-appearance.mode", "dark"])
         app.tabBars.buttons["小工具"].tap()
         let add = app.buttons["tools.widget-add"]
         for _ in 0..<5 {
@@ -29,6 +29,7 @@ final class ExperiencePolishUITests: XCTestCase {
         let done = app.buttons["tools.widget-guide.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["添加课表小组件"].exists)
+        capture(app, "widget-guide-sheet")
         app.swipeUp()
         let copy = app.buttons["tools.widget-guide.copy"]
         for _ in 0..<3 where !copy.isHittable { app.swipeUp() }
@@ -136,16 +137,23 @@ final class ExperiencePolishUITests: XCTestCase {
         let fourth = app.buttons["schedule.week.4"]
         XCTAssertTrue(fourth.waitForExistence(timeout: 5))
         let left = first.frame.minX
+        let width = first.frame.width
         let right = fourth.frame.maxX
-        fourth.tap()
-        let selected = app.buttons["schedule.week.4"]
+        // Move the selected two-digit week to the trailing edge, as in a partial drag.
+        for week in 4...15 {
+            let next = app.buttons["schedule.week.\(week)"]
+            XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 3))
+            next.tap()
+        }
+        let selected = app.buttons["schedule.week.15"]
         XCTAssertTrue(selected.isSelected)
         let start = selected.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 40, dy: 0)),
                     withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(selected.isSelected)
         XCTAssertGreaterThanOrEqual(selected.frame.minX, left - 1)
-        XCTAssertLessThanOrEqual(selected.frame.maxX, right + 1)
+        XCTAssertEqual(selected.frame.maxX, right, accuracy: 1)
+        XCTAssertEqual(selected.frame.width, width, accuracy: 1)
         capture(app, "week-glass-settled")
     }
 
