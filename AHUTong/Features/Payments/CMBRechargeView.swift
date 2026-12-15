@@ -230,7 +230,7 @@ enum CMBRechargeWebConfigurationFactory {
 }
 
 @MainActor
-private final class CMBRechargeSessionModel: ObservableObject {
+final class CMBRechargeSessionModel: ObservableObject {
     struct Bootstrap: Sendable {
         let accessToken: String
         let cookies: [CampusCookie]
@@ -246,12 +246,22 @@ private final class CMBRechargeSessionModel: ObservableObject {
 
     private let bootstrapProvider: @Sendable () async throws -> Bootstrap
     private var generation = 0
+    private var hasRetriedEntry = false
 
     init(bootstrapProvider: @escaping @Sendable () async throws -> Bootstrap) {
         self.bootstrapProvider = bootstrapProvider
     }
 
-    func prepare() async {
+    // The web view is replaced on recovery. Keep the retry limit with the screen.
+    func prepare(recovering requestID: Int? = nil) async {
+        if let requestID {
+            guard case let .ready(_, _, activeID) = phase, activeID == requestID else { return }
+            guard !hasRetriedEntry else {
+                phase = .failed("校园卡登录状态仍然无效，请手动重试")
+                return
+            }
+        }
+        hasRetriedEntry = requestID != nil
         generation += 1
         let currentGeneration = generation
         phase = .preparing
@@ -268,18 +278,19 @@ private final class CMBRechargeSessionModel: ObservableObject {
                 cookies: bootstrap.cookies,
                 requestID: currentGeneration
             )
-        } catch is CancellationError {
-            return
-        } catch let error as CMBRechargeURLBuilderError {
-            phase = .failed(error.localizedDescription)
-        } catch let error as CMBRechargeBootstrapError {
-            phase = .failed(error.localizedDescription)
-        } catch let error as CampusCoreError where error == .unauthorized {
-            phase = .failed("校园卡登录状态已失效，请重新登录后重试")
         } catch {
-            // Never expose or log the token provider's raw error because an
-            // upstream request error can contain a credential-bearing URL.
-            phase = .failed("校园卡登录凭证暂未就绪，请稍后重试")
+            guard currentGeneration == generation, !Task.isCancelled, !(error is CancellationError) else { return }
+            // Only display known messages. Underlying errors may contain a credential-bearing URL.
+            switch error {
+            case let error as CMBRechargeURLBuilderError:
+                phase = .failed(error.localizedDescription)
+            case let error as CMBRechargeBootstrapError:
+                phase = .failed(error.localizedDescription)
+            case CampusCoreError.unauthorized:
+                phase = .failed("校园卡登录状态已失效，请重新登录后重试")
+            default:
+                phase = .failed("校园卡登录凭证暂未就绪，请稍后重试")
+            }
         }
     }
 
@@ -410,8 +421,8 @@ struct CMBRechargeView: View {
                     cookies: cookies,
                     requestID: requestID,
                     state: webState,
-                    onSessionExpired: {
-                        Task { await session.prepare() }
+                    onSessionExpired: { expiredID in
+                        Task { await session.prepare(recovering: expiredID) }
                     }
                 )
 
@@ -464,7 +475,7 @@ private struct CMBRechargeWebViewRepresentable: UIViewRepresentable {
     let cookies: [CampusCookie]
     let requestID: Int
     @ObservedObject var state: CMBRechargeWebState
-    let onSessionExpired: @MainActor () -> Void
+    let onSessionExpired: @MainActor (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(state: state, onSessionExpired: onSessionExpired)
@@ -502,7 +513,7 @@ private struct CMBRechargeWebViewRepresentable: UIViewRepresentable {
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeAllUserScripts()
         coordinator.stopObserving()
-        coordinator.detach()
+        coordinator.detach(from: webView)
     }
 
     @MainActor
@@ -510,12 +521,11 @@ private struct CMBRechargeWebViewRepresentable: UIViewRepresentable {
         private weak var state: CMBRechargeWebState?
         private var progressObservation: NSKeyValueObservation?
         private var loadedRequestID: Int?
-        private var automaticSessionRefreshes = 0
-        private let onSessionExpired: @MainActor () -> Void
+        private let onSessionExpired: @MainActor (Int) -> Void
 
         init(
             state: CMBRechargeWebState,
-            onSessionExpired: @escaping @MainActor () -> Void
+            onSessionExpired: @escaping @MainActor (Int) -> Void
         ) {
             self.state = state
             self.onSessionExpired = onSessionExpired
@@ -538,8 +548,9 @@ private struct CMBRechargeWebViewRepresentable: UIViewRepresentable {
             progressObservation = nil
         }
 
-        func detach() {
-            state?.clear()
+        func detach(from webView: WKWebView) {
+            loadedRequestID = nil
+            if state?.webView === webView { state?.clear() }
             state = nil
         }
 
@@ -678,15 +689,9 @@ private struct CMBRechargeWebViewRepresentable: UIViewRepresentable {
         }
 
         private func handleSessionExpiration(in webView: WKWebView) {
+            guard let requestID = loadedRequestID else { return }
             webView.stopLoading()
-            guard automaticSessionRefreshes == 0 else {
-                state?.isLoading = false
-                state?.errorMessage = "校园卡登录状态仍然无效，请手动重试"
-                return
-            }
-            automaticSessionRefreshes += 1
-            state?.isLoading = true
-            onSessionExpired()
+            onSessionExpired(requestID)
         }
     }
 }

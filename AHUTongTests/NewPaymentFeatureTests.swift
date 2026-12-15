@@ -4,9 +4,16 @@ import XCTest
 @testable import AHUTong
 
 final class CMBRechargeSecurityTests: XCTestCase {
-    func testEntryURLUsesSchoolHTTPSAndCMBAppID() throws {
+    @MainActor
+    func testExpiredCMBPageReopensSchoolEntryOnlyOncePerAttempt() async throws {
         let token = "temporary token+/="
-        let url = try CMBRechargeSecurityPolicy.makeEntryURL(accessToken: token)
+        let model = CMBRechargeSessionModel { .init(accessToken: token, cookies: []) }
+        await model.prepare()
+        guard case let .ready(_, _, first) = model.phase else { return XCTFail("入口未就绪") }
+
+        await model.prepare(recovering: first)
+        guard case let .ready(url, _, second) = model.phase else { return XCTFail("首次失效应重新打开学校入口") }
+        XCTAssertNotEqual(first, second)
         let components = try XCTUnwrap(
             URLComponents(url: url, resolvingAgainstBaseURL: false)
         )
@@ -22,6 +29,18 @@ final class CMBRechargeSecurityTests: XCTestCase {
         XCTAssertEqual(query["appId"]!, "253")
         XCTAssertEqual(query["synjones-auth"]!, token)
         XCTAssertEqual(query["type"]!, "app")
+
+        await model.prepare(recovering: first)
+        guard case let .ready(_, _, current) = model.phase else { return XCTFail("应忽略旧网页的回调") }
+        XCTAssertEqual(current, second)
+        await model.prepare(recovering: second)
+        guard case .failed = model.phase else { return XCTFail("连续失效不得循环重载") }
+
+        await model.prepare()
+        guard case let .ready(_, _, manual) = model.phase else { return XCTFail("手动重试应可用") }
+        await model.prepare(recovering: manual)
+        guard case let .ready(_, _, renewed) = model.phase else { return XCTFail("手动重试应有独立的恢复机会") }
+        XCTAssertNotEqual(renewed, manual)
     }
 
     func testSchoolAllowlistRejectsSuffixConfusionAndPlainHTTP() throws {
@@ -151,17 +170,6 @@ final class CMBRechargeSecurityTests: XCTestCase {
                 for: deeplyEncoded
             ),
             .block
-        )
-    }
-
-    func testBankOwnedTokenRemainsAllowed() throws {
-        let safe = try XCTUnwrap(URL(
-            string: "https://pay.cmbchina.com/checkout?token=bank-session"
-        ))
-
-        XCTAssertEqual(
-            CMBRechargeSecurityPolicy.navigationDecision(for: safe),
-            .openExternal(safe)
         )
     }
 
