@@ -64,24 +64,18 @@ struct ExamPrediction: Identifiable, Equatable, Sendable {
         guard feed.schemaVersion == 1, feed.semester == semester else { return [] }
         let calendar = ScheduleCalendar.campus
         let format = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
-        let today = format.format(now)
-        let current = calendar.dateComponents([.hour, .minute], from: now)
-        let clockNow = String(format: "%02d:%02d", current.hour ?? 0, current.minute ?? 0)
         var confirmed = [String: Self]()
         for exam in official where !exam.isFinished {
-            let parts = exam.time.split(whereSeparator: { $0.isWhitespace || "~～–".contains($0) }).map(String.init)
-            guard parts.count == 3, (try? format.parse(parts[0])) != nil,
-                  let start = clock(parts[1]), let end = clock(parts[2]), end > start,
-                  parts[0] > today || (parts[0] == today && end >= clockNow) else { continue }
+            guard let range = ExamTimeRange(exam.time), range.endsAt >= now else { continue }
             let key = nameKey(exam.course)
-            let row = Self(name: key, date: parts[0], times: ["\(start)–\(end)"], confirmed: true)
+            let row = Self(name: key, date: range.date, times: ["\(range.start)–\(range.end)"], confirmed: true)
             if let other = confirmed[key], (other.date, other.times[0]) >= (row.date, row.times[0]) { continue }
             confirmed[key] = row
         }
 
         var groups = [String: Self]()
         for slot in feed.courses {
-            guard let code = normalize(slot.code),
+            guard let code = normalize(slot.code) ?? normalize(slot.baseCode),
                   let ownName = codes[code] ?? normalize(slot.baseCode).flatMap({ codes[$0] }),
                   let date = slot.date?.trimmingCharacters(in: .whitespacesAndNewlines),
                   let day = try? format.parse(date), format.format(day) == date else { continue }
@@ -131,7 +125,7 @@ struct OfficialExamPredictionSource: ExamPredictionSource {
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 15
         client = CampusAuthenticatedClient(campusAPI: api, session: URLSession(configuration: config))
         self.transport = transport
     }
@@ -183,7 +177,7 @@ struct OfficialExamPredictionSource: ExamPredictionSource {
 
     func feed() async throws -> ExamPredictionFeed {
         // This public file is the same for everyone. No course or account data leaves the device.
-        var request = URLRequest(url: URL(string: "https://inchangejiang.cn/exam/exam_schedule.json")!, timeoutInterval: 12)
+        var request = URLRequest(url: URL(string: "https://inchangejiang.cn/exam/exam_schedule.json")!, timeoutInterval: 8)
         request.httpShouldHandleCookies = false
         func fetch() async throws -> ExamPredictionFeed {
             let (data, response) = try await transport.data(for: request)
@@ -194,7 +188,12 @@ struct OfficialExamPredictionSource: ExamPredictionSource {
         }
         do { return try await fetch() }
         catch {
-            guard !(error is PredictionError), !(error is CancellationError), (error as? URLError)?.code != .cancelled else { throw error }
+            // Do not spend a second timeout on a slow or offline connection.
+            switch error {
+            case let urlError as URLError where [.networkConnectionLost, .cannotConnectToHost].contains(urlError.code): break
+            case NetworkError.unacceptableStatusCode(502...504): break
+            default: throw error
+            }
             try await Task.sleep(for: .milliseconds(700))
             return try await fetch()
         }

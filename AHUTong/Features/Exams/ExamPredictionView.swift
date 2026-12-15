@@ -38,20 +38,10 @@ final class ExamPredictionModel: ObservableObject {
         if !refresh, let saved, (0..<(6 * 3600.0)).contains(now.timeIntervalSince(saved.fetchedAt)) { return }
 
         do {
-            let codes: [String: String]
-            if let saved, !refresh {
-                codes = saved.codes
-            } else {
-                do { codes = try await source.courseCodes(semester: semester) }
-                catch {
-                    guard let saved, !(error is PredictionError), !(error is CancellationError) else { throw error }
-                    codes = saved.codes
-                    message = "课表课程号未能刷新，已按本学期保存的课程匹配。"
-                }
-            }
-            guard !codes.isEmpty else { throw PredictionError.missingCodes }
-            try Task.checkCancellation()
-            let feed = try await source.feed()
+            // Only the public timetable needs refreshing once this account's course numbers are known.
+            async let slots = source.feed()
+            let codes = try await courseCodes(semester: semester)
+            let feed = try await slots
             guard feed.schemaVersion == 1, feed.semester == semester else { throw PredictionError.semesterMismatch }
             try Task.checkCancellation()
             if !feed.courses.isEmpty || feed.complete == true || saved == nil {
@@ -64,9 +54,22 @@ final class ExamPredictionModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             message = saved != nil ? "更新失败，正在显示本学期上次保存的预测。"
                 : (error as? PredictionError)?.errorDescription ?? "暂时无法获取考试预测，请稍后重试。"
         }
+    }
+
+    private func courseCodes(semester: String) async throws -> [String: String] {
+        if let saved, saved.feed.semester == semester { return saved.codes }
+        let cache = JSONStore<[String: String]>(store: store, key: "exam-codes.v1.\(semester)")
+        if let cached = try? await cache.load(), !cached.isEmpty { return cached }
+        try Task.checkCancellation()
+        let codes = try await source.courseCodes(semester: semester)
+        guard !codes.isEmpty else { throw PredictionError.missingCodes }
+        try Task.checkCancellation()
+        try? await cache.save(codes)
+        return codes
     }
 
     private static func sample(semester: String, now: Date) -> Saved {
@@ -133,19 +136,16 @@ struct ExamPredictionView: View {
         .navigationTitle("考试预测")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            RefreshToolbar("刷新预测", disabled: model.isLoading || exams.isRefreshing) { await refresh() }
+            RefreshToolbar("刷新预测", disabled: model.isLoading) { await refresh() }
         }
-        .task { await model.load(now: now, demo: demo) }
         .refreshable { await refresh() }
         .retryOnReconnect {
-            if model.message != nil { await model.load(now: now, refresh: true) }
+            if model.message != nil { await refresh() }
         }
     }
 
     private func refresh() async {
-        async let arranged: Void = exams.load(demo: demo)
         await model.load(now: now, refresh: true, demo: demo)
-        await arranged
     }
 
     private func predictionRow(_ row: ExamPrediction) -> some View {

@@ -318,7 +318,7 @@ final class AppShellUITests: XCTestCase {
             XCTAssertTrue(app.descendants(matching: .any)["exams.screen"].waitForExistence(timeout: 5))
             switch state {
             case "loading": XCTAssertTrue(app.activityIndicators.firstMatch.waitForExistence(timeout: 4))
-            case "empty": XCTAssertTrue(app.staticTexts["目前没有任何考试"].waitForExistence(timeout: 4))
+            case "empty": XCTAssertTrue(app.buttons["查看考试预测"].waitForExistence(timeout: 4))
             default: XCTAssertTrue(app.buttons["重试"].waitForExistence(timeout: 4))
             }
             capture("state-\(state)-exams", app: app)
