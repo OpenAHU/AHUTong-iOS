@@ -10,6 +10,10 @@ final class ReadOnlyServicesUITests: XCTestCase {
         app.revealTool("tools.program-completion").tap()
         XCTAssertTrue(app.otherElements["program-completion.screen"].waitForExistence(timeout: 5) || app.collectionViews["program-completion.screen"].exists)
         XCTAssertTrue(app.staticTexts["完成进度"].waitForExistence(timeout: 5))
+        let program = XCTAttachment(screenshot: app.screenshot())
+        program.name = "program-completion-spacing"
+        program.lifetime = .keepAlways
+        add(program)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.revealTool("tools.card-billing").tap()
         XCTAssertTrue(app.staticTexts["榴园食堂"].waitForExistence(timeout: 5))

@@ -254,7 +254,7 @@ struct LostFoundView: View {
         .task { await model.load() }
         .sheet(item: $selectedItem) { item in
             NavigationStack { LostFoundDetailView(item: item) }
-                .presentationDetents([.medium, .large])
+                .componentSheet()
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showPublish) {
@@ -262,7 +262,7 @@ struct LostFoundView: View {
         }
         .sheet(isPresented: $showMyPosts) {
             NavigationStack { LostFoundMyPostsView(model: model) }
-                .presentationDetents([.medium, .large])
+                .componentSheet()
                 .presentationDragIndicator(.visible)
         }
         .alert("操作结果", isPresented: Binding(

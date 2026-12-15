@@ -53,10 +53,16 @@ final class ComponentAppearanceTests: XCTestCase {
         edit.adjustments.turns = 1
         edit.adjustments.mirrored = true
         edit.adjustments.saturation = 0.8
+        edit.adjustments.blur = 7.5 / 3
         XCTAssertEqual(store.adjustments.zoom, 1)
         try await store.save(edit)
         let reopened = AppBackgroundStore(defaults: defaults, directory: root)
         XCTAssertEqual(reopened.adjustments, edit.adjustments)
+        XCTAssertEqual(reopened.adjustments.blurPixels(at: 3), 7.5)
+        for pixels in stride(from: CGFloat(0), through: 16, by: 0.5) {
+            XCTAssertEqual(BackgroundAdjustments(blur: pixels / 3).blurPixels(at: 3), pixels)
+        }
+        XCTAssertEqual(BackgroundAdjustments(blur: 24).blurPixels(at: 2), 16)
         XCTAssertNotNil(reopened.image)
         XCTAssertEqual(try Data(contentsOf: source), original)
         try reopened.clear()

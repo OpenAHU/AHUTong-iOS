@@ -46,9 +46,10 @@ final class GradeViewModel: ObservableObject {
         if demo {
             switch DemoDataState.current {
             case .normal:
-                let custom = DebugRuntimeSettings.decode("grade", as: CampusGradeReport.self)
-                    ?? (try? CampusGradeParser().parse(Data(DebugRuntimeSettings.endpointJSON("grade").utf8)))
-                let report = custom ?? Self.demoReport
+                let payload = DebugRuntimeSettings.endpointJSON("grade")
+                let report = DebugRuntimeSettings.decode("grade", as: CampusGradeReport.self)
+                    ?? (payload == "{}" ? nil : try? CampusGradeParser().parse(Data(payload.utf8)))
+                    ?? Self.demoReport
                 profiles = Self.demoProfiles
                 selectedProfileID = Self.demoProfiles[0].id
                 reports = [selectedProfileID: report]
@@ -173,6 +174,7 @@ final class GradeViewModel: ObservableObject {
 
 struct GradeView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.componentGlass) private var componentGlass
     @StateObject private var model: GradeViewModel
     @State private var query = ""
     @State private var selectedSemester = AppRuntime.isDemoSession
@@ -242,15 +244,35 @@ struct GradeView: View {
         }
     }
 
+    @ViewBuilder
     private func semesterSelector(_ report: CampusGradeReport) -> some View {
         let semesters = [Self.currentSemesterName] + report.grades.map(\.semesterName).filter { !$0.isEmpty && $0 != Self.currentSemesterName }
         let unique = semesters.reduce(into: [String]()) { values, value in if !values.contains(value) { values.append(value) } }
-        return Picker("选择学期", selection: $selectedSemester) {
+        let picker = Picker("选择学期", selection: $selectedSemester) {
             ForEach(unique, id: \.self) { Text(displaySemester($0)).tag($0) }
         }
-        .pickerStyle(.menu)
-        .frame(maxWidth: .infinity, minHeight: 56)
-        .overlay(Capsule().stroke(.secondary.opacity(0.55), lineWidth: 1.5))
+        Group {
+            if #available(iOS 26, *), componentGlass {
+                Menu {
+                    picker.pickerStyle(.inline).labelsHidden()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(displaySemester(selectedSemester))
+                        Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(.tint)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .accessibilityLabel("选择学期")
+                .accessibilityValue(displaySemester(selectedSemester))
+            } else {
+                picker.pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .overlay(Capsule().stroke(.secondary.opacity(0.55), lineWidth: 1.5))
+            }
+        }
         .padding(.horizontal, 16)
         .accessibilityIdentifier("grades.semester-filter")
     }

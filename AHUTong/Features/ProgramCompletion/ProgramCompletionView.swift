@@ -127,6 +127,7 @@ struct ProgramCompletionView: View {
             }
             if model.saved == nil, !model.isLoading, model.error == nil { Text("暂无培养方案数据") }
         }
+        .listSectionSpacing(16)
         .navigationTitle("培养方案")
         .accessibilityIdentifier("program-completion.screen")
         .refreshable { await model.load(demo: AppRuntime.isDemoSession, refresh: true) }

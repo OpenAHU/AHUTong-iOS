@@ -126,9 +126,18 @@ struct BackgroundAdjustments: Codable, Equatable {
     var pan = CGSize.zero
     var turns = 0
     var mirrored = false
+    // Older edits store the SwiftUI radius in points. Limit the rendered blur in display pixels.
     var blur: CGFloat = 0
     var saturation = 1.0
     var brightness = 0.0
+
+    static let blurRange: ClosedRange<CGFloat> = 0...16
+    static let blurStep: CGFloat = 0.5
+
+    func blurPixels(at scale: CGFloat) -> CGFloat {
+        let pixels = (blur * scale / Self.blurStep).rounded() * Self.blurStep
+        return min(Self.blurRange.upperBound, max(Self.blurRange.lowerBound, pixels))
+    }
 
     var sideways: Bool { !turns.isMultiple(of: 2) }
 
@@ -171,6 +180,7 @@ struct AppBackgroundView: View {
 struct BackgroundPhotoView: View {
     let image: UIImage
     let adjustments: BackgroundAdjustments
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -181,7 +191,7 @@ struct BackgroundPhotoView: View {
                     moving: visible && !reduceMotion && scenePhase == .active)
             .saturation(adjustments.saturation)
             .brightness(adjustments.brightness)
-            .blur(radius: adjustments.blur, opaque: true)
+            .blur(radius: adjustments.blurPixels(at: displayScale) / displayScale, opaque: true)
             .overlay((colorScheme == .dark ? Color.black : Color.white).opacity(adjustments.maskOpacity))
             .clipped()
             .onAppear { visible = true }

@@ -137,14 +137,14 @@ struct StudyRepositoryView: View {
         .toolbar { repositoryToolbar }
         .sheet(isPresented: $showsRepositorySettings) {
             NavigationStack { RepositoryAccelerationSettingsView() }
-                .presentationDetents([.medium, .large])
+                .componentSheet()
         }
         .sheet(item: $markdownRequest) { request in
             NavigationStack {
                 RepositoryMarkdownReaderView(request: request, service: model.service,
                                              onDismiss: { markdownRequest = nil })
             }
-            .presentationDetents([.medium, .large])
+            .componentSheet()
         }
         .task { await model.start() }
         .alert("提示", isPresented: Binding(
@@ -428,10 +428,12 @@ private struct RepositoryAccelerationSettingsView: View {
                             }
                             Spacer()
                             if selectedSourceID == source.rawValue {
-                                Image(systemName: "checkmark").accessibilityLabel("已选择")
+                                Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("已选择")
                             }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("repository.source.\(source.rawValue)")
                 }
             }
@@ -734,7 +736,7 @@ struct RepositoryDownloadsView: View {
                 RepositoryMarkdownReaderView(request: request, service: service,
                                              onDismiss: { markdownRequest = nil })
             }
-            .presentationDetents([.medium, .large])
+            .componentSheet()
         }
         .task { await reload() }
         .confirmationDialog("删除选中的 \(selectedIDs.count) 个文件？", isPresented: $showBatchConfirmation) {

@@ -117,7 +117,7 @@ struct ToolsView: View {
                 widgetSnapshot = await AppRuntime.widgetSnapshotStore.load().resolved(at: Date())
             }
         }
-        .presentationDetents([.medium, .large])
+        .componentSheet()
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("tools.widget-guide")
     }
