@@ -18,6 +18,10 @@ enum ScheduleSnapshotSource: String, Equatable, Sendable {
 struct ScheduleSnapshot: Equatable, Sendable {
     let courses: [Course]
     let source: ScheduleSnapshotSource
+
+    func needsWeekRefresh(known: Bool) -> Bool {
+        source == .remote || (source == .cache && !known)
+    }
 }
 
 enum ScheduleRepositoryError: Error, Equatable, Sendable {
@@ -33,14 +37,19 @@ struct ScheduleRepository: Sendable {
         self.cache = cache
     }
 
+    func cachedCourses(for semester: Semester) async -> [Course]? {
+        await loadCacheRecoveringCorruption(from: courseStore(for: semester))
+    }
+
+    private func courseStore(for semester: Semester) -> JSONStore<[Course]> {
+        JSONStore(store: cache, key: "schedule.\(semester.rawValue)")
+    }
+
     func load(
         semester: Semester,
         policy: ScheduleLoadPolicy = .cacheFirst
     ) async throws -> ScheduleSnapshot {
-        let store = JSONStore<[Course]>(
-            store: cache,
-            key: "schedule.\(semester.rawValue)"
-        )
+        let store = courseStore(for: semester)
         let cachedCourses = await loadCacheRecoveringCorruption(from: store)
 
         if policy == .cacheFirst, let cachedCourses {
@@ -68,8 +77,11 @@ struct ScheduleRepository: Sendable {
     ) async -> [Course]? {
         do {
             return try await store.load()
-        } catch {
+        } catch is DecodingError {
             try? await store.remove()
+            return nil
+        } catch {
+            // An unavailable local store is not evidence of a corrupt schedule.
             return nil
         }
     }

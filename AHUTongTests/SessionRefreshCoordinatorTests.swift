@@ -106,6 +106,75 @@ final class SessionRefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(loginCount, 2)
     }
 
+    func testAutomaticCooldownGrowsAndDoesNotBlockExplicitRetryOrAnotherScope() async throws {
+        let clock = MutableTestClock()
+        let coordinator = SessionRefreshCoordinator(now: { clock.now() })
+        let logins = SessionRefreshAttemptProbe()
+        try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            for interval: TimeInterval in [30, 60, 120, 120] {
+                do {
+                    try await coordinator.refresh {
+                        await logins.record()
+                        throw URLError(.timedOut)
+                    }
+                    XCTFail("Missing timeout")
+                } catch let error as URLError {
+                    XCTAssertEqual(error.code, .timedOut)
+                }
+                clock.advance(seconds: interval - 1)
+                do {
+                    try await coordinator.refresh { XCTFail("Premature passive retry") }
+                    XCTFail("Missing cooldown")
+                } catch let error as CampusCoreError {
+                    XCTAssertEqual(error, .sessionRefreshDeferred)
+                }
+                clock.advance(seconds: 1)
+            }
+            try await coordinator.refresh(scope: .campusCard) {}
+        }
+        let attempts = await logins.count()
+        XCTAssertEqual(attempts, 4)
+        do {
+            try await coordinator.refresh { throw URLError(.notConnectedToInternet) }
+        } catch is URLError {}
+        try await coordinator.refresh { await logins.record() }
+        try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            try await coordinator.refresh { await logins.record() }
+        }
+        let recovered = await logins.count()
+        XCTAssertEqual(recovered, 6)
+    }
+
+    func testAccountSwitchDoesNotInheritPreviousLoginCooldown() async throws {
+        let coordinator = SessionRefreshCoordinator()
+        try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            do {
+                try await coordinator.refresh { throw CampusWebAuthenticationError.timedOut }
+                XCTFail("Expected a recoverable error")
+            } catch let error as CampusCoreError {
+                XCTAssertEqual(error, .sessionRefreshDeferred)
+            }
+            await coordinator.accountChanged()
+            try await coordinator.refresh {}
+        }
+    }
+
+    func testCookieCommitsForConcurrentScopesCannotOverwriteEachOther() async throws {
+        let coordinator = SessionRefreshCoordinator()
+        let writes = SessionRefreshAttemptProbe()
+        let academic = await coordinator.revision()
+        let card = await coordinator.revision(scope: .campusCard)
+        async let first: Void = coordinator.serializeCookieWrite(observed: academic, scope: .academic) {
+            try await writes.writeAcrossSuspension()
+        }
+        async let second: Void = coordinator.serializeCookieWrite(observed: card, scope: .campusCard) {
+            try await writes.writeAcrossSuspension()
+        }
+        _ = try await (first, second)
+        let committed = await writes.count()
+        XCTAssertEqual(committed, 2)
+    }
+
     func testOnlyGetAndHeadAreAutomaticallyRetryable() {
         XCTAssertTrue(CampusRequestRetryPolicy.automatic(forHTTPMethod: "GET").allowsAutomaticRetry)
         XCTAssertTrue(CampusRequestRetryPolicy.automatic(forHTTPMethod: "head").allowsAutomaticRetry)
@@ -128,5 +197,10 @@ private actor SessionRefreshLoginProbe {
 private actor SessionRefreshAttemptProbe {
     private var attempts = 0
     func record() { attempts += 1 }
+    func writeAcrossSuspension() async throws {
+        let previous = attempts
+        try await Task.sleep(for: .milliseconds(20))
+        attempts = previous + 1
+    }
     func count() -> Int { attempts }
 }

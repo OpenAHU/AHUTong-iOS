@@ -58,19 +58,22 @@ struct HomeWidgetLayout: Codable, Equatable, Sendable {
 
 @MainActor
 final class HomeViewModel: ObservableObject {
-    static let automaticRefreshInterval: TimeInterval = 60
+    static let automaticRefreshInterval: TimeInterval = 6 * 60 * 60
+    static let foregroundCheckInterval: TimeInterval = 60
     @Published private(set) var courses: [Course] = []
     @Published private(set) var currentWeek = 1
     @Published private(set) var errorMessage: String?
     @Published private(set) var referenceDate = Date()
     private var currentWeekIsKnown = false
     private var isLoading = false
-    private var lastRefreshAttempt: Date?
+    private var nextRefresh: Date?
+    private var loadedSemester: Semester?
     private var isDemo = false
 
     private let repository: ScheduleRepository
     private let shortcutStore: ScheduleShortcutStore
-    private let weekRepository: ScheduleWeekRepository
+    private let api: any CampusCoreAPI
+    private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private let widgetStore: ScheduleWidgetSnapshotStore
 
@@ -88,18 +91,19 @@ final class HomeViewModel: ObservableObject {
             remote: RustScheduleRemoteDataSource(api: api),
             cache: cache
         )
-        weekRepository = ScheduleWeekRepository(
-            api: api, cache: cache,
-            semester: Semester.current(date: now(), calendar: ScheduleCalendar.campus), now: now
-        )
+        self.api = api
+        self.cache = cache
     }
 
     func load(demo: Bool, refresh: Bool = false) async {
         guard !isLoading else { return }
         isLoading = true
         isDemo = demo
-        lastRefreshAttempt = now()
-        defer { isLoading = false }
+        nextRefresh = now().addingTimeInterval(Self.foregroundCheckInterval)
+        defer {
+            isLoading = false
+            if Task.isCancelled { loadedSemester = nil }
+        }
         if demo {
             currentWeekIsKnown = true
             courses = DemoDataState.current == .normal ? ScheduleViewModel.demoCourses : []
@@ -108,6 +112,9 @@ final class HomeViewModel: ObservableObject {
             return
         }
         let semester = Semester.current(date: now(), calendar: ScheduleCalendar.campus)
+        let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
+        if let loadedSemester, loadedSemester != semester { courses = [] }
+        loadedSemester = semester
         let cached = await weekRepository.cached()
         currentWeekIsKnown = !cached.isFallback
         currentWeek = cached.week
@@ -116,23 +123,36 @@ final class HomeViewModel: ObservableObject {
             let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst)
             guard !Task.isCancelled else { return }
             courses = result.courses
-            errorMessage = result.source == .staleCache ? "刷新失败，显示上次同步的课表" : nil
+            errorMessage = result.source == .staleCache && !SessionRefreshCoordinator.isPassive
+                ? "刷新失败，显示上次同步的课表" : nil
             // A valid cached week can populate the widget immediately. A slow
             // school request must not leave it empty when the app backgrounds.
             await publishWidgetIfWeekKnown()
-            if let position = try? await weekRepository.refresh() {
+            if result.needsWeekRefresh(known: currentWeekIsKnown),
+               let position = try? await weekRepository.refresh() {
                 guard !Task.isCancelled else { return }
                 currentWeekIsKnown = true
                 currentWeek = position.week
                 referenceDate = position.referenceDate
+                await publishWidgetIfWeekKnown()
             }
             guard !Task.isCancelled else { return }
-            await publishWidgetIfWeekKnown()
             try? await shortcutStore.record(
                 courses: result.courses, semester: semester,
                 currentWeek: currentWeekIsKnown ? currentWeek : nil,
                 source: result.source, at: referenceDate
             )
+            if result.source == .staleCache {
+                nextRefresh = now().addingTimeInterval(15 * 60)
+            } else if currentWeekIsKnown {
+                let sync = try? await shortcutStore.load()
+                var updated = sync?.semester == semester ? sync?.updatedAt : nil
+                if updated == nil { updated = await weekRepository.lastValidationDate() }
+                nextRefresh = min(updated ?? now(), now()).addingTimeInterval(Self.automaticRefreshInterval)
+                if result.source == .remote || cached.isFallback {
+                    await CourseReminderMaintenancePolicy.update(courses: courses, week: currentWeek)
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -154,9 +174,19 @@ final class HomeViewModel: ObservableObject {
 
     func refreshOnEntry(demo: Bool) async {
         advanceDate()
-        if let lastRefreshAttempt,
-           now().timeIntervalSince(lastRefreshAttempt) < Self.automaticRefreshInterval { return }
-        await load(demo: demo, refresh: true)
+        guard !isLoading else { return }
+        if demo {
+            if !isDemo { await load(demo: true) }
+            return
+        }
+        let semester = Semester.current(date: now())
+        await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            if loadedSemester != semester {
+                await load(demo: demo)
+            }
+            guard !Task.isCancelled, let nextRefresh, now() >= nextRefresh else { return }
+            await load(demo: demo, refresh: currentWeekIsKnown)
+        }
     }
 
     var todayCourses: [Course] {
@@ -257,10 +287,10 @@ struct HomeView: View {
                 }
                 .refreshable {
                     refreshAnimation += 1
+                    NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                     async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
                     async let weather: Void = weatherModel.refresh()
                     _ = await (schedule, weather)
-                    NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                 }
                 .scrollIndicators(.hidden)
                 .onLongPressGesture { beginEditing() }
@@ -284,9 +314,7 @@ struct HomeView: View {
         }
         .task {
             await loadLayout()
-            async let schedule: Void = model.load(demo: AppRuntime.isDemoSession)
-            async let weather: Void = weatherModel.start()
-            _ = await (schedule, weather)
+            await weatherModel.start()
         }
         .onChange(of: layout) { _, newValue in
             Task { try? await layoutStore.save(newValue) }
@@ -299,12 +327,11 @@ struct HomeView: View {
                 async let schedule: Void = model.refreshOnEntry(demo: AppRuntime.isDemoSession)
                 async let weather: Void = refreshHomeWeatherIfNeeded()
                 _ = await (schedule, weather)
-                do { try await Task.sleep(for: .seconds(HomeViewModel.automaticRefreshInterval)) }
+                do { try await Task.sleep(for: .seconds(HomeViewModel.foregroundCheckInterval)) }
                 catch { return }
             }
         }
         .onAppear {
-            Task { await model.refreshOnEntry(demo: AppRuntime.isDemoSession) }
             if requestEdit {
                 beginEditing()
                 requestEdit = false

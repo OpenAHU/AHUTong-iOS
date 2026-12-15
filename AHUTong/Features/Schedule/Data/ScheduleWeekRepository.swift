@@ -36,6 +36,10 @@ struct ScheduleWeekRepository: Sendable {
         return ScheduleWeekSnapshot(week: 1, referenceDate: now(), isFallback: true)
     }
 
+    func lastValidationDate() async -> Date? {
+        try? await store.load()?.referenceDate
+    }
+
     func refresh() async throws -> ScheduleWeekSnapshot {
         let week = try await api.currentWeek()
         try Task.checkCancellation()

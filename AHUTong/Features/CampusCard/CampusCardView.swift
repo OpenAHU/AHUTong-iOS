@@ -101,7 +101,11 @@ final class CampusCardViewModel: ObservableObject {
         latestBalanceRequestID = requestID
         let cached = cachedBalance
         balanceState = .loading(cached)
-        let task = Task { [api] in try await api.cardBalance(allowsInteractiveLogin: false) }
+        let task = Task { [api] in
+            try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+                try await api.cardBalance(allowsInteractiveLogin: false)
+            }
+        }
         balanceRequestTask = task
         do {
             let value = try await task.value
@@ -117,7 +121,9 @@ final class CampusCardViewModel: ObservableObject {
     }
 
     func prefetchQRCode(demo: Bool, retryFailure: Bool = false) async {
-        await loadQRCode(demo: demo, retryFailure: retryFailure)
+        await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            await loadQRCode(demo: demo, retryFailure: retryFailure)
+        }
         if case .failed = qrState { await load(demo: demo) }
     }
 
@@ -361,7 +367,7 @@ struct CampusCardPanel: View {
                     Text("校园卡余额").font(.headline.bold())
                     balanceText.font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.72)
                     if case .failed = model.balanceState {
-                        Text("余额刷新失败")
+                        Text(model.balance == nil ? "余额暂不可用" : "上次余额")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

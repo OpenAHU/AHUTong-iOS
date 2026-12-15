@@ -14,6 +14,21 @@
 
 `app.dau` 独立采样，按设备本地日期和随机安装标识 `dau_id` 去重。它统计活跃安装量，同一人可能使用多台设备。
 
+## 登录续期
+
+在 Issues 搜索 `ahu.signal:session-refresh-failed`，再按构建筛选。问题标题直接显示 `ahu.scope`（`academic` 教务或 `campusCard` 校园卡）和 `ahu.failure`。判断趋势时按版本分开看，旧构建的 `deferred` 无法追溯具体原因。
+
+| 常见原因 | 含义 |
+| --- | --- |
+| `notForeground` | 前台窗口尚未就绪，或静默登录期间进入后台 |
+| `formUnavailable` / `interactionRequired` | 教务表单未就绪或脚本未成功提交 / 校方要求进一步操作 |
+| `network` / `timedOut` | 网络失败或超时，具体请求可能先于 60 秒静默登录上限结束 |
+| `sessionExpired` | 续登后校验或安全查询重试仍返回会话失效 |
+| `credentialsUnavailable` / `credentialsRejected` | 缺少登录信息 / 明确拒绝凭据 |
+| `captchaRecognitionFailed` / `captchaRejected` | 验证码识别失败 / 校方拒绝验证码 |
+
+同一进程内相同的失败记录会去重。取消和冷却期间跳过的续登不重复上报，事件数不代表提示次数。
+
 ## 采集范围
 
 用户接受当前隐私政策后启动诊断，撤回后停止并清理诊断缓存。自动事件过滤请求正文、错误原文、用户资料和栈变量，不启用截图或会话回放。

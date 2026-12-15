@@ -15,7 +15,7 @@ enum DiagnosticStage: String, CaseIterable, Sendable {
 enum DiagnosticFailure: String, CaseIterable, Sendable {
     case none, network, sessionExpired, credentialsUnavailable, credentialsRejected
     case invalidResponse, service, unknown
-    case deferred, timedOut, interactionRequired, navigationFailed, campusCardPageChanged
+    case deferred, notForeground, timedOut, interactionRequired, formUnavailable, navigationFailed, campusCardPageChanged
     case captchaRequestFailed, captchaRecognitionFailed, captchaRejected, campusCardSessionMissing, campusCardRejected
 
     static func classify(_ error: Error) -> Self {
@@ -23,7 +23,9 @@ enum DiagnosticFailure: String, CaseIterable, Sendable {
         if error is DecodingError { return .invalidResponse }
         if let web = error as? CampusWebAuthenticationError {
             return switch web {
-            case .cancelled, .inactive: .deferred
+            case .cancelled: .deferred
+            case .inactive: .notForeground
+            case .academicFormUnavailable: .formUnavailable
             case .timedOut: .timedOut
             case .blockedNavigation, .navigationFailed: .navigationFailed
             case .credentialsUnavailable, .credentialCaptureFailed: .credentialsUnavailable
@@ -31,6 +33,9 @@ enum DiagnosticFailure: String, CaseIterable, Sendable {
             case .interactionRequired: .interactionRequired
             case .invalidResponse, .campusCardLoginResponseInvalid: .invalidResponse
             case .campusCardPageChanged: .campusCardPageChanged
+            case .campusCardCaptchaRequestFailed(.network), .campusCardOCRFailed(.network): .network
+            case .campusCardOCRFailed(.timedOut): .timedOut
+            case .campusCardCaptchaRequestFailed(.missingSchoolSession): .campusCardSessionMissing
             case .campusCardCaptchaRequestFailed: .captchaRequestFailed
             case .campusCardOCRFailed: .captchaRecognitionFailed
             case .campusCardCaptchaRejected: .captchaRejected
@@ -85,8 +90,12 @@ enum DiagnosticsSanitizer {
         }
         let tags = safeTags(event.tags ?? [:])
         let signal = tags["ahu.signal"].flatMap(DiagnosticSignal.init(rawValue:))
-        event.message = SentryMessage(formatted: signal.map { "AHUTong: \($0.rawValue)" }
-            ?? "AHUTong native diagnostic")
+        if signal == .sessionRefreshFailed, let scope = tags["ahu.scope"], let failure = tags["ahu.failure"] {
+            event.message = SentryMessage(formatted: "AHUTong: session-refresh-failed [\(scope)] \(failure)")
+        } else {
+            event.message = SentryMessage(formatted: signal.map { "AHUTong: \($0.rawValue)" }
+                ?? "AHUTong native diagnostic")
+        }
         event.user = nil
         event.request = nil
         event.error = nil
@@ -98,7 +107,7 @@ enum DiagnosticsSanitizer {
         event.logger = "ahutong"
         event.tags = tags
         event.fingerprint = signal.map { ["ahutong", $0.rawValue, tags["ahu.failure"] ?? "none",
-                                        tags["ahu.widget_issue"] ?? "none"] }
+                                        tags["ahu.scope"] ?? tags["ahu.widget_issue"] ?? "none"] }
         // Preserve only OS/device characteristics useful for compatibility bugs.
         let keys: [String: Set<String>] = [
             "os": ["name", "version", "build"],

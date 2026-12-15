@@ -39,6 +39,34 @@ final class HomeRefreshTests: XCTestCase {
         XCTAssertEqual(retriedCalls, 2)
     }
 
+    func testForegroundRefreshRespectsPreviousSyncAcrossLaunchesAndBacksOffWhenOffline() async {
+        let api = HomeRefreshFixture(courses: [course(weekday: 1)])
+        let clock = MutableTestClock()
+        let store = InMemoryDataStore()
+        func launch() -> HomeViewModel {
+            HomeViewModel(api: api, userID: "sync-fixture", store: store, now: { clock.now() })
+        }
+        await launch().refreshOnEntry(demo: false)
+        clock.advance(seconds: HomeViewModel.automaticRefreshInterval - 1)
+        let model = launch()
+        await model.refreshOnEntry(demo: false)
+        let freshCalls = await api.scheduleRequests
+        XCTAssertEqual(freshCalls, 1)
+        await api.fail()
+        clock.advance(seconds: 1)
+        await model.refreshOnEntry(demo: false)
+        clock.advance(seconds: 60)
+        await model.refreshOnEntry(demo: false)
+        let staleCalls = await api.scheduleRequests
+        XCTAssertEqual(staleCalls, 2)
+        XCTAssertEqual(model.courses, [course(weekday: 1)])
+        XCTAssertNil(model.errorMessage)
+        await model.load(demo: false, refresh: true)
+        let manualCalls = await api.scheduleRequests
+        XCTAssertEqual(manualCalls, 3)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
     func testCountdownAdvancesWithoutAnotherNetworkRequest() async throws {
         let date = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
                                                year: 2026, month: 10, day: 27, hour: 5, minute: 52).date)

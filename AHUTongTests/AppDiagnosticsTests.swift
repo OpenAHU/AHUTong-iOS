@@ -129,6 +129,26 @@ final class AppDiagnosticsTests: XCTestCase {
         }
     }
 
+    func testRenewalDiagnosticsPreserveReasonAndScopeWithoutSchoolText() throws {
+        let cases: [(CampusWebAuthenticationError, DiagnosticFailure)] = [
+            (.inactive, .notForeground), (.academicFormUnavailable, .formUnavailable),
+            (.interactionRequired, .interactionRequired), (.timedOut, .timedOut),
+            (.campusCardOCRFailed(.timedOut), .timedOut), (.campusCardOCRFailed(.network), .network),
+            (.campusCardOCRFailed(.invalidCode), .captchaRecognitionFailed)
+        ]
+        for (error, expected) in cases {
+            let event = Event(level: .warning)
+            event.tags = DiagnosticRecord(signal: .sessionRefreshFailed, stage: .refresh,
+                                          failure: .classify(error), scope: .academic).tags
+            let sanitized = try XCTUnwrap(DiagnosticsSanitizer.sanitize(event))
+            XCTAssertEqual(sanitized.tags?["ahu.failure"], expected.rawValue)
+            XCTAssertEqual(sanitized.tags?["ahu.scope"], "academic")
+            XCTAssertEqual(sanitized.message?.formatted, "AHUTong: session-refresh-failed [academic] \(expected.rawValue)")
+            XCTAssertEqual(sanitized.fingerprint?.last, "academic")
+            XCTAssertFalse(sanitized.message?.formatted.contains(error.localizedDescription) == true)
+        }
+    }
+
     func testErrorClassificationDoesNotNeedErrorTextOrUserInfo() {
         XCTAssertEqual(DiagnosticFailure.classify(URLError(.notConnectedToInternet,
             userInfo: [NSURLErrorFailingURLStringErrorKey: "PRIVATE-URL"])), .network)

@@ -86,7 +86,9 @@ final class ScheduleViewModel: ObservableObject {
             await loadExperience(previewNext: previewNext)
             return
         }
-        await loadAuthenticated(previewNext: previewNext, policy: .cacheFirst)
+        await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            await loadAuthenticated(previewNext: previewNext, policy: .cacheFirst)
+        }
     }
 
     func refresh(previewNext: Bool = false) async {
@@ -103,7 +105,7 @@ final class ScheduleViewModel: ObservableObject {
 
     private func loadAuthenticated(previewNext: Bool, policy: ScheduleLoadPolicy) async {
         let id = requestID
-        state = .loading
+        if policy == .cacheFirst || state.value == nil { state = .loading }
         if previewNext {
             currentWeekIsKnown = false
             currentWeek = 1
@@ -123,8 +125,9 @@ final class ScheduleViewModel: ObservableObject {
             if !previewNext, currentWeekIsKnown {
                 await publishWidget(.make(courses: result.courses, currentWeek: currentWeek, updatedAt: referenceDate))
             }
-            // Cached courses are visible while the week request is still in flight.
-            if !previewNext, let position = try? await weekRepository.refresh() {
+            // The stored week advances locally across Mondays.
+            if !previewNext, result.needsWeekRefresh(known: currentWeekIsKnown),
+               let position = try? await weekRepository.refresh() {
                 guard requestID == id, !Task.isCancelled else { return }
                 apply(position)
             }

@@ -98,6 +98,25 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(RecoveryURLProtocol.state.count("/exam"), 2)
     }
 
+    func testExpiredValidationRollsBackWithoutReplayingLoginOrRemovingCredentials() async throws {
+        RecoveryURLProtocol.state.reset(expiresValidation: true)
+        let (api, store, credentials, session) = try await makeAPI()
+        defer { session.invalidateAndCancel() }
+        do {
+            _ = try await api.exams()
+            XCTFail("Expired validation must not commit")
+        } catch let error as CampusCoreError {
+            XCTAssertEqual(error, .sessionRefreshDeferred)
+        }
+        let snapshot = try await store.load()
+        let login = try await credentials.credentials(for: Self.credentials.studentID)
+        XCTAssertEqual(snapshot, Self.snapshot)
+        XCTAssertEqual(login, Self.credentials)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/init"), 2)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/exam"), 1)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/schedule/current-week"), 1)
+    }
+
     func testExplicitPasswordRejectionStillClearsInvalidCredentials() async throws {
         RecoveryURLProtocol.state.reset()
         let secure = InMemorySecureStore()

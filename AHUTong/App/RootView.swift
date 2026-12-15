@@ -44,6 +44,7 @@ struct RootView: View {
                 sessionStore: CampusSessionStore(secureStore: secureStore),
                 credentialStore: CredentialStore(secureStore: secureStore),
                 experienceScheduleStore: ExperienceScheduleStore(store: testStore),
+                scheduleStore: testStore,
                 defaults: AppRuntime.sessionDefaults,
                 accountCacheCleaner: {}
             ))
@@ -174,10 +175,6 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .campusReauthenticationRequired)) { _ in
             guard !AppRuntime.isDemoSession else { return }
             Task { await appModel.requireReauthentication() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .campusCardAutomaticLoginFailed)) { notification in
-            guard let reason = notification.object as? String else { return }
-            toastCenter.show("校园服务自动登录失败：\(reason)")
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             Task { await rescheduleCourseRemindersIfNeeded() }
@@ -372,31 +369,25 @@ struct RootView: View {
             _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(false, courses: [], currentWeek: 1)
             return
         }
-        do {
-            async let courses = appModel.campusAPI.schedule()
-            async let week = appModel.campusAPI.currentWeek()
-            let (loadedCourses, loadedWeek) = try await (courses, week)
-            guard case let .authenticated(currentUser) = appModel.sessionState,
-                  currentUser.studentID == user.studentID else { return }
-            if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
-                _ = try? await CourseReminderCoordinator().setEnabled(
-                    true,
-                    courses: loadedCourses,
-                    currentWeek: loadedWeek
-                )
-            }
-            _ = try await CourseLiveActivityCoordinator.shared.setEnabled(
-                UserDefaults.standard.bool(forKey: "notifications.live-activity"),
-                courses: loadedCourses,
-                currentWeek: loadedWeek
-            )
-        } catch {
-            // Foreground maintenance is best-effort; existing pending requests remain valid.
-        }
+        guard let schedule = await appModel.cachedSchedule(for: user),
+              case let .authenticated(currentUser) = appModel.sessionState,
+              currentUser.studentID == user.studentID else { return }
+        await CourseReminderMaintenancePolicy.update(courses: schedule.courses, week: schedule.week)
     }
 }
 
 enum CourseReminderMaintenancePolicy {
+    @MainActor
+    static func update(courses: [Course], week: Int) async {
+        guard !AppRuntime.usesIsolatedUITestStorage, !AppRuntime.isDemoSession else { return }
+        if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
+            _ = try? await CourseReminderCoordinator().setEnabled(true, courses: courses, currentWeek: week)
+        }
+        if UserDefaults.standard.bool(forKey: "notifications.live-activity") {
+            _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(true, courses: courses, currentWeek: week)
+        }
+    }
+
     static func shouldRefresh(
         isDemoSession: Bool,
         remindersEnabled: Bool,

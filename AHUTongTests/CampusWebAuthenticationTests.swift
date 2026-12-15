@@ -3,6 +3,14 @@ import XCTest
 @testable import AHUTong
 
 final class CampusWebAuthenticationTests: XCTestCase {
+    @MainActor
+    func testBothSilentLoginModesUseOneMinuteWithoutExtendingVisibleNavigation() {
+        let credentials = LoginCredentials(studentID: "fixture", password: "test-only")
+        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenAcademic(credentials).timeout, 60)
+        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenCampusCard(credentials).timeout, 60)
+        XCTAssertEqual(CampusWebLoginEngine.Mode.visibleAcademic.timeout, 30)
+    }
+
     func testCampusServiceDialogsOnlySurfaceFromTrustedMainFrame() {
         XCTAssertEqual(
             CampusWebDialogPolicy.message(

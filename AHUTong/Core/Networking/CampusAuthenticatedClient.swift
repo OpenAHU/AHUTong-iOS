@@ -3,7 +3,6 @@ import Foundation
 extension Notification.Name {
     static let campusCredentialsRejected = Notification.Name("AHUTong.campusCredentialsRejected")
     static let campusReauthenticationRequired = Notification.Name("AHUTong.campusReauthenticationRequired")
-    static let campusCardAutomaticLoginFailed = Notification.Name("AHUTong.campusCardAutomaticLoginFailed")
 }
 
 enum CampusWebError: LocalizedError, Equatable, Sendable {
@@ -345,6 +344,7 @@ actor CampusAuthenticatedClient {
             }
             // An expired downstream session after one renewal does not prove
             // credentials were rejected. Preserve them for the next attempt.
+            AppDiagnostics.shared.report(.sessionRefreshFailed, stage: .refresh, error: CampusCoreError.unauthorized, scope: scope)
             throw CampusWebError.unauthorized
         }
         try await persistResponseCookies(response, for: response.url ?? url, scope: scope, observed: refreshRevision)

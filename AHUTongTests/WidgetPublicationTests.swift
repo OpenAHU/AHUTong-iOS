@@ -8,7 +8,8 @@ final class WidgetPublicationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let model = HomeViewModel(api: fixture.api, userID: "widget-fixture", store: fixture.store,
                                   widgetStore: fixture.widget, now: { DemoDataState.referenceDate })
-        let loading = Task { await model.load(demo: false) }
+        await model.load(demo: false)
+        let loading = Task { await model.load(demo: false, refresh: true) }
         await fixture.api.waitForWeekRequest()
         let cached = await fixture.widget.load()
         XCTAssertEqual(cached.status, .ready)
@@ -26,7 +27,8 @@ final class WidgetPublicationTests: XCTestCase {
         let model = ScheduleViewModel(api: fixture.api, userID: "widget-fixture",
                                       experienceStore: ExperienceScheduleStore(store: fixture.store), store: fixture.store,
                                       widgetStore: fixture.widget, now: { DemoDataState.referenceDate })
-        let loading = Task { await model.load() }
+        await model.load()
+        let loading = Task { await model.refresh() }
         await fixture.api.waitForWeekRequest()
         let cached = await fixture.widget.load()
         XCTAssertEqual(cached.status, .ready)
@@ -96,7 +98,7 @@ private actor SlowWidgetWeekAPI: CampusCoreAPI {
         if !requested { await withCheckedContinuation { waiter = $0 } }
     }
     func releaseWeekRequest() { gate?.resume(returning: 8); gate = nil }
-    func schedule() -> [Course] { [] }
+    func schedule() async -> [Course] { await ScheduleViewModel.demoCourses }
     func initialize(cookiesJSON: String) {}
     func dumpCookies() -> String { "[]" }
     func cookiesFlat() -> String { "[]" }

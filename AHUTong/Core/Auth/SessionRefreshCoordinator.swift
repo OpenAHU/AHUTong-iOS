@@ -15,6 +15,20 @@ actor SessionRefreshCoordinator {
         fileprivate let count: Int
     }
 
+    // Only unattended requests observe backoff. An explicit payment code
+    // request or manual refresh can always try again or join an active login.
+    @TaskLocal static var isPassive = false
+    private struct Cooldown {
+        let until: Date
+        let interval: TimeInterval
+    }
+    private var cooldowns: [CampusSessionScope: Cooldown] = [:]
+    private let now: @Sendable () -> Date
+
+    init(now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
+    }
+
     private var activeRefreshes: [CampusSessionScope: PendingTask] = [:]
     private var account = UUID()
     private var revisions: [CampusSessionScope: Int] = [:]
@@ -32,6 +46,7 @@ actor SessionRefreshCoordinator {
         account = UUID()
         for refresh in activeRefreshes.values { refresh.task.cancel() }
         activeRefreshes.removeAll()
+        cooldowns.removeAll()
         // Finish any write already inside initialize() before replacing the account.
         _ = await cookieWrite?.task.result
     }
@@ -44,6 +59,16 @@ actor SessionRefreshCoordinator {
     ) async throws {
         try checkAccount(observed)
         guard observed == revision(scope: scope), activeRefreshes[scope] == nil else { return }
+        try await serializeCookieWrite(observed: observed, scope: scope, operation: operation)
+    }
+
+    // Both login pages may load concurrently. Only the commit of a new jar
+    // must be exclusive, including rollback if validation fails.
+    func serializeCookieWrite(
+        observed: Revision, scope: CampusSessionScope,
+        operation: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        try checkAccount(observed)
         let previous = cookieWrite?.task
         let id = UUID()
         let task = Task {
@@ -73,6 +98,9 @@ actor SessionRefreshCoordinator {
             return
         }
 
+        if Self.isPassive, let cooldown = cooldowns[scope], now() < cooldown.until {
+            throw CampusCoreError.sessionRefreshDeferred
+        }
         let id = UUID()
         let pendingWrite = cookieWrite?.task
         let task = Task {
@@ -84,8 +112,24 @@ actor SessionRefreshCoordinator {
                 try Task.checkCancellation()
                 // Publish before waking any caller waiting on this task.
                 revisions[scope, default: 0] += 1
+                cooldowns[scope] = nil
             } catch {
+                try Task.checkCancellation()
+                guard !(error is CancellationError), (error as? URLError)?.code != .cancelled,
+                      error as? CampusWebAuthenticationError != .cancelled else { throw error }
+                // Classify the original failure before translating it for the UI.
+                let failure = DiagnosticFailure.classify(error)
                 AppDiagnostics.shared.report(.sessionRefreshFailed, stage: .refresh, error: error, scope: scope)
+                switch failure {
+                case .notForeground, .credentialsUnavailable, .credentialsRejected: break
+                default:
+                    let delay = min(120, (cooldowns[scope]?.interval ?? 15) * 2)
+                    cooldowns[scope] = Cooldown(until: now().addingTimeInterval(delay), interval: delay)
+                }
+                if error as? CampusCoreError == .unauthorized ||
+                    (scope == .academic && error is CampusWebAuthenticationError) {
+                    throw CampusCoreError.sessionRefreshDeferred
+                }
                 throw error
             }
         }

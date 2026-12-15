@@ -65,6 +65,7 @@ final class AppModel: ObservableObject {
     private let credentialStore: CredentialStore
     private let refreshCoordinator: SessionRefreshCoordinator
     private let experienceScheduleStore: ExperienceScheduleStore
+    private let scheduleStore: any DataStore
     private let defaults: UserDefaults
     private let accountCacheCleaner: @Sendable () async -> Void
     private var sessionGeneration = UUID()
@@ -76,6 +77,7 @@ final class AppModel: ObservableObject {
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
         experienceScheduleStore: ExperienceScheduleStore = ExperienceScheduleStore(),
+        scheduleStore: any DataStore = AppPersistence.migratingDefaults(),
         defaults: UserDefaults = .standard,
         accountCacheCleaner: @escaping @Sendable () async -> Void = {
             await AppDataCleaner.clearCaches()
@@ -86,6 +88,7 @@ final class AppModel: ObservableObject {
         self.credentialStore = credentialStore
         self.refreshCoordinator = refreshCoordinator
         self.experienceScheduleStore = experienceScheduleStore
+        self.scheduleStore = scheduleStore
         self.defaults = defaults
         self.accountCacheCleaner = accountCacheCleaner
     }
@@ -93,6 +96,16 @@ final class AppModel: ObservableObject {
     var isExperienceMode: Bool {
         if case .experience = sessionState { return true }
         return false
+    }
+
+    func cachedSchedule(for user: User) async -> (courses: [Course], week: Int)? {
+        let cache = UserScopedStore(store: scheduleStore, userID: user.studentID)
+        let semester = Semester.current()
+        let week = await ScheduleWeekRepository(api: campusAPI, cache: cache, semester: semester).cached()
+        guard !week.isFallback else { return nil }
+        let repository = ScheduleRepository(remote: RustScheduleRemoteDataSource(api: campusAPI), cache: cache)
+        guard let courses = await repository.cachedCourses(for: semester) else { return nil }
+        return (courses, week.week)
     }
 
     func restore(
@@ -150,20 +163,19 @@ final class AppModel: ObservableObject {
                 // take tens of seconds and must not hold the launch screen open.
                 reauthenticationMessage = nil
                 sessionState = .authenticated(snapshot.user)
+                // With a local timetable the next real academic request can
+                // validate on demand. Do not make startup compete with the QR.
+                guard await cachedSchedule(for: snapshot.user) == nil,
+                      sessionGeneration == generation else { return }
                 let revision = await refreshCoordinator.revision()
                 do {
                     try await campusAPI.validateSession(scope: .academic)
                 } catch CampusCoreError.unauthorized {
                     guard sessionGeneration == generation else { return }
-                    try await refreshCoordinator.refresh(scope: .academic, observedRevision: revision) { [campusAPI] in
-                        try await campusAPI.refreshSession(scope: .academic)
-                    }
-                    guard sessionGeneration == generation else { return }
-                    do {
-                        try await campusAPI.validateSession(scope: .academic)
-                    } catch CampusCoreError.unauthorized {
-                        guard sessionGeneration == generation else { return }
-                        throw CampusCoreError.sessionRefreshDeferred
+                    try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+                        try await refreshCoordinator.refresh(scope: .academic, observedRevision: revision) { [campusAPI] in
+                            try await campusAPI.refreshSession(scope: .academic)
+                        }
                     }
                 }
                 let refreshedSnapshot = try await sessionStore.load()
