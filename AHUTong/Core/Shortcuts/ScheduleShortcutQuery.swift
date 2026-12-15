@@ -44,10 +44,11 @@ struct ScheduleShortcutStore: Sendable {
     private let store: JSONStore<ShortcutScheduleSnapshot>
 
     init(userID: String, dataStore: any DataStore = AppPersistence.migratingDefaults()) {
-        store = JSONStore(
-            store: UserScopedStore(store: dataStore, userID: userID),
-            key: "shortcuts.schedule.v1"
-        )
+        self.init(cache: UserScopedStore(store: dataStore, userID: userID))
+    }
+
+    init(cache: UserScopedStore) {
+        store = JSONStore(store: cache, key: "shortcuts.schedule.v1")
     }
 
     func load() async throws -> ShortcutScheduleSnapshot? { try await store.load() }

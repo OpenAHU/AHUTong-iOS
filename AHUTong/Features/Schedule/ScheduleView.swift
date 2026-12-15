@@ -14,14 +14,16 @@ final class ScheduleViewModel: ObservableObject {
     @Published private(set) var referenceDate = Date()
     @Published private(set) var currentWeekIsKnown = false
     @Published private(set) var source: ScheduleSnapshotSource?
+    @Published private(set) var showingPreviousSemester = false
 
     private let currentRepository: ScheduleRepository
     private let nextRepository: ScheduleRepository
-    private let weekRepository: ScheduleWeekRepository
+    private let api: any CampusCoreAPI
+    private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private var isPreviewingNext = false
     private var requestID = UUID()
-    private let semester: Semester
+    private var semester: Semester { Semester.current(date: now()) }
     private let accessMode: ScheduleAccessMode
     private let experienceStore: ExperienceScheduleStore
     private let shortcutStore: ScheduleShortcutStore
@@ -50,8 +52,8 @@ final class ScheduleViewModel: ObservableObject {
             remote: RustScheduleRemoteDataSource(api: api, scope: .next),
             cache: scopedStore
         )
-        semester = Semester.current(date: now(), calendar: ScheduleCalendar.campus)
-        weekRepository = ScheduleWeekRepository(api: api, cache: scopedStore, semester: semester, now: now)
+        self.api = api
+        cache = scopedStore
     }
 
     func load(demo: Bool = false, previewNext: Bool = false) async {
@@ -105,7 +107,10 @@ final class ScheduleViewModel: ObservableObject {
 
     private func loadAuthenticated(previewNext: Bool, policy: ScheduleLoadPolicy) async {
         let id = requestID
-        if policy == .cacheFirst || state.value == nil { state = .loading }
+        let semester = self.semester
+        let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
+        if policy == .cacheFirst || state.value == nil || showingPreviousSemester { state = .loading }
+        showingPreviousSemester = false
         if previewNext {
             currentWeekIsKnown = false
             currentWeek = 1
@@ -117,17 +122,17 @@ final class ScheduleViewModel: ObservableObject {
         }
         do {
             let result = try await repository(previewNext: previewNext).load(
-                semester: previewNext ? semester.next : semester, policy: policy
+                semester: previewNext ? semester.next : semester, policy: policy, at: now()
             )
             guard requestID == id, !Task.isCancelled else { return }
             source = result.source
-            state = result.courses.isEmpty ? .empty : .loaded(result.courses)
+            state = .loaded(result.courses)
             if !previewNext, currentWeekIsKnown {
                 await publishWidget(.make(courses: result.courses, currentWeek: currentWeek, updatedAt: referenceDate))
             }
             // The stored week advances locally across Mondays.
             if !previewNext, result.needsWeekRefresh(known: currentWeekIsKnown),
-               let position = try? await weekRepository.refresh() {
+               let position = try? await weekRepository.refresh(courseSource: result.source) {
                 guard requestID == id, !Task.isCancelled else { return }
                 apply(position)
             }
@@ -152,9 +157,18 @@ final class ScheduleViewModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            // Keep the previous term readable without publishing it as today's schedule.
+            let previous = previewNext ? nil : await currentRepository.cachedCourses(for: semester.previous)
             guard requestID == id, !Task.isCancelled else { return }
+            if let previous {
+                showingPreviousSemester = true
+                currentWeekIsKnown = false
+                currentWeek = 1
+                source = .cache
+                state = .loaded(previous)
+                return
+            }
             state = .failed(AppErrorState(error: error, route: "scheduleview"))
-            if !previewNext { await publishWidget(.unavailable(.expired)) }
         }
     }
 
@@ -165,7 +179,13 @@ final class ScheduleViewModel: ObservableObject {
     }
 
     func advanceDate() {
-        guard !AppRuntime.isDemoSession, !isPreviewingNext else { return }
+        guard !AppRuntime.isDemoSession else { return }
+        if Semester.current(date: referenceDate) != semester {
+            referenceDate = now()
+            Task { await load(previewNext: isPreviewingNext) }
+            return
+        }
+        guard !isPreviewingNext, !showingPreviousSemester else { return }
         apply(ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate,
                                    isFallback: !currentWeekIsKnown).resolved(at: now()))
     }
@@ -413,12 +433,11 @@ struct ScheduleView: View {
         case .empty:
             schedulePager(courses: []).accessibilityIdentifier("schedule.empty")
         case let .loaded(courses):
+            if model.showingPreviousSemester {
+                Text("本学期课表暂不可用，以下为上学期课表")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             schedulePager(courses: courses)
-                .overlay {
-                    if courses.isEmpty {
-                        EmptyView().accessibilityIdentifier("schedule.empty")
-                    }
-                }
         }
     }
 

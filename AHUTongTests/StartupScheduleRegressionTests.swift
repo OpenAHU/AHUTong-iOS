@@ -149,7 +149,8 @@ final class StartupScheduleRegressionTests: XCTestCase {
         try await seed(store, week: 7, at: now)
         let semester = Semester.current(date: now)
         let scoped = UserScopedStore(store: store, userID: "schedule-fixture")
-        try await JSONStore<[Course]>(store: scoped, key: "schedule.\(semester.next.rawValue)").save([])
+        let nextCourses = ScheduleViewModel.demoNextSemesterCourses
+        try await JSONStore<[Course]>(store: scoped, key: "schedule.\(semester.next.rawValue)").save(nextCourses)
         let api = DeferredScheduleAPI(suspendsWeek: true)
         let model = scheduleModel(api: api, store: store, now: now)
         await model.load()
@@ -160,7 +161,7 @@ final class StartupScheduleRegressionTests: XCTestCase {
         await api.resumeWeekRequest()
         await load.value
 
-        XCTAssertEqual(model.state, .empty)
+        XCTAssertEqual(model.state.value, nextCourses)
         XCTAssertEqual(model.currentWeek, 1)
         XCTAssertNil(model.date(weekday: 1, week: 1))
     }

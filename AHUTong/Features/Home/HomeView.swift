@@ -58,7 +58,7 @@ struct HomeWidgetLayout: Codable, Equatable, Sendable {
 
 @MainActor
 final class HomeViewModel: ObservableObject {
-    static let automaticRefreshInterval: TimeInterval = 6 * 60 * 60
+    static let automaticRefreshInterval = ScheduleSync.interval
     static let foregroundCheckInterval: TimeInterval = 60
     @Published private(set) var courses: [Course] = []
     @Published private(set) var currentWeek = 1
@@ -100,7 +100,7 @@ final class HomeViewModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         isDemo = demo
-        nextRefresh = now().addingTimeInterval(Self.foregroundCheckInterval)
+        nextRefresh = now().addingTimeInterval(Self.automaticRefreshInterval)
         defer {
             isLoading = false
             if Task.isCancelled && !hasCourseList { loadedSemester = nil }
@@ -130,7 +130,7 @@ final class HomeViewModel: ObservableObject {
             advanceDate()
         }
         do {
-            let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst)
+            let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst, at: now())
             guard !Task.isCancelled else { return }
             courses = result.courses
             hasCourseList = true
@@ -140,7 +140,7 @@ final class HomeViewModel: ObservableObject {
             // school request must not leave it empty when the app backgrounds.
             await publishWidgetIfWeekKnown()
             if result.needsWeekRefresh(known: currentWeekIsKnown),
-               let position = try? await weekRepository.refresh() {
+               let position = try? await weekRepository.refresh(courseSource: result.source) {
                 guard !Task.isCancelled else { return }
                 currentWeekIsKnown = true
                 currentWeek = position.week
@@ -153,19 +153,20 @@ final class HomeViewModel: ObservableObject {
                 currentWeek: currentWeekIsKnown ? currentWeek : nil,
                 source: result.source, at: referenceDate
             )
-            if result.source == .staleCache {
-                nextRefresh = now().addingTimeInterval(15 * 60)
-            } else if currentWeekIsKnown {
-                let sync = try? await shortcutStore.load()
-                var updated = sync?.semester == semester ? sync?.updatedAt : nil
-                if updated == nil { updated = await weekRepository.lastValidationDate() }
-                nextRefresh = min(updated ?? now(), now()).addingTimeInterval(Self.automaticRefreshInterval)
-                if result.source == .remote || cached.isFallback {
-                    await CourseReminderMaintenancePolicy.update(courses: courses, week: currentWeek)
-                }
+            if currentWeekIsKnown && (result.source == .remote || cached.isFallback) {
+                await CourseReminderMaintenancePolicy.update(courses: courses, week: currentWeek)
             }
         } catch {
             errorMessage = error.localizedDescription
+        }
+        // Reopening an empty timetable must neither re-fetch nor postpone the next attempt.
+        if let next = await ScheduleSync(cache: cache, semester: semester).nextAttempt() {
+            nextRefresh = min(next, now().addingTimeInterval(Self.automaticRefreshInterval))
+        } else if currentWeekIsKnown {
+            let sync = try? await shortcutStore.load()
+            var updated = sync?.semester == semester ? sync?.updatedAt : nil
+            if updated == nil { updated = await weekRepository.lastValidationDate() }
+            nextRefresh = min(updated ?? now(), now()).addingTimeInterval(Self.automaticRefreshInterval)
         }
     }
 
@@ -209,6 +210,10 @@ final class HomeViewModel: ObservableObject {
 
     var summary: HomeCourseSummary {
         guard hasCourseList && currentWeekIsKnown else {
+            if hasCourseList && currentWeek == ScheduleWeekNavigation.validWeeks.upperBound {
+                return HomeCourseSummary(title: "今日课程", headline: "已过第 20 教学周",
+                                         detail: "仍可在课表页查看本学期课程", focusedCourseID: nil)
+            }
             let pending = isLoading || loadedSemester == nil
             return HomeCourseSummary(
                 title: "今日课程", headline: pending ? "正在读取课表" : "课表待同步",

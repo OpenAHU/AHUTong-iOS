@@ -18,6 +18,8 @@ struct ScheduleWeekSnapshot: Codable, Equatable, Sendable {
 struct ScheduleWeekRepository: Sendable {
     private let api: any CampusCoreAPI
     private let store: JSONStore<ScheduleWeekSnapshot>
+    private let cache: UserScopedStore
+    private let semester: Semester
     private let now: @Sendable () -> Date
 
     init(
@@ -25,6 +27,8 @@ struct ScheduleWeekRepository: Sendable {
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.api = api
+        self.cache = cache
+        self.semester = semester
         self.now = now
         store = JSONStore(store: cache, key: "schedule.week.\(semester.rawValue)")
     }
@@ -33,6 +37,10 @@ struct ScheduleWeekRepository: Sendable {
         if let snapshot = try? await store.load(), (1...20).contains(snapshot.week) {
             return snapshot.resolved(at: now())
         }
+        if let backup = try? await ScheduleShortcutStore(cache: cache).load(),
+           backup.semester == semester, !backup.courses.isEmpty {
+            return ScheduleWeekSnapshot(week: 1, referenceDate: backup.semesterStart).resolved(at: now())
+        }
         return ScheduleWeekSnapshot(week: 1, referenceDate: now(), isFallback: true)
     }
 
@@ -40,7 +48,11 @@ struct ScheduleWeekRepository: Sendable {
         try? await store.load()?.referenceDate
     }
 
-    func refresh() async throws -> ScheduleWeekSnapshot {
+    func refresh(courseSource: ScheduleSnapshotSource = .remote) async throws -> ScheduleWeekSnapshot {
+        // A remote course fetch already reserved this sync, including its week request.
+        if courseSource == .cache, !(await ScheduleSync(cache: cache, semester: semester).begin(at: now())) {
+            throw ScheduleRepositoryError.noValidCourses
+        }
         let week = try await api.currentWeek()
         try Task.checkCancellation()
         guard (1...20).contains(week) else { throw CampusCoreError.invalidResponse }

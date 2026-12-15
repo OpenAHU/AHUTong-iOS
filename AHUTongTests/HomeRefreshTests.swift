@@ -5,7 +5,8 @@ import XCTest
 final class HomeRefreshTests: XCTestCase {
     func testManualRefreshBypassesCachedCoursesAndKeepsCacheIfNetworkFails() async throws {
         let store = InMemoryDataStore()
-        let api = HomeRefreshFixture()
+        let updated = [course(weekday: 2)]
+        let api = HomeRefreshFixture(courses: updated)
         let scoped = UserScopedStore(store: store, userID: "home-refresh-fixture")
         let semester = Semester.current()
         try await JSONStore<[Course]>(store: scoped, key: "schedule.\(semester.rawValue)").save(ScheduleViewModel.demoCourses)
@@ -14,12 +15,12 @@ final class HomeRefreshTests: XCTestCase {
         let initialRequests = await api.scheduleRequests
         XCTAssertEqual(initialRequests, 0)
         await model.load(demo: false, refresh: true)
-        XCTAssertEqual(model.courses, [])
+        XCTAssertEqual(model.courses, updated)
         let refreshRequests = await api.scheduleRequests
         XCTAssertEqual(refreshRequests, 1)
         await api.fail()
         await model.load(demo: false, refresh: true)
-        XCTAssertEqual(model.courses, [])
+        XCTAssertEqual(model.courses, updated)
         XCTAssertNotNil(model.errorMessage)
     }
 
@@ -27,9 +28,13 @@ final class HomeRefreshTests: XCTestCase {
         let api = HomeRefreshFixture()
         await api.fail()
         let clock = MutableTestClock()
-        let model = HomeViewModel(api: api, userID: "foreground-fixture", store: InMemoryDataStore(), now: { clock.now() })
-        await model.refreshOnEntry(demo: false)
-        clock.advance(seconds: 59)
+        let store = InMemoryDataStore()
+        func launch() -> HomeViewModel {
+            HomeViewModel(api: api, userID: "foreground-fixture", store: store, now: { clock.now() })
+        }
+        await launch().refreshOnEntry(demo: false)
+        clock.advance(seconds: 24 * 3600 - 1)
+        let model = launch()
         await model.refreshOnEntry(demo: false)
         let calls = await api.scheduleRequests
         XCTAssertEqual(calls, 1)
@@ -57,6 +62,7 @@ final class HomeRefreshTests: XCTestCase {
         await model.refreshOnEntry(demo: false)
         clock.advance(seconds: 60)
         await model.refreshOnEntry(demo: false)
+        await launch().refreshOnEntry(demo: false)
         let staleCalls = await api.scheduleRequests
         XCTAssertEqual(staleCalls, 2)
         XCTAssertEqual(model.courses, [course(weekday: 1)])
@@ -67,11 +73,11 @@ final class HomeRefreshTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
-    func testSixHourDeadlineSurvivesDiskReopenAndCacheReads() async throws {
+    func testDailyDeadlineSurvivesDiskReopenAndCacheReads() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
-                                                 year: 2026, month: 10, day: 27, hour: 2, minute: 15).date)
+                                                 year: 2026, month: 10, day: 26, hour: 8, minute: 15).date)
         let clock = MutableTestClock(start)
         let api = HomeRefreshFixture(courses: [course(weekday: 2)])
         func launch() -> HomeViewModel {
@@ -80,7 +86,7 @@ final class HomeRefreshTests: XCTestCase {
                           now: { clock.now() })
         }
         await launch().refreshOnEntry(demo: false)
-        clock.advance(seconds: 6 * 3600 - 1)
+        clock.advance(seconds: 24 * 3600 - 1)
         let offline = launch()
         await offline.refreshOnEntry(demo: false)
         let before = await api.scheduleRequests
@@ -99,12 +105,12 @@ final class HomeRefreshTests: XCTestCase {
 
     func testLocalCountdownRemainsLiveWhileOverdueRenewalIsPendingAndAfterItFails() async throws {
         let date = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
-                                               year: 2026, month: 10, day: 27, hour: 1, minute: 59).date)
+                                               year: 2026, month: 10, day: 26, hour: 7, minute: 59).date)
         let clock = MutableTestClock(date)
         let store = InMemoryDataStore()
         let api = HomeRefreshFixture(courses: [course(weekday: 2)])
         await HomeViewModel(api: api, userID: "weak", store: store, now: { clock.now() }).refreshOnEntry(demo: false)
-        clock.advance(seconds: 6 * 3600)
+        clock.advance(seconds: 24 * 3600)
         let model = HomeViewModel(api: api, userID: "weak", store: store, now: { clock.now() })
         await api.beforeFetch { [weak model] in
             await MainActor.run {
@@ -121,6 +127,74 @@ final class HomeRefreshTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
         let weeks = await api.weekRequests
         XCTAssertEqual(weeks, 1)
+    }
+
+    func testTwoWeeksOfflineRecoverCoursesAndWeekFromMatchingLocalSnapshot() async throws {
+        let date = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
+                                               year: 2026, month: 10, day: 13, hour: 8, minute: 15).date)
+        let clock = MutableTestClock(date)
+        let store = InMemoryDataStore()
+        let term = Semester.current(date: date)
+        let cache = UserScopedStore(store: store, userID: "snapshot")
+        try await JSONStore<[Course]>(store: cache, key: "schedule.\(term.rawValue)").save([])
+        try await ScheduleShortcutStore(userID: "snapshot", dataStore: store).record(
+            courses: [course(weekday: 2, week: 9)], semester: term, currentWeek: 7, source: .remote, at: date)
+        clock.advance(seconds: 14 * 86400)
+        let api = HomeRefreshFixture()
+        let model = HomeViewModel(api: api, userID: "snapshot", store: store, now: { clock.now() })
+        await model.refreshOnEntry(demo: false)
+        XCTAssertEqual(model.currentWeek, 9)
+        XCTAssertEqual(model.summary.title, "正在上课")
+        XCTAssertEqual(model.summary.headline, "软件工程")
+        let backup = try await ScheduleShortcutStore(userID: "snapshot", dataStore: store).load()
+        XCTAssertEqual(backup?.updatedAt, date)
+        let calls = await api.scheduleRequests
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testPreviousTermStaysReadableWithoutBecomingTodaysSchedule() async throws {
+        let now = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
+                                              year: 2027, month: 2, day: 2, hour: 8, minute: 15).date)
+        let store = InMemoryDataStore()
+        let api = HomeRefreshFixture()
+        let previous = Semester.current(date: now).previous
+        let cache = UserScopedStore(store: store, userID: "rollover")
+        let courses = [course(weekday: 2)]
+        try await JSONStore<[Course]>(store: cache, key: "schedule.\(previous.rawValue)").save(courses)
+        let home = HomeViewModel(api: api, userID: "rollover", store: store, now: { now })
+        await home.refreshOnEntry(demo: false)
+        let schedule = ScheduleViewModel(api: api, userID: "rollover", store: store, now: { now })
+        await schedule.load()
+        XCTAssertTrue(home.todayCourses.isEmpty)
+        XCTAssertTrue(schedule.showingPreviousSemester)
+        XCTAssertEqual(schedule.state.value, courses)
+        XCTAssertNil(schedule.date(weekday: 2, week: 7))
+        let calls = await api.scheduleRequests
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testWeekTwentyOneDoesNotPollOrInventCurrentClasses() async throws {
+        let date = try XCTUnwrap(DateComponents(calendar: ScheduleCalendar.campus,
+                                               year: 2026, month: 12, day: 22, hour: 8, minute: 15).date)
+        let clock = MutableTestClock(date)
+        let store = InMemoryDataStore()
+        let cache = UserScopedStore(store: store, userID: "term-end")
+        let term = Semester.current(date: date)
+        try await JSONStore<[Course]>(store: cache, key: "schedule.\(term.rawValue)").save([course(weekday: 2, week: 20)])
+        try await JSONStore<ScheduleWeekSnapshot>(store: cache, key: "schedule.week.\(term.rawValue)")
+            .save(.init(week: 19, referenceDate: date))
+        clock.advance(seconds: 14 * 86400)
+        let api = HomeRefreshFixture()
+        await api.fail()
+        let home = HomeViewModel(api: api, userID: "term-end", store: store, now: { clock.now() })
+        for _ in 0..<4 {
+            await home.refreshOnEntry(demo: false)
+            clock.advance(seconds: 60)
+        }
+        XCTAssertEqual(home.summary.headline, "已过第 20 教学周")
+        XCTAssertTrue(home.todayCourses.isEmpty)
+        let calls = await api.weekRequests
+        XCTAssertEqual(calls, 1)
     }
 
     func testOfflineWithoutAnyScheduleDoesNotClaimAllClassesAreFinished() async {
@@ -187,7 +261,11 @@ private actor HomeRefreshFixture: CampusCoreAPI {
         if fails { throw CampusCoreError.invalidResponse }
         return courses
     }
-    func currentWeek() -> Int { weekRequests += 1; return 7 }
+    func currentWeek() throws -> Int {
+        weekRequests += 1
+        if fails { throw URLError(.notConnectedToInternet) }
+        return 7
+    }
     func initialize(cookiesJSON: String) {}
     func dumpCookies() -> String { "[]" }
     func cookiesFlat() -> String { "[]" }
