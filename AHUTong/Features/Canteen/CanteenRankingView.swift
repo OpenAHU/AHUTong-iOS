@@ -8,7 +8,7 @@ struct CanteenRankingView: View {
     @StateObject private var model = CanteenRankingViewModel()
     @State private var query = CanteenQuery()
     var body: some View {
-        ComponentList {
+        ComponentList(loading: model.isLoading && model.saved == nil ? "正在查询必吃榜" : nil) {
             Section {
                 Picker("榜单周期", selection: $query.period) {
                     ForEach(CanteenPeriod.allCases) { Text($0.title).tag($0) }
@@ -19,7 +19,6 @@ struct CanteenRankingView: View {
                 CanteenFilterButton(selection: query.selectedCanteens) { showsCanteens = true }
                     .accessibilityIdentifier("canteen.canteens")
             }
-            if model.isLoading && model.saved == nil { ProgressView("正在查询必吃榜") }
             if let error = model.error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await load(refresh: true) } }.accessibilityIdentifier("canteen.retry")

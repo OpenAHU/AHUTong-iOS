@@ -79,9 +79,9 @@ struct SchoolCalendarView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
             Color.black.ignoresSafeArea()
-            if demo {
+            if demo && DemoDataState.current != .loading {
                 Color.gray
                     .frame(maxWidth: .infinity)
                     .frame(height: 304)
@@ -90,47 +90,48 @@ struct SchoolCalendarView: View {
 
             } else {
                 switch model.state {
-            case .idle, .loading:
-                VStack(spacing: 16) {
-                    ProgressView().tint(.white)
-                    Text("正在获取校历...")
-                        .foregroundStyle(.white)
-                        .accessibilityIdentifier("school-calendar.loading")
-                }
-            case let .loaded(snapshot):
-                SchoolCalendarZoomView(fileURL: snapshot.fileURL)
+                case .idle, .loading:
+                    VStack(spacing: 16) {
+                        ProgressView().tint(.white)
+                        Text("正在获取校历...")
+                            .foregroundStyle(.white)
+                            .accessibilityIdentifier("school-calendar.loading")
+                    }
+                case let .loaded(snapshot):
+                    SchoolCalendarZoomView(fileURL: snapshot.fileURL)
 
-                if snapshot.source == .staleCache {
-                    Text("网络不可用，正在显示已缓存校历")
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .padding(8)
-                        .background(Color.black.opacity(0.4), in: Capsule())
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 8)
-                        .allowsHitTesting(false)
+                    if snapshot.source == .staleCache {
+                        Text("网络不可用，正在显示已缓存校历")
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.black.opacity(0.4), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 8)
+                            .allowsHitTesting(false)
                     }
-            case .empty:
-                Text("暂无校历")
-                    .foregroundStyle(.white)
-                    .accessibilityIdentifier("school-calendar.empty")
-            case let .failed(error):
-                VStack(spacing: 16) {
-                    Text(error.title)
-                        .font(.headline)
+                case .empty:
+                    Text("暂无校历")
                         .foregroundStyle(.white)
-                        .accessibilityIdentifier("school-calendar.error")
-                    Text(error.message).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
-                    Button("重试") {
-                        Task { await model.load(policy: .refresh) }
+                        .accessibilityIdentifier("school-calendar.empty")
+                case let .failed(error):
+                    VStack(spacing: 16) {
+                        Text(error.title)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .accessibilityIdentifier("school-calendar.error")
+                        Text(error.message).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
+                        Button("重试") {
+                            Task { await model.load(policy: .refresh) }
+                        }
+                        .componentButton(prominent: true)
                     }
-                    .componentButton(prominent: true)
-                }
-                .padding(32)
+                    .padding(32)
                 }
             }
         }
         .navigationTitle("校历")
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -140,10 +141,13 @@ struct SchoolCalendarView: View {
                         Task { await model.savePhoto(at: snapshot.fileURL) }
                     }
                 }
-                .disabled(!demo && model.state.value == nil)
+                .disabled(demo ? DemoDataState.current == .loading : model.state.value == nil)
             }
         }
         .task { if !demo { await model.load() } }
+        .retryOnReconnect {
+            if case .failed = model.state { await model.load() }
+        }
         .alert("校历", isPresented: Binding(
             get: { model.saveMessage != nil },
             set: { if !$0 { model.saveMessage = nil } }

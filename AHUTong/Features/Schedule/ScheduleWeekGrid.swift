@@ -67,9 +67,14 @@ struct ScheduleWeekToolbar: ToolbarContent {
     var body: some ToolbarContent {
         if #available(iOS 26.0, *) {
             ToolbarItem(placement: .principal) {
-                weekSelector
-                    .frame(width: weekWidth)
-                    .glassEffect(componentGlass ? .regular : .identity, in: Capsule())
+                if componentGlass {
+                    weekSelector
+                        .frame(width: weekWidth)
+                        .clipShape(Capsule())
+                        .glassEffect(.regular, in: Capsule())
+                } else {
+                    weekSelector.frame(width: weekWidth)
+                }
             }
             .sharedBackgroundVisibility(.hidden)
         } else {
@@ -117,7 +122,9 @@ struct ScheduleWeekToolbar: ToolbarContent {
                         .id(week)
                     }
                 }
+                .scrollTargetLayout(isEnabled: usesGlass)
             }
+            .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
             .onAppear { proxy.scrollTo(max(1, selectedWeek - leadingWeeks), anchor: .leading) }
             .onChange(of: selectedWeek) { _, week in

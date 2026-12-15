@@ -53,7 +53,7 @@ struct CardBillingView: View {
                 }
                 if model.records.isEmpty, !model.isLoading, model.error == nil { Text("该时间范围暂无账单").foregroundStyle(.secondary) }
                 if filtered.isEmpty, !model.records.isEmpty { Text("已加载账单中暂无符合金额的记录").foregroundStyle(.secondary) }
-                if model.isLoading { ProgressView("正在查询账单") }
+                if model.isLoading { ProgressView("正在查询账单").frame(maxWidth: .infinity) }
                 if let error = model.error { Text(error).foregroundStyle(.secondary) }
                 if model.hasMore, !model.isLoading {
                     Button(model.error == nil ? "加载更多" : "重试") { Task { await model.loadMore(range: range, type: type == "all" ? nil : type) } }
@@ -114,7 +114,7 @@ private struct CardBillingStatsView: View {
         _model = StateObject(wrappedValue: CardBillingViewModel(remote: OfficialCardBillingRemote(api: api)))
     }
     var body: some View {
-        ComponentList {
+        ComponentList(loading: model.isLoading && model.analytics == nil ? "正在汇总全部账单" : nil) {
             if let report = model.analytics {
                 Section(range.map { "\($0.from) 至 \($0.to)" } ?? "服务器当月") {
                     LabeledContent("总支出", value: CardBill.money(report.expense))
@@ -140,7 +140,7 @@ private struct CardBillingStatsView: View {
                         }
                     }
                 }
-            } else if model.isLoading { ProgressView("正在汇总全部账单") }
+            }
             if let error = model.error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await load() } }

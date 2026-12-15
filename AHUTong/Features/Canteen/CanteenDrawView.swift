@@ -118,7 +118,7 @@ struct CanteenDrawView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 12)
                 } footer: { Text("热度来自正餐消费样本，数据仅供参考。") }
-                if model.isLoading { ProgressView("正在获取可选窗口") }
+                if model.isLoading { ProgressView("正在获取可选窗口").frame(maxWidth: .infinity) }
                 if let error = model.error {
                     Section { Text(error); Button("重试") { Task { await load(refresh: true) } } }
                 } else if !model.isLoading, candidates.isEmpty {

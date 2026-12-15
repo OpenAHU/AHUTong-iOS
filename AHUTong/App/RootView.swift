@@ -115,6 +115,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showsScanner, onDismiss: handleShortcutRequest) { ScanView() }
         .defaultAppStorage(AppRuntime.sessionDefaults)
         .environment(\.componentGlass, componentOptimization)
+        .scrollIndicators(.hidden, axes: .vertical)
         .preferredColorScheme(appearance.colorScheme)
         .overlay { AppToastOverlay(center: toastCenter) }
         .task {

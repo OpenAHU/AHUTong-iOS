@@ -74,10 +74,15 @@ private struct ComponentRowBackground: View {
 }
 
 struct ComponentList<Content: View>: View {
+    var loading: LocalizedStringKey? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
         List { content.modifier(GlassRows()) }
+            .scrollIndicators(.hidden, axes: .vertical)
+            .overlay {
+                if let loading { ProgressView(loading).allowsHitTesting(false) }
+            }
     }
 }
 
@@ -86,5 +91,6 @@ struct ComponentForm<Content: View>: View {
 
     var body: some View {
         Form { content.modifier(GlassRows()) }
+            .scrollIndicators(.hidden, axes: .vertical)
     }
 }

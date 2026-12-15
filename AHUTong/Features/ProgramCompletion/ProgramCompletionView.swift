@@ -77,7 +77,7 @@ struct ProgramCompletionView: View {
         _model = StateObject(wrappedValue: ProgramCompletionViewModel(api: appModel.campusAPI, userID: userID))
     }
     var body: some View {
-        ComponentList {
+        ComponentList(loading: model.isLoading && model.saved == nil ? "正在查询培养方案" : nil) {
             if model.profiles.count > 1 {
                 Picker("学生档案", selection: $model.selectedID) {
                     ForEach(model.profiles) { Text($0.displayName).tag($0.id) }
@@ -106,7 +106,7 @@ struct ProgramCompletionView: View {
                 if !value.outerCourses.isEmpty {
                     Section("计划外课程") { CompletionCourseRows(courses: value.outerCourses, unfinishedOnly: unfinishedOnly) }
                 }
-            } else if model.isLoading { ProgressView("正在查询培养方案") }
+            }
             if let error = model.error {
                 Section {
                     Text(error).foregroundStyle(.secondary)

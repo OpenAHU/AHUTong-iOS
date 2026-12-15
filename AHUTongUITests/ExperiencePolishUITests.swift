@@ -128,6 +128,27 @@ final class ExperiencePolishUITests: XCTestCase {
         capture(app, "schedule-circle-week-10")
     }
 
+    func testGlassWeeksSnapAfterPartialScroll() {
+        let app = launch(additionalArguments: ["--demo-background", "-appearance.componentOptimization", "YES", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.tabBars.buttons["课表"].tap()
+        let first = app.buttons["schedule.week.1"]
+        let fourth = app.buttons["schedule.week.4"]
+        XCTAssertTrue(fourth.waitForExistence(timeout: 5))
+        let left = first.frame.minX
+        let right = fourth.frame.maxX
+        fourth.tap()
+        let selected = app.buttons["schedule.week.4"]
+        XCTAssertTrue(selected.isSelected)
+        let start = selected.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 40, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertGreaterThanOrEqual(selected.frame.minX, left - 1)
+        XCTAssertLessThanOrEqual(selected.frame.maxX, right + 1)
+        capture(app, "week-glass-settled")
+    }
+
     func testCampusCodeExpandsWithLargerSquareAndCollapses() {
         let app = launch()
         let balance = app.buttons["campus-card.balance"]

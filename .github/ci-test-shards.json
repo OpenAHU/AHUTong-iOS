@@ -52,6 +52,7 @@
     "ExperiencePolishUITests/testSettingsTabReturnsToRootAfterLeavingDetailViaShortcut",
     "ExperiencePolishUITests/testHomeRefreshPreservesCourseStatusAndNavigation",
     "ExperiencePolishUITests/testHomeRefreshWithoutCoursesRemainsInteractive",
+    "ExperiencePolishUITests/testGlassWeeksSnapAfterPartialScroll",
     "ExperiencePolishUITests/testWeekIndicatorsAreCirclesForSingleAndDoubleDigits"
   ]
 }

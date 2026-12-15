@@ -182,7 +182,7 @@ struct FreeClassroomView: View {
             }
             filterCard("选择教学楼") {
                 if model.buildingsLoading {
-                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                    ProgressView().frame(maxWidth: .infinity)
                 } else if let error = model.buildingError {
                     VStack(alignment: .leading) {
                         Text(error.message).foregroundStyle(.secondary)
