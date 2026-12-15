@@ -128,6 +128,31 @@ final class SettingsExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsShowsActualBuild() {
+        let app = openSettings()
+        defer { app.terminate() }
+        let version = app.staticTexts["settings.app-version"]
+        XCTAssertTrue(version.waitForExistence(timeout: 4))
+        XCTAssertTrue(version.label.range(of: #"^\d+\.\d+\.\d+ build \d+$"#, options: .regularExpression) != nil)
+        capture("app-build", app)
+    }
+
+    @MainActor
+    func testHolidayDetailsAreReachable() {
+        let app = openSettings()
+        defer { app.terminate() }
+        app.tabBars.buttons["课表"].tap()
+        for week in 2...12 { app.buttons["schedule.week.\(week)"].tap() }
+        let badge = app.buttons["schedule.holiday.12.5"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 4))
+        XCTAssertTrue(badge.label.contains("国庆节放假"))
+        capture("holiday-week", app)
+        badge.tap()
+        XCTAssertTrue(app.alerts["国庆节放假"].waitForExistence(timeout: 4))
+        app.buttons["知道了"].tap()
+    }
+
+    @MainActor
     func testWeekIndicatorFollowsThemeWithoutReselectingWeek() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

@@ -135,6 +135,8 @@ struct ScheduleWeekToolbar: ToolbarContent {
 }
 
 struct ScheduleWeekGrid: View {
+    @ObservedObject private var holidays = ScheduleHolidayStore.shared
+    @State private var selectedHoliday: ScheduleHoliday?
     @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
     @Environment(\.colorScheme) private var colorScheme
     let courses: [Course]
@@ -166,8 +168,20 @@ struct ScheduleWeekGrid: View {
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .frame(height: scheduleGridHeight)
+        .task(id: visibleDates) { await holidays.loadMissing(for: visibleDates) }
+        .alert(selectedHoliday?.title ?? "", isPresented: Binding(
+            get: { selectedHoliday != nil }, set: { if !$0 { selectedHoliday = nil } }
+        )) {
+            Button("知道了", role: .cancel) { selectedHoliday = nil }
+        } message: {
+            Text("按国家节假日安排标注，课表和课程提醒保持原样。上课及补课安排请以学校通知为准。")
+        }
         .accessibilityIdentifier("schedule.week-pager")
         .accessibilityValue(presentation.accessibilityTitle(page: selectedWeek))
+    }
+
+    private var visibleDates: [Date] {
+        presentation.weekdays.compactMap { date($0, presentation.teachingWeek(weekday: $0, page: selectedWeek)) }
     }
 
     private func scheduleGrid(courses: [Course], week: Int) -> some View {
@@ -217,6 +231,23 @@ struct ScheduleWeekGrid: View {
                             .accessibilityIdentifier("schedule.date.week.\(week).day.\(weekday)")
                     }
                     .frame(width: dayWidth, height: 64)
+                    .overlay(alignment: .topTrailing) {
+                        if let holiday = holidays.calendar[date(weekday, presentation.teachingWeek(weekday: weekday, page: week))] {
+                            let color: Color = holiday.isOffDay ? .red : .blue
+                            Button { selectedHoliday = holiday } label: {
+                                Text(holiday.badge)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(color)
+                                    .frame(width: 16, height: 16)
+                                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                    .frame(width: dayWidth, height: 56, alignment: .topTrailing)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(dateLabel(weekday: weekday, week: week))，\(holiday.title)")
+                            .accessibilityIdentifier("schedule.holiday.\(week).\(weekday)")
+                        }
+                    }
                     .background {
                         if presentation.column(for: weekday) == currentWeekdayIndex && week == currentDisplayWeek {
                             RoundedRectangle(cornerRadius: 8)

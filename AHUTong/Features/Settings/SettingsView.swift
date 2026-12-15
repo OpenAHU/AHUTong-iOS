@@ -138,7 +138,7 @@ struct SettingsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text("安大通").font(.title2)
-                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+                AppVersionLabel()
                     .font(.headline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -629,6 +629,13 @@ struct IOSLicenseEntry: Identifiable, Equatable, Sendable {
 
 enum IOSLicenseCatalog {
     static let entries = [
+        IOSLicenseEntry(
+            name: "holiday-cn",
+            author: "NateScarlet",
+            url: URL(string: "https://github.com/NateScarlet/holiday-cn")!,
+            license: "MIT License",
+            bundledDocuments: ["HolidayCN-LICENSE.txt"]
+        ),
         IOSLicenseEntry(
             name: "Sentry SDK 9.31.0",
             author: "Sentry",

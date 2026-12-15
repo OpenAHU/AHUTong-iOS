@@ -88,6 +88,7 @@ enum HomeCourseTimeline {
 }
 
 struct HomeDayHeader<Weather: View>: View {
+    @ObservedObject private var holidays = ScheduleHolidayStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let referenceDate: Date
     let summary: HomeCourseSummary
@@ -98,9 +99,19 @@ struct HomeDayHeader<Weather: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
             HStack(spacing: 12) {
-                Text(HomeCourseSummary.dateFormatter.string(from: referenceDate))
-                    .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(HomeCourseSummary.dateFormatter.string(from: referenceDate)).font(.body)
+                    if let holiday = holidays.calendar[referenceDate] {
+                        Label(holiday.title, systemImage: "calendar")
+                            .font(.caption.bold())
+                            .foregroundStyle(holiday.isOffDay ? Color.red : Color.blue)
+                            .accessibilityHint(holiday.notice)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: ScheduleCalendar.campus.startOfDay(for: referenceDate)) {
+                    await holidays.loadMissing(for: [referenceDate, referenceDate.addingTimeInterval(21 * 86400)])
+                }
                 weather
             }
             .padding(.leading, 32)

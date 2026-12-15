@@ -127,7 +127,7 @@ struct LocalSettings: View {
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         VStack(alignment: .leading, spacing: 4) {
                             Text("安大通").font(.title2)
-                            Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                            AppVersionLabel()
                                 .font(.headline)
                         }
                         Spacer()

@@ -164,5 +164,10 @@ struct ScheduleWidgetContent: View {
             Text(message).font(.caption).multilineTextAlignment(.center)
         }.foregroundStyle(secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private func weekday(_ day: Int) -> String { ["一", "二", "三", "四", "五", "六", "日"][max(1, min(7, day)) - 1] }
+    private func weekday(_ day: Int) -> String {
+        let text = ["一", "二", "三", "四", "五", "六", "日"][max(1, min(7, day)) - 1]
+        let dayDate = ScheduleCalendar.date(week: 1, weekday: day, currentWeek: 1, referenceDate: date)
+        guard let holiday = ScheduleHolidayCalendar.local(for: date)[dayDate] else { return text }
+        return "\(text)·\(holiday.badge)"
+    }
 }

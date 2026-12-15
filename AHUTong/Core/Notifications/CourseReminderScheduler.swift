@@ -68,6 +68,7 @@ struct CourseReminderPlanner: Sendable {
     ) -> [CourseReminderRequest] {
         let weekday = calendar.component(.weekday, from: now)
         let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7), to: calendar.startOfDay(for: now)) ?? now
+        let holidays = ScheduleHolidayCalendar.local(for: now)
         let requests = (0..<21).flatMap { dayOffset -> [CourseReminderRequest] in
             guard let day = calendar.date(byAdding: .day, value: dayOffset, to: monday) else { return [] }
             let week = currentWeek + dayOffset / 7
@@ -79,7 +80,7 @@ struct CourseReminderPlanner: Sendable {
                 return CourseReminderRequest(
                     identifier: "course-reminder.\(week).\(course.id)",
                     title: "10 分钟后上课",
-                    body: "\(course.name) · \(course.location)",
+                    body: "\(course.name) · \(course.location)" + (holidays[day].map { "\n" + $0.notice } ?? ""),
                     date: reminder
                 )
             }
