@@ -177,12 +177,15 @@ actor StudentMailClient {
                 return address
             }
         }
+        let revision = await SessionRefreshCoordinator.shared.revision()
         let initial = try await campus.cookiesFlat()
         try seedPortal(initial)
         let loginURL = StudentMailRoutes.cas(service: StudentMailRoutes.portal)
         var page = try await follow(loginURL, scope: "portal", campus: true)
         if page.0.path.hasPrefix("/cas/login") {
-            try await campus.refreshSession(scope: .academic)
+            try await SessionRefreshCoordinator.shared.refresh(observedRevision: revision) { [campus] in
+                try await campus.refreshSession(scope: .academic)
+            }
             try seedPortal(try await campus.cookiesFlat())
             page = try await follow(loginURL, scope: "portal", campus: true)
         }

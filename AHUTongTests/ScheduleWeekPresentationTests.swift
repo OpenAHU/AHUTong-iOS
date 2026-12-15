@@ -28,7 +28,9 @@ final class ScheduleWeekPresentationTests: XCTestCase {
     }
 
     func testEveryCourseKeepsItsActualDateInEitherLayout() throws {
-        let reference = try XCTUnwrap(ScheduleCalendar.campus.date(from: DateComponents(year: 2026, month: 10, day: 22)))
+        let calendar = ScheduleCalendar.campus
+        let reference = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 22)))
+        let firstMonday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 7)))
         for sundayFirst in [false, true] {
             let layout = ScheduleWeekPresentation(sundayFirst: sundayFirst)
             for teachingWeek in 1...20 {
@@ -38,7 +40,7 @@ final class ScheduleWeekPresentationTests: XCTestCase {
                     let mappedWeek = layout.teachingWeek(weekday: weekday, page: page)
                     XCTAssertEqual(mappedWeek, teachingWeek)
                     XCTAssertEqual(ScheduleCalendar.date(week: mappedWeek, weekday: weekday, currentWeek: 7, referenceDate: reference),
-                                   ScheduleCalendar.date(week: teachingWeek, weekday: weekday, currentWeek: 7, referenceDate: reference))
+                                   calendar.date(byAdding: .day, value: (teachingWeek - 1) * 7 + weekday - 1, to: firstMonday))
                 }
             }
         }

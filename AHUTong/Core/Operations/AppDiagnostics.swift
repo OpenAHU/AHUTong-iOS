@@ -15,11 +15,32 @@ enum DiagnosticStage: String, CaseIterable, Sendable {
 enum DiagnosticFailure: String, CaseIterable, Sendable {
     case none, network, sessionExpired, credentialsUnavailable, credentialsRejected
     case invalidResponse, service, unknown
+    case deferred, timedOut, interactionRequired, navigationFailed, campusCardPageChanged
+    case captchaRequestFailed, captchaRecognitionFailed, captchaRejected, campusCardSessionMissing, campusCardRejected
 
     static func classify(_ error: Error) -> Self {
-        if error is URLError { return .network }
+        if let url = error as? URLError { return url.code == .timedOut ? .timedOut : .network }
+        if error is DecodingError { return .invalidResponse }
+        if let web = error as? CampusWebAuthenticationError {
+            return switch web {
+            case .cancelled, .inactive: .deferred
+            case .timedOut: .timedOut
+            case .blockedNavigation, .navigationFailed: .navigationFailed
+            case .credentialsUnavailable, .credentialCaptureFailed: .credentialsUnavailable
+            case .credentialsRejected: .credentialsRejected
+            case .interactionRequired: .interactionRequired
+            case .invalidResponse, .campusCardLoginResponseInvalid: .invalidResponse
+            case .campusCardPageChanged: .campusCardPageChanged
+            case .campusCardCaptchaRequestFailed: .captchaRequestFailed
+            case .campusCardOCRFailed: .captchaRecognitionFailed
+            case .campusCardCaptchaRejected: .captchaRejected
+            case .campusCardSchoolSessionMissing: .campusCardSessionMissing
+            case .campusCardSchoolRejected: .campusCardRejected
+            }
+        }
         if let error = error as? CampusCoreError {
             if error == .unauthorized { return .sessionExpired }
+            if error == .sessionRefreshDeferred { return .deferred }
             if error == .credentialsUnavailable { return .credentialsUnavailable }
             if error == .credentialsRejected { return .credentialsRejected }
             if error == .invalidResponse { return .invalidResponse }

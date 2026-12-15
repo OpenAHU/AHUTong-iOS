@@ -156,6 +156,9 @@ def verify(app, require_signature, require_entitlements=False, require_release=F
     configuration = widget_metadata.get("actions", {}).get("ScheduleWidgetConfiguration", {})
     if "com.apple.link.systemProtocol.WidgetConfiguration" not in configuration.get("systemProtocols", []):
         raise ValueError("Widget is missing its editable configuration intent")
+    parameters = {item.get("name"): item for item in configuration.get("parameters", [])}
+    if parameters.get("scheduleCode", {}).get("isOptional") is not True:
+        raise ValueError("Widget is missing the optional schedule code for manual import")
     appearance = next((value for value in widget_metadata.get("enums", []) if value.get("identifier") == "ScheduleWidgetAppearance"), {})
     if {case.get("identifier") for case in appearance.get("cases", [])} != {"system", "light", "dark"}:
         raise ValueError("Widget is missing its system/light/dark appearance options")

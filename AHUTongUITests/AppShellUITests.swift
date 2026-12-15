@@ -318,7 +318,12 @@ final class AppShellUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.staticTexts["screen.home"].waitForExistence(timeout: 5))
             openTool("tools.free-classroom", app: app)
-            app.buttons["free-classroom.search"].tap()
+            if state == "error" {
+                XCTAssertTrue(app.buttons["free-classroom.retry"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["free-classroom.search"].isEnabled)
+            } else {
+                app.buttons["free-classroom.search"].tap()
+            }
             XCTAssertTrue(app.descendants(matching: .any)["free-classroom.\(state)"].waitForExistence(timeout: 5))
             capture("state-\(state)-freeclassrooms", app: app)
         }

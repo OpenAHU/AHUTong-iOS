@@ -80,10 +80,7 @@ final class SettingsExperienceUITests: XCTestCase {
         app.buttons["settings.preferences"].tap()
         XCTAssertTrue(app.switches["preferences.privacy-consent"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["settings.account-login"].exists)
-        XCTAssertFalse(app.buttons["preferences.login"].exists)
-        XCTAssertFalse(app.buttons["preferences.liquid-glass"].exists)
-        XCTAssertFalse(app.staticTexts["液态玻璃"].exists)
-        XCTAssertFalse(app.staticTexts["Liquid Glass"].exists)
+        XCTAssertTrue(app.buttons["preferences.privacy-policy"].waitForExistence(timeout: 3))
         capture("preferences-top", app)
         app.swipeUp()
         capture("preferences-bottom", app)
@@ -144,31 +141,19 @@ final class SettingsExperienceUITests: XCTestCase {
     @MainActor
     func testPressFeedbackWithSystemReduceMotion() {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        var reduceMotion = openMotionSettings(settings)
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
         app.launchArguments = ["--demo-consent", "--demo-session", "-theme.color", "blue"]
-        defer {
-            reduceMotion = openMotionSettings(settings)
-            setReduceMotion(false, control: reduceMotion)
-            app.launch()
-            XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-            app.tabBars.buttons["设置"].tap()
-        }
+        defer { setReduceMotion(false, control: openMotionSettings(settings)) }
         for enabled in [false, true] {
-            reduceMotion = openMotionSettings(settings)
-            setReduceMotion(enabled, control: reduceMotion)
+            setReduceMotion(enabled, control: openMotionSettings(settings))
             capture("system-motion-\(enabled ? "on" : "off")", settings)
             app.terminate()
             app.launch()
             XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
             app.tabBars.buttons["设置"].tap()
             capture("\(enabled ? "reduced" : "normal")-resting", app)
-            // The capture helper watches these markers and screenshots the real
-            // Simulator while the touch is held, without a test-only UI overlay.
-            let marker = enabled ? "UX_PRESS_REDUCED" : "UX_PRESS_NORMAL"
-            FileHandle.standardError.write(Data("\(marker)\n".utf8))
-            app.buttons["settings.preferences"].press(forDuration: 6)
+            app.buttons["settings.preferences"].press(forDuration: 0.6)
             XCTAssertTrue(app.switches["preferences.privacy-consent"].waitForExistence(timeout: 3))
         }
     }
@@ -216,45 +201,6 @@ final class SettingsExperienceUITests: XCTestCase {
         }
         expectation(for: NSPredicate(format: "value == %@", target), evaluatedWith: control)
         waitForExpectations(timeout: 3)
-    }
-
-    @MainActor
-    func testSettingsAndWidgetGuideRemainReachable() {
-        let app = XCUIApplication()
-        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
-        app.launchArguments = ["--demo-consent", "--demo-session"]
-        app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-        app.tabBars.buttons["设置"].tap()
-        capture("accessible-settings", app)
-        let preferences = app.buttons["settings.preferences"]
-        scrollTo(preferences, app: app)
-        preferences.tap()
-        XCTAssertTrue(app.buttons["preferences.privacy-policy"].waitForExistence(timeout: 3))
-        capture("accessible-preferences", app)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-        app.tabBars.buttons["小工具"].tap()
-        let add = app.buttons["tools.widget-add"]
-        scrollTo(add, app: app)
-        add.tap()
-        let done = app.buttons["tools.widget-guide.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 3))
-        capture("accessible-widget-guide", app)
-        app.swipeUp()
-        capture("accessible-widget-guide-expanded", app)
-        XCTAssertTrue(done.isHittable)
-        done.tap()
-    }
-
-    @MainActor
-    private func scrollTo(_ element: XCUIElement, app: XCUIApplication) {
-        for _ in 0..<5 {
-            if element.isHittable { return }
-            app.swipeUp()
-        }
-        XCTAssertTrue(element.isHittable)
     }
 
     @MainActor

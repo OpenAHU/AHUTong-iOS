@@ -6,6 +6,7 @@ enum ScheduleWidgetStatus: String, Codable, Equatable, Sendable {
     case signedOut
     case expired
     case sharingUnavailable
+    case invalidImport
 }
 
 struct ScheduleWidgetCourse: Codable, Identifiable, Equatable, Sendable {
@@ -57,8 +58,9 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
         case .ready: "已同步第 \(currentWeek) 周，共 \(courses.count) 门课程"
         case .empty: "已同步，第 \(currentWeek) 周暂无课程"
         case .signedOut: "尚未同步课表，请打开课表同步"
-        case .expired: "课表同步失败，请打开课表重试"
-        case .sharingUnavailable: "当前安装无法共享课表，请检查签名权限"
+        case .expired: "请打开课表，重新同步本学期的课程。"
+        case .sharingUnavailable: "无法自动同步，可以手动导入课表。"
+        case .invalidImport: "课表码无效，请重新复制。"
         }
     }
 
@@ -75,10 +77,8 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
     func resolved(at date: Date, calendar: Calendar = ScheduleCalendar.campus) -> Self {
         guard status == .ready || status == .empty else { return self }
         let offset = ScheduleCalendar.weekOffset(from: updatedAt, to: date, calendar: calendar)
-        #if LOCAL_SCHEDULE
-        guard (1...20).contains(currentWeek + offset) else { return .unavailable(.expired, updatedAt: updatedAt) }
-        #endif
-        let week = max(1, min(20, currentWeek + offset))
+        let week = currentWeek + offset
+        guard (1...20).contains(week) else { return .unavailable(.expired, updatedAt: updatedAt) }
         let source = allCourses ?? courses
         let active = source.filter { ($0.weekIndexes ?? [currentWeek]).contains(week) }
         return Self(

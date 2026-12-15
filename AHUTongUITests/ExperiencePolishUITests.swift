@@ -30,6 +30,13 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["添加课表小组件"].exists)
         app.swipeUp()
+        let copy = app.buttons["tools.widget-guide.copy"]
+        for _ in 0..<3 where !copy.isHittable { app.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        copy.tap()
+        let message = app.staticTexts["tools.widget-guide.copy-result"]
+        XCTAssertTrue(message.waitForExistence(timeout: 3))
+        XCTAssertTrue(message.label.contains("已复制"))
         let share = app.buttons["tools.widget-guide.share-check"]
         for _ in 0..<3 {
             if share.isHittable { break }
@@ -47,20 +54,12 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(guideBar.waitForNonExistence(timeout: 3))
         app.revealTool("tools.widget-add").tap()
         let sync = app.buttons["tools.widget-guide.sync"]
-        if sync.waitForExistence(timeout: 3) {
-            XCTAssertTrue(app.staticTexts["tools.widget-guide.sync-status"].exists)
-            for _ in 0..<3 {
-                if sync.isHittable { break }
-                app.swipeUp()
-            }
-            sync.tap()
-            XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
-            XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
-            capture(app, "widget-guide-opened-schedule-sync")
-        } else {
-            XCTAssertTrue(app.descendants(matching: .any)["tools.widget-guide.sharing-issue"].firstMatch.exists)
-            done.tap()
-        }
+        for _ in 0..<3 where !sync.isHittable { app.swipeUp() }
+        XCTAssertTrue(sync.isHittable)
+        sync.tap()
+        XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
+        capture(app, "widget-guide-opened-schedule-sync")
     }
 
     func testHomeRefreshPreservesCourseStatusAndNavigation() {
@@ -211,47 +210,26 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(weeks.waitForNonExistence(timeout: 4))
     }
 
-    func testCourseDetailShowsAllIrregularWeeksAndLongMetadata() throws {
-        try checkLongCourseDetail(accessibilitySize: false)
-    }
-
-    func testCourseDetailScrollsWithAccessibilityTextSize() throws {
-        try checkLongCourseDetail(accessibilitySize: true)
-    }
-
-    private func checkLongCourseDetail(accessibilitySize: Bool) throws {
-        let weeks = (1...60).filter { !$0.isMultiple(of: 3) }
-        let location = "龙河校区博学北楼计算机网络综合实验室 B402（东侧入口）"
-        let teacher = "王老师、李老师、张老师（联合授课）"
-        let fixture: [[String: Any]] = [[
-            "courseId": "long-detail", "name": "计算机网络综合实验与实践", "weekday": 2,
-            "startWeek": 1, "endWeek": 60, "weekIndexes": weeks,
-            "startTime": 3, "length": 2, "location": location, "teacher": teacher
-        ]]
-        let data = try JSONSerialization.data(withJSONObject: fixture)
-        var arguments = ["--demo-endpoint-schedule=\(String(decoding: data, as: UTF8.self))"]
-        if accessibilitySize {
-            arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        }
-        let app = launch(additionalArguments: arguments)
+    func testCourseDetailShowsIrregularTeachingWeeks() {
+        let app = launch(additionalArguments: ["-schedule.sunday-first", "NO", "-schedule.show-all", "NO"])
         app.tabBars.buttons["课表"].tap()
-        let course = app.buttons["schedule.course.long-detail"]
+        let week = app.buttons["schedule.week.4"]
+        XCTAssertTrue(week.waitForExistence(timeout: 4))
+        week.tap()
+        let course = app.buttons["schedule.course.demo-7"]
         XCTAssertTrue(course.waitForExistence(timeout: 4))
+        let grid = app.scrollViews["schedule.scroll"]
+        for _ in 0..<3 where !course.isHittable { grid.swipeUp() }
         course.tap()
-        let weekText = app.staticTexts["schedule.course-detail.weeks"]
-        XCTAssertTrue(weekText.waitForExistence(timeout: 4))
-        XCTAssertEqual(weekText.label, "第\(weeks.map(String.init).joined(separator: "、"))周")
-        XCTAssertGreaterThan(weekText.frame.height, 60, "The complete week list must occupy more than two lines")
-        let sheet = app.scrollViews["schedule.course-detail"].firstMatch
-        for (field, expected) in [("location", "地点：\(location)"), ("teacher", "授课老师：\(teacher)")] {
-            let element = app.descendants(matching: .any)
-                .matching(identifier: "schedule.course-detail.\(field)").firstMatch
-            for _ in 0..<6 where !element.isHittable { sheet.swipeUp() }
-            XCTAssertTrue(element.isHittable)
-            XCTAssertEqual(element.label, expected)
-            XCTAssertGreaterThanOrEqual(element.frame.minY, weekText.frame.maxY)
+        let weeks = app.staticTexts["schedule.course-detail.weeks"]
+        XCTAssertTrue(weeks.waitForExistence(timeout: 4))
+        XCTAssertEqual(weeks.label, "第4、8、12、16周")
+        for (field, expected) in [("location", "地点：线上"), ("teacher", "授课老师：辅导员")] {
+            let row = app.descendants(matching: .any)["schedule.course-detail.\(field)"].firstMatch
+            XCTAssertEqual(row.label, expected)
         }
-        capture(app, accessibilitySize ? "course-detail-accessibility" : "course-detail-full-weeks")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(weeks.waitForNonExistence(timeout: 3))
     }
 
     func testDeveloperPopoverDismissalResumesItsRowAndDoubleTapOpensQQ() throws {

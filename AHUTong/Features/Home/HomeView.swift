@@ -174,7 +174,9 @@ final class HomeViewModel: ObservableObject {
         guard !isDemo else { return }
         let date = now()
         if currentWeekIsKnown {
-            currentWeek = ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate).resolved(at: date).week
+            let position = ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate).resolved(at: date)
+            currentWeekIsKnown = !position.isFallback
+            currentWeek = position.week
         }
         referenceDate = date
     }

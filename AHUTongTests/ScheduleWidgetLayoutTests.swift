@@ -33,7 +33,7 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         for dark in [false, true] {
             for family in [WidgetFamily.systemSmall, .systemMedium, .systemLarge] {
                 let size = CGSize(width: family == .systemSmall ? 170 : 354, height: family == .systemLarge ? 370 : 170)
-                let content = ScheduleWidgetContent(date: now, snapshot: snapshot, family: family, dark: dark)
+                let content = ScheduleWidgetContent(date: now, snapshot: snapshot, family: family, dark: dark, manual: false)
                     .padding(14).background(dark ? Color(red: 0.065, green: 0.09, blue: 0.14) : Color(red: 0.96, green: 0.97, blue: 0.99))
                     .frame(width: size.width, height: size.height)
                     .environment(\.colorScheme, dark ? .dark : .light)

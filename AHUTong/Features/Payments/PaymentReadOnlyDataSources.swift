@@ -339,6 +339,7 @@ actor YCardReadOnlyClient {
         mayRefreshSession: Bool
     ) async throws -> Data {
         try await prepareCredentialsIfNeeded()
+        let revision = await refreshCoordinator.revision()
         let request = try Self.makeRequest(
             endpoint,
             queryItems: queryItems,
@@ -366,7 +367,7 @@ actor YCardReadOnlyClient {
                 throw YCardReadOnlyError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh { [campusAPI] in
+                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
                     try await campusAPI.refreshSession(scope: .academic)
                 }
             } catch let error as CampusCoreError

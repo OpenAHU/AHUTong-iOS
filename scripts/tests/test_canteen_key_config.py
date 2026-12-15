@@ -20,6 +20,7 @@ class CanteenKeyConfigTests(unittest.TestCase):
             env={**os.environ, "CANTEEN_WRITE_KEY": key, "GITHUB_ACTIONS": "true" if ci else "false"},
             check=True, capture_output=True, text=True,
         )
+        self.assertEqual(result.stderr, "")
         return path, result.stdout
 
     def test_local_file_is_private_and_stdout_does_not_reveal_key(self):
@@ -29,8 +30,7 @@ class CanteenKeyConfigTests(unittest.TestCase):
             path, output = self.configure(directory, key)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.read_text(), f"AHUTONG_CANTEEN_WRITE_KEY_BASE64 = {encoded}\n")
-            self.assertNotIn(key, output)
-            self.assertNotIn(encoded, output)
+            self.assertEqual(output.splitlines(), ["Canteen contribution configured"])
 
     def test_ci_masks_transformed_key_before_reporting_status(self):
         key = "ci-fixture-key"
@@ -38,7 +38,6 @@ class CanteenKeyConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             _, output = self.configure(directory, key, ci=True)
             self.assertEqual(output.splitlines(), [f"::add-mask::{encoded}", "Canteen contribution configured"])
-            self.assertNotIn(key, output)
 
     def test_missing_key_disables_contribution_without_mask_command(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,9 +79,8 @@ class CanteenKeyConfigTests(unittest.TestCase):
                 env={**os.environ, "CANTEEN_WRITE_KEY": key, "GITHUB_ACTIONS": "false"},
                 check=True, capture_output=True, text=True,
             )
-            self.assertIn("Verified built App", result.stdout)
-            self.assertNotIn(key, result.stdout)
-            self.assertNotIn(encoded, result.stdout)
+            self.assertEqual(result.stdout.splitlines(), ["Verified built App contribution configuration"])
+            self.assertEqual(result.stderr, "")
 
     def test_verification_rejects_mismatched_built_key(self):
         with tempfile.TemporaryDirectory() as directory:

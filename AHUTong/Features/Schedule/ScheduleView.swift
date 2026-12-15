@@ -196,12 +196,14 @@ final class ScheduleViewModel: ObservableObject {
         let target = previewNext ? semester.next : semester
         let courses = snapshot.coursesBySemester[target.rawValue] ?? []
         referenceDate = now()
-        currentWeekIsKnown = !previewNext && snapshot.updatedAt != .distantPast
+        currentWeekIsKnown = !previewNext && snapshot.knownWeek(at: referenceDate) != nil
         currentWeek = previewNext ? 1 : snapshot.resolvedCurrentWeek(at: referenceDate)
         source = .cache
         state = courses.isEmpty ? .empty : .loaded(courses)
-        if !previewNext {
+        if !previewNext, currentWeekIsKnown {
             await updateSystemIntegrations(courses: courses, referenceDate: referenceDate)
+        } else if !previewNext {
+            await publishWidget(.unavailable(.expired))
         }
     }
 
@@ -261,6 +263,7 @@ final class ScheduleViewModel: ObservableObject {
 enum ScheduleHeaderAction { case currentWeek, settings, refresh }
 
 struct ScheduleView: View {
+    private let appModel: AppModel
     @Binding private var headerAction: ScheduleHeaderAction?
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: ScheduleViewModel
@@ -282,6 +285,7 @@ struct ScheduleView: View {
     }
 
     init(appModel: AppModel, headerAction: Binding<ScheduleHeaderAction?>) {
+        self.appModel = appModel
         _headerAction = headerAction
         let userID: String
         let accessMode: ScheduleAccessMode
@@ -355,6 +359,7 @@ struct ScheduleView: View {
         .sheet(item: $selectedCourse) { course in CourseDetailView(course: course) }
         .sheet(isPresented: $showSettings) {
             ScheduleSettingsView(
+                appModel: appModel,
                 showAllCourses: $showAllCourses,
                 previewNextSemester: $previewNextSemester,
                 sundayFirst: $sundayFirst,
@@ -457,6 +462,7 @@ struct ScheduleView: View {
 }
 
 private struct ScheduleSettingsView: View {
+    let appModel: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var showAllCourses: Bool
@@ -479,6 +485,7 @@ private struct ScheduleSettingsView: View {
                         Button("导入课表 JSON", systemImage: "square.and.arrow.down", action: importAction)
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("schedule.settings.import")
+                        WidgetScheduleCopyView(appModel: appModel)
                     }
                 }
                 .padding(24)
