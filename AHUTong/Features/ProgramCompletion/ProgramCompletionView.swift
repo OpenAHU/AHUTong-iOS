@@ -36,10 +36,22 @@ final class ProgramCompletionViewModel: ObservableObject {
             if selectedID.isEmpty { selectedID = profiles.first?.id ?? "" }
         }
         if profiles.isEmpty {
-            do { profiles = try await api.gradeProfiles(); if selectedID.isEmpty { selectedID = profiles.first?.id ?? "" } }
-            catch is CancellationError { return }
-            catch { self.error = error.localizedDescription; return }
-            try? await JSONStore<[CampusGradeStudentProfile]>(store: cache, key: "program-profiles.v1").save(profiles)
+            do {
+                let list = try await api.gradeProfiles().filter { !$0.id.isEmpty && $0.id.allSatisfy(\.isNumber) }
+                guard generation == revision else { return }
+                profiles = list
+                selectedID = list.first?.id ?? ""
+                if !list.isEmpty {
+                    try? await JSONStore<[CampusGradeStudentProfile]>(store: cache, key: "program-profiles.v1").save(list)
+                }
+            } catch is CancellationError { return }
+            catch let error as CampusCoreError where error == .credentialsRejected || error == .credentialsUnavailable {
+                self.error = error.localizedDescription
+                return
+            } catch {
+                // The entry page can resolve the default profile even if grade profiles are unavailable.
+                guard generation == revision, !Task.isCancelled else { return }
+            }
         }
         let selected = selectedID
         let store = JSONStore<Saved>(store: cache, key: "program-completion.v1.\(selected)")
@@ -52,8 +64,8 @@ final class ProgramCompletionViewModel: ObservableObject {
             try Task.checkCancellation()
             guard revision == generation, selectedID == selected else { return }
             let fresh = Saved(value: value, updatedAt: Date())
-            try await store.save(fresh)
             saved = fresh
+            try? await store.save(fresh)
         } catch is CancellationError {} catch {
             guard revision == generation else { return }
             self.error = cached == nil ? error.localizedDescription : "刷新失败，显示上次同步的数据"
@@ -119,6 +131,9 @@ struct ProgramCompletionView: View {
         .accessibilityIdentifier("program-completion.screen")
         .refreshable { await model.load(demo: AppRuntime.isDemoSession, refresh: true) }
         .task { await model.load(demo: AppRuntime.isDemoSession) }
+        .retryOnReconnect {
+            if model.error != nil && !model.isLoading { await model.load(demo: AppRuntime.isDemoSession, refresh: true) }
+        }
         .onChange(of: model.selectedID) { old, _ in
             if !old.isEmpty { Task { await model.load(demo: AppRuntime.isDemoSession) } }
         }
