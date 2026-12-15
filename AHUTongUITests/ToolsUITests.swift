@@ -264,8 +264,57 @@ final class ToolsUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["设置"].isHittable)
     }
 
+    func testExamPredictionShowsOfficialAndMultipleBatches() {
+        let app = launch(arguments: ["-appearance.mode", "light"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        XCTAssertTrue(app.buttons["exams.prediction"].waitForExistence(timeout: 4))
+        capture(app, name: "prediction-entry")
+        app.buttons["exams.prediction"].tap()
+        let formal = app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch
+        XCTAssertTrue(formal.waitForExistence(timeout: 5))
+        XCTAssertTrue(formal.label.contains("已出正式安排"))
+        XCTAssertTrue(formal.label.contains("09:00"))
+        XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.数据结构"].firstMatch.label.contains("多批次"))
+        capture(app, name: "prediction-results")
+    }
+
+    func testPredictionsRemainReachableBeforeExamPublication() {
+        let app = launch(arguments: ["--demo-state=empty", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.revealTool("tools.exam").tap()
+        app.buttons["查看考试预测"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["exam-prediction.计算机网络"].firstMatch.waitForExistence(timeout: 5))
+        capture(app, name: "prediction-unpublished")
+    }
+
+    func testCalendarLoadingIsCenteredInContentArea() {
+        let app = launch(arguments: ["--demo-state=loading"])
+        defer { app.terminate() }
+        app.revealTool("tools.school-calendar").tap()
+        let label = app.staticTexts["school-calendar.loading"]
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        let top = app.navigationBars.firstMatch.frame.maxY
+        let bottom = app.tabBars.firstMatch.frame.minY
+        XCTAssertEqual(label.frame.midX, app.frame.midX, accuracy: 3)
+        XCTAssertEqual(label.frame.midY, (top + bottom) / 2, accuracy: 50)
+        capture(app, name: "calendar-loading")
+    }
+
+    func testWeatherFailureKeepsSearchAndRetryAvailable() {
+        let app = launch(arguments: ["--demo-state=error", "--demo-background", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.revealTool("tools.weather").tap()
+        let retry = app.buttons["weather.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable)
+        capture(app, name: "weather-failure")
+        app.buttons["weather.search-city"].tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 4))
+    }
+
     func testWeatherForecastAndSettingsUseNativeNavigation() {
-        let app = launch(arguments: [#"--demo-endpoint-weather={"city":"合肥市","weather":"多云","temperature":23,"feels_like":24,"humidity":68,"wind_power":"2级","visibility":12,"temp_max":26,"temp_min":18,"aqi":36,"aqi_category":"优","report_time":"10分钟前更新","forecast":[{"date":"2026-10-30","week":"周五","temp_max":25,"temp_min":17,"weather_day":"晴"}],"hourly_forecast":[{"time":"2026-10-29 21:00:00","temperature":22,"weather":"多云"}]}"#])
+        let app = launch(arguments: [#"--demo-endpoint-weather={"city":"合肥市","weather":"多云","temperature":23,"feels_like":24,"humidity":68,"wind_power":"2级","visibility":12,"temp_max":26,"temp_min":18,"aqi":36,"aqi_category":"优","report_time":"10分钟前更新","forecast":[{"date":"2026-10-30","week":"周五","temp_max":25,"temp_min":17,"weather_day":"晴"},{"week":"周六","temp_max":22,"temp_min":14,"weather_day":"小雨"},{"week":"周日","temp_max":24,"temp_min":15,"weather_day":"多云"}],"hourly_forecast":[{"time":"09:00","temperature":22,"weather":"多云"},{"time":"10:00","temperature":23,"weather":"晴"},{"time":"11:00","temperature":24,"weather":"晴"},{"time":"12:00","temperature":25,"weather":"阴"},{"time":"13:00","temperature":23,"weather":"小雨","pop":65},{"time":"14:00","temperature":24,"weather":"多云"}]}"#])
         defer { app.terminate() }
         app.revealTool("tools.weather").tap()
         XCTAssertTrue(app.descendants(matching: .any)["weather.current"].firstMatch.waitForExistence(timeout: 5))

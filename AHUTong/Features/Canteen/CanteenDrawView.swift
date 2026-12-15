@@ -31,7 +31,7 @@ struct CanteenSelectionSheet: View {
     }
     var body: some View {
         NavigationStack {
-            List {
+            ComponentList {
                 Section {
                     Button("全选") { draft = Set(options) }.accessibilityIdentifier("canteen.select-all")
                     Button("清空选择") { draft = [] }.accessibilityIdentifier("canteen.clear-selection")
@@ -79,7 +79,7 @@ struct CanteenDrawView: View {
     }
     var body: some View {
         ScrollViewReader { proxy in
-            List {
+            ComponentList {
                 Section {
                     Picker("校区", selection: $query.campus) {
                         ForEach(CanteenCampus.allCases) { Text($0.title).tag($0) }
@@ -111,14 +111,14 @@ struct CanteenDrawView: View {
                             Text(result == nil ? "帮我选一家" : "再抽一次")
                                 .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .componentButton(prominent: true).controlSize(.large)
                         .disabled(isDrawing || model.isLoading || candidates.isEmpty)
                         .accessibilityIdentifier("canteen.draw-start")
                         Text(isDrawing ? "正在挑选…" : "\(candidates.count) 个窗口可选")
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 12)
                 } footer: { Text("热度来自正餐消费样本，数据仅供参考。") }
-                if model.isLoading { ProgressView("正在获取可选窗口") }
+                if model.isLoading { ProgressView("正在获取可选窗口").frame(maxWidth: .infinity) }
                 if let error = model.error {
                     Section { Text(error); Button("重试") { Task { await load(refresh: true) } } }
                 } else if !model.isLoading, candidates.isEmpty {

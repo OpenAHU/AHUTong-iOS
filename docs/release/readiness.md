@@ -1,27 +1,58 @@
-# IPA 安装与签名
+# 安装与桌面课表
 
-## 获取 IPA
+## TestFlight 校园版
 
-在 [Build unsigned IPA](https://github.com/OpenAHU/AHUTong-iOS/actions/workflows/ios-unsigned-ipa.yml) 下载成功运行的 `AHUTong-unsigned-ipa` 附件。IPA 是重签输入，不能直接安装；dSYM 单独保留并上传 Sentry。
+使用 `AHUTong-TestFlight` scheme 的 Archive 动作和 `TestFlight` 配置。主程序使用 `org.openahu.ahutong`，扩展使用 `org.openahu.ahutong.widget`，共享组为 `group.org.openahu.ahutong.shared`。常规开发版与 TestFlight 使用不同的版本设置。
 
-## Sideloadly / AltStore
+- 这轮测试保留 `MARKETING_VERSION = 1.0.0`。下一次打包只递增 [project.yml](../../project.yml) 中的 `&tfBuild`，主程序和小组件共用该值。导出时关闭自动管理版本和构建号，核对 IPA 内两份 Info.plist。
+- 生成归档前配置[必吃榜写入参数](../operations/canteen.md)，验证归档和导出包，不把签名文件、配置、日志或 IPA 提交到 Git。
+- 从免登录版升级前，建议先在课表设置导出 JSON。校园版的体验账户可在课表设置中导入本学期或下学期的课表。
+- 对外分发时如实更新测试说明、账号访问方式和加密信息。重大功能更新按 [Apple 审核指南第 2.2 条](https://developer.apple.com/cn/app-store/review/guidelines/#beta-testing) 提交 TestFlight App 审核。
 
-1. 使用自己的 Apple 开发者账号重签 IPA，保留 `PlugIns/AHUTongWidget.appex`。
-2. 在工具内完成账号验证并安装；不要把账号密码、证书、描述文件或签名后的 IPA 上传仓库。
-3. 更新已有安装时沿用原团队、Bundle ID 和 Keychain 授权，保留应用数据。有效期取决于实际账号、证书和描述文件。
+## 用 Sideloadly 或 AltStore 安装
 
-## Xcode 安装
+从 [GitHub Actions](https://github.com/OpenAHU/AHUTong-iOS/actions/workflows/ios-unsigned-ipa.yml?query=branch%3Adevelop) 下载最近 7 天内成功构建的 `AHUTong-unsigned-ipa-构建编号`。解压后选择 `AHUTong-unsigned.ipa`，用自己的开发者账号重签。保留 `PlugIns/AHUTongWidget.appex`，否则系统找不到课表小组件。
 
-1. 按 README 初始化依赖、生成工程，在 Xcode 中登录开发者账号。
-2. 为 App 与 Widget 选择同一团队及获授权的标识，连接并解锁 iPhone，按系统提示完成信任和开发者模式设置。
-3. 选择 `AHUTong` scheme 与设备后运行。安装到已有 App 时不要随意更改标识；新建标识或共享组需维护者明确授权。
+更新时尽量沿用原签名团队、Bundle ID 和 Keychain 授权，直接覆盖安装。先卸载可能丢失本机数据。安装有效期取决于签名和描述文件。请勿上传账号密码、证书、描述文件或签名后的 IPA。
 
-## 小组件
+## 添加课表小组件
 
-课表同步需要 App 与 Widget 的最终签名和描述文件均获授权使用同一个 App Group。仅保留扩展、声明相同组名或拥有 Developer Program 账号，不代表本次签名已具备共享权限。
+1. 打开安大通，进入「课表」，确认当前学期、周次和课程正确。
+2. 长按主屏幕空白处，点「编辑」或「+」，搜索「安大通课表」并添加。
+3. 长按小组件，选择「编辑小组件」调整外观。希望自动同步时，请将「课表码」留空。
 
-- 添加列表没有安大通：检查扩展是否保留、签名及标识是否有效，首次安装后先打开主 App。
-- 可以添加但无课表：在 App 刷新课表，再打开“小工具 → 课表小组件”检查共享状态。“分享安装检查”不包含账号或课程内容。
-- 共享组不可用：检查双方实际 App ID、profile 与 entitlement。修改字符串或重新加载时间线不能授予系统权限。
+## 手动导入
 
-设备包构建后用 `scripts/package-resignable-ipa.py` 打包，脚本从内到外处理嵌套代码并保留共享声明。最终开发者签名后运行 `scripts/verify-widget-bundle.py <App或IPA路径> --require-signature --require-release`；声明检查不能替代真机共享验收。
+适用于能够添加小组件、但重签后没有共享权限的安装包。此功能需要安装带有「复制课表码」的版本。
+
+1. 在安大通打开「小工具 → 添加课表小组件」，点「复制课表码」。使用体验账户时，打开「课表 → 课表设置」即可复制。
+2. 在 5 分钟内回到桌面，长按小组件，选择「编辑小组件」。
+3. 把完整内容粘贴到「课表码」，退出编辑。小组件会按周显示本学期的课程。
+
+**课表码包含课程名、上课时间和地点。** 它没有加密，请勿发给他人。5 分钟是剪贴板的保留时间，已经粘贴到小组件的课表会继续保留。换号或退出登录后，请手动清空课表码或移除小组件。
+
+调课、换学期后重新复制并替换原码。要恢复自动同步，清空「课表码」即可。每个小组件单独设置。
+
+## 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 添加列表没有安大通 | 安装后先打开一次 App。仍找不到时，检查重签工具是否移除了扩展。 |
+| 能添加，但提示没有共享权限 | 可以手动导入。若需要自动同步，App 和扩展须由同一团队签名，且双方的描述文件和签名都允许访问同一个 App Group。 |
+| 能看到课程，但调课后没变化 | 查看「编辑小组件」里的课表码。填过码就需要重新导入，留空时请到 App 里刷新课表。 |
+| 提示课表码无效 | 重新复制完整内容，替换原码。不要拼接多份课表。 |
+| 没有「课表码」输入框 | 确认当前安装的 App 和扩展都已更新，并且使用的是「安大通课表」。 |
+
+仍有问题时，可从「小工具 → 添加课表小组件 → 分享安装检查」导出签名和同步状态。检查结果不含账号、课表码、课程名或地点。
+
+## 开发者检查
+
+按 [README](../../README.md) 生成工程。在 Xcode 中为 App 和 Widget 选择同一开发团队和已获授权的标识。连接并解锁 iPhone，选择设备运行。修改共享组名称本身不会获得权限。
+
+构建真机 Archive 后，使用 `scripts/package-resignable-ipa.py` 生成重签包。检查最终签名和自动同步权限时运行以下命令。
+
+```bash
+python3 scripts/verify-widget-bundle.py /path/to/AHUTong.ipa --require-signature --require-release
+```
+
+最后在真机上刷新一次课表，确认桌面内容更新。手动导入另测一次，检查非连续周课程、编辑后更新，以及清空课表码后的自动同步。

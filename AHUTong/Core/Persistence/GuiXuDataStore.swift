@@ -237,8 +237,9 @@ enum AppPersistence {
         )
     }
 
-    static func clearCaches() async {
-        try? await GuiXuDataStore(box: GuiXuDataStore.defaultsBox).clearAll()
-        try? await GuiXuDataStore(box: GuiXuDataStore.fileCacheBox).clearAll()
+    static func clearCaches() async throws {
+        async let preferences: Void = GuiXuDataStore(box: GuiXuDataStore.defaultsBox).clearAll()
+        async let files: Void = GuiXuDataStore(box: GuiXuDataStore.fileCacheBox).clearAll()
+        _ = try await (preferences, files)
     }
 }

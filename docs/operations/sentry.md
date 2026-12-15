@@ -1,27 +1,46 @@
-# Sentry 诊断
+# Sentry 诊断与反馈
 
-项目：[ratatoskr / ahutong-ios](https://ratatoskr.sentry.io/settings/projects/ahutong-ios/)。SDK 与版本由 `project.yml` 管理，使用 `Sentry-Static`。
+进入 [ahutong-ios](https://ratatoskr.sentry.io/settings/projects/ahutong-ios/) 后，先选 `production` 和目标版本，再核对时间范围。事件数会包含重复上报，不能用来估算受影响人数。
 
-## 采集与反馈
+## 排查问题
 
-- 接受当前隐私政策后启动诊断；撤回时停止采集并清理诊断缓存。
-- 采集原生崩溃、MetricKit、Watchdog、受控错误、抽样页面/请求性能和安装日活。Release 性能采样 10%；日活使用随机安装 ID，按设备本地日期去重，不使用学号。
-- 自动事件去除用户资料、请求正文、错误原文、任意额外字段和栈变量。无截图、Session Replay、相机画面、背景照片或校园码最终加载失败上报。
-- 运行/错误及可选网络详情在有界内存保留 10 分钟、合计最多 5MiB。网络详情默认不选，可能含学号、Cookie、Token 和查询结果；密码、服务写入密钥、支付/邮箱正文和二维码排除。换号或退出使旧预览失效。
-- 设置 → 意见反馈 → 问题反馈：逐次预览后通过 SDK HTTPS envelope 发送到本项目。姓名/邮箱为 nil，附件仅包含本次选择；界面确认交给发送队列，不承诺即时送达。
-- 日志导出使用 `AHUTONG-LOG-1` 公钥加密格式，仅密文落盘，由用户选择分享对象。直接发送的 Sentry 反馈不使用这套导出加密。
+| 现象 | 先看什么 |
+| --- | --- |
+| 崩溃、异常退出或卡顿 | 在 Issues 区分未处理的崩溃、MetricKit 报告和普通错误，再看 Release Health。 |
+| 教务或校园卡登录反复失效 | 查 `session-refresh-failed` 的 `ahu.scope`、`ahu.failure` 和可用的网络错误码。先分清网络失败、续期推迟、验证码失败和明确拒绝登录。 |
+| 桌面课表没有内容 | 查 `widget-sharing-unavailable` 的 `ahu.widget_issue`。共享授权缺失和快照写入失败要分开排查。参见[安装说明](../release/readiness.md)。 |
+| 用户主动反馈 | 在 User Feedback 按时间和版本定位。只查看处理该问题所需的附件，勿将原始网络详情贴到公开 Issue。 |
+| 页面或请求耗时 | 在 Explore → Spans 查看 UI 和 HTTP 记录。Release 性能采样率为 10%。 |
 
-数据用途见[隐私映射](../release/privacy-data-map.md)。普通测试使用本地封包拦截；实际合成收件须显式设置 `AHUTONG_SENTRY_SMOKE=1`。
+`app.dau` 独立采样，按设备本地日期和随机安装标识 `dau_id` 去重。它统计活跃安装量，同一人可能使用多台设备。
 
-## 查看
+## 登录续期
 
-- Issues：筛选项目、`production` 环境和 App release，区分 warning 与未处理崩溃；事件数不能直接当作受影响人数。
-- Release Health：查看崩溃与会话稳定性。
-- Explore → Spans：`app.dau` 按日对 `dau_id` 去重；页面/请求性能查看 UI span 与 `http.client`。
-- User Feedback：查看用户主动提交的反馈。
+在 Issues 搜索 `ahu.signal:session-refresh-failed`，再按构建筛选。问题标题直接显示 `ahu.scope`（`academic` 教务或 `campusCard` 校园卡）和 `ahu.failure`。判断趋势时按版本分开看，旧构建的 `deferred` 无法追溯具体原因。
 
-## 构建与符号
+| 常见原因 | 含义 |
+| --- | --- |
+| `notForeground` | 前台窗口尚未就绪，或静默登录期间进入后台 |
+| `formUnavailable` / `interactionRequired` | 教务表单未就绪或脚本未成功提交 / 校方要求进一步操作 |
+| `network` / `timedOut` | 网络失败或超时，具体请求可能先于 60 秒静默登录上限结束 |
+| `sessionExpired` | 续登后校验或安全查询重试仍返回会话失效 |
+| `credentialsUnavailable` / `credentialsRejected` | 缺少登录信息 / 明确拒绝凭据 |
+| `captchaRecognitionFailed` / `captchaRejected` | 验证码识别失败 / 校方拒绝验证码 |
 
-App 使用公开 DSN；管理令牌只放 GitHub Actions Secret `SENTRY_AUTH_TOKEN`。IPA 与 Archive 工作流通过 `scripts/upload-sentry-symbols.sh` 上传同一构建的 dSYM，不上传源码。符号文件不放入 IPA，不能用其他构建的 dSYM 代替。
+教务和校园卡分别冷却。首次临时失败后，自动续登等待 15 秒，连续失败时每次等待 60 秒。成功或切换账号后重置，主动重试不受限。
 
-App、Widget 及静态 SDK 的资源框架均需正确签名。签名完整性和 App Group 授权分别验证，见[安装说明](../release/readiness.md)。
+同一进程内相同的失败记录会去重。取消和冷却期间跳过的续登不重复上报，事件数不代表提示次数。
+
+## 采集范围
+
+用户接受当前隐私政策后启动诊断，撤回后停止并清理诊断缓存。自动事件过滤请求正文、错误原文、用户资料和栈变量，不启用截图或会话回放。
+
+「设置 → 意见反馈 → 问题反馈」允许逐次选择和预览附件。运行、错误和网络记录在内存中保留最近 10 分钟，合计最多 5 MiB。网络详情默认关闭，可能包含账号、Cookie、Token 和查询结果。换号或退出后，原预览失效。页面提示提交成功表示已交给发送队列。
+
+单独导出日志时，App 使用 `AHUTONG-LOG-1` 公钥格式加密，只写入密文。直接反馈通过 Sentry SDK 的 HTTPS 通道发送。详见[隐私与数据用途](../release/privacy-data-map.md)。
+
+## 构建与测试
+
+SDK 版本和静态链接配置见 [project.yml](../../project.yml)。构建工作流从同一份 Archive 上传 dSYM，令牌只放在 Actions Secret `SENTRY_AUTH_TOKEN` 中。核对崩溃符号时以实际构建的 UUID 为准。
+
+普通测试使用本地拦截。只有明确要验证线上收件时才设置 `AHUTONG_SENTRY_SMOKE=1`，且只发送合成数据。

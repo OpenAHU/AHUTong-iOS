@@ -8,7 +8,7 @@ struct CanteenRankingView: View {
     @StateObject private var model = CanteenRankingViewModel()
     @State private var query = CanteenQuery()
     var body: some View {
-        List {
+        ComponentList(loading: model.isLoading && model.saved == nil ? "正在查询必吃榜" : nil) {
             Section {
                 Picker("榜单周期", selection: $query.period) {
                     ForEach(CanteenPeriod.allCases) { Text($0.title).tag($0) }
@@ -19,7 +19,6 @@ struct CanteenRankingView: View {
                 CanteenFilterButton(selection: query.selectedCanteens) { showsCanteens = true }
                     .accessibilityIdentifier("canteen.canteens")
             }
-            if model.isLoading { ProgressView(model.saved == nil ? "正在查询必吃榜" : "正在更新榜单") }
             if let error = model.error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await load(refresh: true) } }.accessibilityIdentifier("canteen.retry")
@@ -101,7 +100,7 @@ struct CanteenRankingView: View {
         .task(id: query) { await load() }
         .refreshable { await load(refresh: true) }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            RefreshToolbar("刷新", disabled: model.isLoading, action: { await load(refresh: true) }) { refresh in
                 NavigationLink { CanteenRecordsView(appModel: appModel) } label: {
                     Label("我的记录", systemImage: "person.crop.rectangle")
                 }
@@ -112,10 +111,7 @@ struct CanteenRankingView: View {
                 }
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("canteen.draw")
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await load(refresh: true) } }
-                    .labelStyle(.iconOnly)
-                    .disabled(model.isLoading)
-                    .accessibilityIdentifier("canteen.refresh")
+                refresh.accessibilityIdentifier("canteen.refresh")
             }
         }
     }
@@ -137,7 +133,7 @@ struct CanteenWindowDetail: View {
     let window: CanteenInsights.Window
     var body: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 Section {
                     LabeledContent("窗口", value: window.title)
                     if !window.location.isEmpty { LabeledContent("位置", value: window.location) }

@@ -11,30 +11,52 @@ final class FreeClassroomViewModel: ObservableObject {
     @Published private(set) var buildingsLoading = false
     @Published private(set) var rooms: LoadableState<[FreeClassroomRoom]> = .idle
 
+    @Published private(set) var buildingError: AppErrorState?
+
     private let remote: any FreeClassroomRemote
     private let demo: Bool
+    private var buildingRequest = UUID()
+    private var roomRequest = UUID()
+    private var searchTask: Task<[FreeClassroomRoom], Error>?
 
-    init(api: any CampusCoreAPI, demo: Bool) {
+    convenience init(api: any CampusCoreAPI, demo: Bool) {
+        self.init(remote: demo ? DemoFreeClassroomRemote() : CampusFreeClassroomRemote(campusAPI: api), demo: demo)
+    }
+
+    init(remote: any FreeClassroomRemote, demo: Bool = false) {
+        self.remote = remote
         self.demo = demo
-        remote = demo ? DemoFreeClassroomRemote() : CampusFreeClassroomRemote(campusAPI: api)
         if !demo {
             startDate = Date()
-            endDate = Date()
+            endDate = startDate
         }
     }
 
-    func loadBuildings() async {
-        buildingsLoading = true
-        selectedBuildingIDs = []
+    private func resetResults() {
+        roomRequest = UUID()
+        searchTask?.cancel()
+        searchTask = nil
         rooms = .idle
+    }
+
+    func loadBuildings() async {
+        let id = UUID()
+        buildingRequest = id
+        buildingsLoading = true
+        buildingError = nil
+        buildings = []
+        selectedBuildingIDs = []
+        resetResults()
+        defer { if buildingRequest == id { buildingsLoading = false } }
         do {
-            if demo && DemoDataState.current == .error { throw CampusWebError.server("Mock 场景：获取教学楼失败") }
-            buildings = try await remote.buildings(campusID: selectedCampusID)
+            if demo && DemoDataState.current == .error { throw CampusWebError.server("获取教学楼失败，请重试") }
+            let result = try await remote.buildings(campusID: selectedCampusID)
+            guard buildingRequest == id, !Task.isCancelled else { return }
+            buildings = result
         } catch {
-            buildings = []
-            rooms = .failed(AppErrorState(error: error, route: "freeclassroomview"))
+            guard buildingRequest == id, !Task.isCancelled else { return }
+            buildingError = AppErrorState(error: error, route: "freeclassroomview")
         }
-        buildingsLoading = false
     }
 
     func selectCampus(_ id: Int) async {
@@ -44,29 +66,35 @@ final class FreeClassroomViewModel: ObservableObject {
     }
 
     func toggleBuilding(_ id: Int) {
+        resetResults()
         if selectedBuildingIDs.contains(id) { selectedBuildingIDs.remove(id) } else { selectedBuildingIDs.insert(id) }
     }
 
     func toggleUnit(_ unit: Int) {
+        resetResults()
         if selectedUnits.contains(unit) { selectedUnits.remove(unit) } else { selectedUnits.insert(unit) }
     }
 
     func toggleUnits(_ range: ClosedRange<Int>) {
+        resetResults()
         let values = Set(range)
         selectedUnits = values.isSubset(of: selectedUnits) ? selectedUnits.subtracting(values) : selectedUnits.union(values)
     }
 
     func setStartDate(_ value: Date, now: Date = Date()) {
+        resetResults()
         let calendar = Calendar.current
         startDate = max(calendar.startOfDay(for: value), calendar.startOfDay(for: now))
         if endDate < startDate { endDate = startDate }
     }
 
     func setEndDate(_ value: Date) {
+        resetResults()
         endDate = max(Calendar.current.startOfDay(for: value), startDate)
     }
 
     func useDayOffset(_ offset: Int, now: Date = Date()) {
+        resetResults()
         let calendar = Calendar.current
         let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) ?? now
         startDate = day
@@ -74,6 +102,9 @@ final class FreeClassroomViewModel: ObservableObject {
     }
 
     func search() async {
+        guard !buildingsLoading, !buildings.isEmpty, !rooms.isLoading else { return }
+        let id = UUID()
+        roomRequest = id
         rooms = .loading
         if demo {
             switch DemoDataState.current {
@@ -87,18 +118,20 @@ final class FreeClassroomViewModel: ObservableObject {
             case .normal: break
             }
         }
+        let query = FreeClassroomQuery(
+            campusID: selectedCampusID,
+            buildingIDs: selectedBuildingIDs.isEmpty ? buildings.map(\.id).sorted() : selectedBuildingIDs.sorted(),
+            units: selectedUnits.sorted(), startDate: startDate, endDate: endDate
+        )
+        let task = Task { [remote] in try await remote.rooms(query: query) }
+        searchTask = task
+        defer { if roomRequest == id { searchTask = nil } }
         do {
-            let result = try await remote.rooms(
-                query: FreeClassroomQuery(
-                    campusID: selectedCampusID,
-                    buildingIDs: (selectedBuildingIDs.isEmpty ? Set(buildings.map(\.id)) : selectedBuildingIDs).sorted(),
-                    units: selectedUnits.sorted(),
-                    startDate: startDate,
-                    endDate: endDate
-                )
-            )
+            let result = try await task.value
+            guard roomRequest == id else { return }
             rooms = result.isEmpty ? .empty : .loaded(result)
         } catch {
+            guard roomRequest == id else { return }
             rooms = .failed(AppErrorState(error: error, route: "freeclassroomview"))
         }
     }
@@ -149,7 +182,14 @@ struct FreeClassroomView: View {
             }
             filterCard("选择教学楼") {
                 if model.buildingsLoading {
-                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if let error = model.buildingError {
+                    VStack(alignment: .leading) {
+                        Text(error.message).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("free-classroom.error")
+                        Button("重新加载教学楼") { Task { await model.loadBuildings() } }
+                            .accessibilityIdentifier("free-classroom.retry")
+                    }
                 } else if model.buildings.isEmpty {
                     Text("当前校区暂无教学楼").foregroundStyle(.secondary)
                 } else {
@@ -220,16 +260,16 @@ struct FreeClassroomView: View {
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .componentButton(prominent: true)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .disabled(model.rooms.isLoading || model.buildings.isEmpty)
+            .disabled(model.buildingsLoading || model.rooms.isLoading || model.buildings.isEmpty)
             .accessibilityIdentifier("free-classroom.search")
             Button(collapsed ? "展开筛选条件" : "收起筛选条件", systemImage: collapsed ? "chevron.down" : "chevron.up") {
                 withAnimation { collapsed.toggle() }
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.bordered)
+            .componentButton()
             .buttonBorderShape(.capsule)
             .controlSize(.large)
         }
@@ -267,7 +307,7 @@ struct FreeClassroomView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
-                        .background(AndroidParityPalette.background(colorScheme), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .componentSurface(20, fill: AndroidParityPalette.background(colorScheme))
                     }
                 }
             }

@@ -20,7 +20,7 @@ struct CanteenRecordsView: View {
             .sorted { $0.meals.count == $1.meals.count ? $0.terminal < $1.terminal : $0.meals.count > $1.meals.count }
     }
     var body: some View {
-        List {
+        ComponentList {
             if appModel.isExperienceMode && !AppRuntime.isDemoSession {
                 ContentUnavailableView("登录后查看我的记录", systemImage: "person.crop.circle", description: Text("请先在设置中登录校园账号"))
             } else {
@@ -41,7 +41,7 @@ struct CanteenRecordsView: View {
                 } header: { Text("近180天 · 我的用餐") } footer: {
                     Text("仅在本机分析校园卡账单。统计午餐 10:30–14:00、晚餐 16:30–22:30；同一窗口 5 分钟内的交易合并为一餐。")
                 }
-                if model.isLoading { ProgressView("正在整理用餐记录") }
+                if model.isLoading { ProgressView("正在整理用餐记录").frame(maxWidth: .infinity) }
                 if let error = model.error {
                     Section { Text(error).foregroundStyle(.secondary); Button("重试") { Task { await load() } }.accessibilityIdentifier("canteen.records-retry") }
                 }
@@ -120,7 +120,7 @@ private struct CanteenContributionView: View {
     @State private var submissionID: UUID?
     var body: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 Section {
                     LabeledContent("待贡献", value: "\(transactions.count) 笔正餐消费")
                     NavigationLink("查看全部待发送数据") {
@@ -182,7 +182,7 @@ private struct CanteenMealDetail: View {
     @State private var error: String?
     private var proposedName: String { suggestion.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
-        Form {
+        ComponentForm {
             Section {
                 LabeledContent("窗口", value: name ?? "未命名窗口")
                 LabeledContent("位置", value: meal.location)

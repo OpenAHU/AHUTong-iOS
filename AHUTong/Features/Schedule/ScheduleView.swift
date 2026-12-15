@@ -7,60 +7,6 @@ enum ScheduleAccessMode: Equatable, Sendable {
     case experience
 }
 
-struct ScheduleWeekNavigation {
-    static let validWeeks = 1...20
-
-    static func clamped(_ week: Int) -> Int {
-        min(max(week, validWeeks.lowerBound), validWeeks.upperBound)
-    }
-
-    static func courseIdentifier(courseID: String, week: Int, selectedWeek: Int) -> String {
-        week == selectedWeek
-            ? "schedule.course.\(courseID)"
-            : "schedule.course.\(courseID).week.\(week)"
-    }
-}
-
-struct ScheduleOverviewGroup: Equatable, Identifiable {
-    let weekday: Int
-    let startPeriod: Int
-    let duration: Int
-    let courses: [Course]
-
-    var id: String { "\(weekday)-\(startPeriod)-\(duration)" }
-}
-
-enum ScheduleOverviewLayout {
-    private struct Slot: Hashable {
-        let weekday: Int
-        let startPeriod: Int
-        let duration: Int
-    }
-
-    static func groups(for courses: [Course]) -> [ScheduleOverviewGroup] {
-        Dictionary(grouping: courses) {
-            Slot(weekday: $0.weekday, startPeriod: $0.startPeriod, duration: $0.duration)
-        }
-        .map { slot, courses in
-            ScheduleOverviewGroup(
-                weekday: slot.weekday,
-                startPeriod: slot.startPeriod,
-                duration: slot.duration,
-                courses: courses.sorted {
-                    if $0.startWeek != $1.startWeek { return $0.startWeek < $1.startWeek }
-                    if $0.endWeek != $1.endWeek { return $0.endWeek < $1.endWeek }
-                    return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-            )
-        }
-        .sorted {
-            if $0.weekday != $1.weekday { return $0.weekday < $1.weekday }
-            if $0.startPeriod != $1.startPeriod { return $0.startPeriod < $1.startPeriod }
-            return $0.duration < $1.duration
-        }
-    }
-}
-
 @MainActor
 final class ScheduleViewModel: ObservableObject {
     @Published private(set) var state: LoadableState<[Course]> = .idle
@@ -68,14 +14,16 @@ final class ScheduleViewModel: ObservableObject {
     @Published private(set) var referenceDate = Date()
     @Published private(set) var currentWeekIsKnown = false
     @Published private(set) var source: ScheduleSnapshotSource?
+    @Published private(set) var showingPreviousSemester = false
 
     private let currentRepository: ScheduleRepository
     private let nextRepository: ScheduleRepository
-    private let weekRepository: ScheduleWeekRepository
+    private let api: any CampusCoreAPI
+    private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private var isPreviewingNext = false
     private var requestID = UUID()
-    private let semester: Semester
+    private var semester: Semester { Semester.current(date: now()) }
     private let accessMode: ScheduleAccessMode
     private let experienceStore: ExperienceScheduleStore
     private let shortcutStore: ScheduleShortcutStore
@@ -104,8 +52,8 @@ final class ScheduleViewModel: ObservableObject {
             remote: RustScheduleRemoteDataSource(api: api, scope: .next),
             cache: scopedStore
         )
-        semester = Semester.current(date: now(), calendar: ScheduleCalendar.campus)
-        weekRepository = ScheduleWeekRepository(api: api, cache: scopedStore, semester: semester, now: now)
+        self.api = api
+        cache = scopedStore
     }
 
     func load(demo: Bool = false, previewNext: Bool = false) async {
@@ -140,7 +88,9 @@ final class ScheduleViewModel: ObservableObject {
             await loadExperience(previewNext: previewNext)
             return
         }
-        await loadAuthenticated(previewNext: previewNext, policy: .cacheFirst)
+        await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            await loadAuthenticated(previewNext: previewNext, policy: .cacheFirst)
+        }
     }
 
     func refresh(previewNext: Bool = false) async {
@@ -157,7 +107,10 @@ final class ScheduleViewModel: ObservableObject {
 
     private func loadAuthenticated(previewNext: Bool, policy: ScheduleLoadPolicy) async {
         let id = requestID
-        state = .loading
+        let semester = self.semester
+        let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
+        if policy == .cacheFirst || state.value == nil || showingPreviousSemester { state = .loading }
+        showingPreviousSemester = false
         if previewNext {
             currentWeekIsKnown = false
             currentWeek = 1
@@ -169,16 +122,17 @@ final class ScheduleViewModel: ObservableObject {
         }
         do {
             let result = try await repository(previewNext: previewNext).load(
-                semester: previewNext ? semester.next : semester, policy: policy
+                semester: previewNext ? semester.next : semester, policy: policy, at: now()
             )
             guard requestID == id, !Task.isCancelled else { return }
             source = result.source
-            state = result.courses.isEmpty ? .empty : .loaded(result.courses)
+            state = .loaded(result.courses)
             if !previewNext, currentWeekIsKnown {
                 await publishWidget(.make(courses: result.courses, currentWeek: currentWeek, updatedAt: referenceDate))
             }
-            // Cached courses are visible while the week request is still in flight.
-            if !previewNext, let position = try? await weekRepository.refresh() {
+            // The stored week advances locally across Mondays.
+            if !previewNext, result.needsWeekRefresh(known: currentWeekIsKnown),
+               let position = try? await weekRepository.refresh(courseSource: result.source) {
                 guard requestID == id, !Task.isCancelled else { return }
                 apply(position)
             }
@@ -203,9 +157,18 @@ final class ScheduleViewModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            // Keep the previous term readable without publishing it as today's schedule.
+            let previous = previewNext ? nil : await currentRepository.cachedCourses(for: semester.previous)
             guard requestID == id, !Task.isCancelled else { return }
+            if let previous {
+                showingPreviousSemester = true
+                currentWeekIsKnown = false
+                currentWeek = 1
+                source = .cache
+                state = .loaded(previous)
+                return
+            }
             state = .failed(AppErrorState(error: error, route: "scheduleview"))
-            if !previewNext { await publishWidget(.unavailable(.expired)) }
         }
     }
 
@@ -216,7 +179,13 @@ final class ScheduleViewModel: ObservableObject {
     }
 
     func advanceDate() {
-        guard !AppRuntime.isDemoSession, !isPreviewingNext else { return }
+        guard !AppRuntime.isDemoSession else { return }
+        if Semester.current(date: referenceDate) != semester {
+            referenceDate = now()
+            Task { await load(previewNext: isPreviewingNext) }
+            return
+        }
+        guard !isPreviewingNext, !showingPreviousSemester else { return }
         apply(ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate,
                                    isFallback: !currentWeekIsKnown).resolved(at: now()))
     }
@@ -250,12 +219,14 @@ final class ScheduleViewModel: ObservableObject {
         let target = previewNext ? semester.next : semester
         let courses = snapshot.coursesBySemester[target.rawValue] ?? []
         referenceDate = now()
-        currentWeekIsKnown = !previewNext && snapshot.updatedAt != .distantPast
+        currentWeekIsKnown = !previewNext && snapshot.knownWeek(at: referenceDate) != nil
         currentWeek = previewNext ? 1 : snapshot.resolvedCurrentWeek(at: referenceDate)
         source = .cache
         state = courses.isEmpty ? .empty : .loaded(courses)
-        if !previewNext {
+        if !previewNext, currentWeekIsKnown {
             await updateSystemIntegrations(courses: courses, referenceDate: referenceDate)
+        } else if !previewNext {
+            await publishWidget(.unavailable(.expired))
         }
     }
 
@@ -312,13 +283,9 @@ final class ScheduleViewModel: ObservableObject {
     ]
 }
 
-enum ScheduleHeaderAction { case currentWeek, settings, refresh }
-
 struct ScheduleView: View {
-    @Binding private var headerAction: ScheduleHeaderAction?
-    @ScaledMetric(relativeTo: .headline) private var weekIndicatorSize: CGFloat = 44
+    private let appModel: AppModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var model: ScheduleViewModel
     @State private var selectedWeek = 1
     @State private var loadedSemesterPreview: Bool?
@@ -330,10 +297,6 @@ struct ScheduleView: View {
     @AppStorage("schedule.preview-next") private var previewNextSemester = false
     @AppStorage(ScheduleWeekPresentation.sundayFirstKey) private var sundayFirst = false
 
-    private let times = [
-        "08:00", "08:50", "09:50", "10:40", "11:30", "14:00", "14:50",
-        "15:50", "16:40", "17:30", "19:00", "19:50", "20:40"
-    ]
     private var presentation: ScheduleWeekPresentation { ScheduleWeekPresentation(sundayFirst: sundayFirst) }
     private var currentDisplayWeek: Int {
         guard model.currentWeekIsKnown, !previewNextSemester else { return presentation.clamped(model.currentWeek) }
@@ -341,8 +304,8 @@ struct ScheduleView: View {
         return presentation.clamped(presentation.page(teachingWeek: model.currentWeek, weekday: weekday))
     }
 
-    init(appModel: AppModel, headerAction: Binding<ScheduleHeaderAction?>) {
-        _headerAction = headerAction
+    init(appModel: AppModel) {
+        self.appModel = appModel
         let userID: String
         let accessMode: ScheduleAccessMode
         switch appModel.sessionState {
@@ -371,27 +334,31 @@ struct ScheduleView: View {
             AndroidScreen {
                 ScrollView(.vertical) {
                     content
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                         .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)
                 .accessibilityIdentifier("schedule.scroll")
             }
-            .toolbar { scheduleToolbar(weekWidth: max(100, geometry.size.width - 184)) }
+            .toolbar {
+                ScheduleWeekToolbar(weekWidth: max(100, geometry.size.width - 184),
+                                    presentation: presentation, selectedWeek: $selectedWeek)
+                RefreshToolbar("刷新课表", disabled: model.state.isLoading, action: {
+                    await model.refresh(previewNext: previewNextSemester)
+                }) { refresh in
+                    Button("回到当前周", systemImage: "location") {
+                        if previewNextSemester { previewNextSemester = false }
+                        else { withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = currentDisplayWeek } }
+                    }
+                    .accessibilityIdentifier("schedule.action.回到当前周")
+                    Button("课表设置", systemImage: "gearshape") { showSettings = true }
+                        .accessibilityIdentifier("schedule.settings")
+                    refresh.accessibilityIdentifier("schedule.refresh")
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .onChange(of: headerAction) { _, action in
-            guard let action else { return }
-            headerAction = nil
-            switch action {
-            case .currentWeek:
-                if previewNextSemester { previewNextSemester = false }
-                else { withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = currentDisplayWeek } }
-            case .settings: showSettings = true
-            case .refresh: Task { await model.refresh(previewNext: previewNextSemester) }
-            }
-        }
         .task(id: previewNextSemester) {
             if loadedSemesterPreview != previewNextSemester {
                 selectedWeek = 1
@@ -414,6 +381,7 @@ struct ScheduleView: View {
         .sheet(item: $selectedCourse) { course in CourseDetailView(course: course) }
         .sheet(isPresented: $showSettings) {
             ScheduleSettingsView(
+                appModel: appModel,
                 showAllCourses: $showAllCourses,
                 previewNextSemester: $previewNextSemester,
                 sundayFirst: $sundayFirst,
@@ -444,46 +412,6 @@ struct ScheduleView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private func scheduleToolbar(weekWidth: CGFloat) -> some ToolbarContent {
-        if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
-                .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .principal) { weekSelector.frame(width: weekWidth) }
-        }
-    }
-
-    private var weekSelector: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(presentation.pages, id: \.self) { week in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = week }
-                        } label: {
-                            Text(presentation.title(page: week))
-                                .font(.headline.bold())
-                                .foregroundStyle(selectedWeek == week ? Color.white : Color.primary)
-                                .frame(width: weekIndicatorSize, height: weekIndicatorSize)
-                                .background(selectedWeek == week ? AndroidParityPalette.brand : .clear, in: Circle())
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("schedule.week.\(week)")
-                        .accessibilityLabel(presentation.accessibilityTitle(page: week))
-                        .accessibilityAddTraits(selectedWeek == week ? .isSelected : [])
-                        .id(week)
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            .onChange(of: selectedWeek) { _, week in
-                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(max(1, week - 2), anchor: .leading) }
-            }
-        }
-    }
-
     @ViewBuilder
     private var content: some View {
         switch model.state {
@@ -504,218 +432,18 @@ struct ScheduleView: View {
         case .empty:
             schedulePager(courses: []).accessibilityIdentifier("schedule.empty")
         case let .loaded(courses):
+            if model.showingPreviousSemester {
+                Text("本学期课表暂不可用，以下为上学期课表")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             schedulePager(courses: courses)
-                .overlay {
-                    if courses.isEmpty {
-                        EmptyView().accessibilityIdentifier("schedule.empty")
-                    }
-                }
         }
     }
 
     private func schedulePager(courses: [Course]) -> some View {
-        TabView(selection: $selectedWeek) {
-            ForEach(presentation.pages, id: \.self) { week in
-                scheduleGrid(courses: courses, week: week)
-                    .tag(week)
-            }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: scheduleGridHeight)
-        .accessibilityIdentifier("schedule.week-pager")
-        .accessibilityValue(presentation.accessibilityTitle(page: selectedWeek))
-    }
-
-    private func scheduleGrid(courses: [Course], week: Int) -> some View {
-        GeometryReader { geometry in
-            let spacing: CGFloat = 4
-            let timeWidth: CGFloat = 40
-            let dayWidth = (geometry.size.width - timeWidth - spacing * 9) / 7
-            let displayed = visibleCourses(courses, week: week)
-            ZStack(alignment: .topLeading) {
-                grid(dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
-                if showAllCourses {
-                    ForEach(ScheduleOverviewLayout.groups(for: courses)) { group in
-                        overviewCourseGroupCard(
-                            group,
-                            dayWidth: dayWidth,
-                            spacing: spacing,
-                            timeWidth: timeWidth,
-                            week: week
-                        )
-                    }
-                } else {
-                    ForEach(displayed) { course in
-                        courseCard(
-                            course,
-                            dayWidth: dayWidth,
-                            spacing: spacing,
-                            timeWidth: timeWidth,
-                            week: week
-                        )
-                    }
-                }
-            }
-            .padding(.top, 8)
-            .padding(4)
-        }
-        .frame(height: scheduleGridHeight)
-    }
-
-    private func grid(dayWidth: CGFloat, spacing: CGFloat, timeWidth: CGFloat, week: Int) -> some View {
-        VStack(spacing: spacing) {
-            HStack(spacing: spacing) {
-                Color.clear.frame(width: timeWidth, height: 64)
-                ForEach(presentation.weekdays, id: \.self) { weekday in
-                    VStack(spacing: 2) {
-                        Text(ScheduleWeekPresentation.weekdayTitle(weekday)).font(.caption.bold())
-                        Text(dateLabel(weekday: weekday, week: week)).font(.caption2).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("schedule.date.week.\(week).day.\(weekday)")
-                    }
-                    .frame(width: dayWidth, height: 64)
-                    .background(presentation.column(for: weekday) == currentWeekdayIndex && week == currentDisplayWeek ? AndroidParityPalette.primaryContainer(colorScheme) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
-            ForEach(Array(times.enumerated()), id: \.offset) { index, time in
-                HStack(spacing: spacing) {
-                    VStack(spacing: 1) {
-                        Text("\(index + 1)").font(.caption.bold())
-                        Text(time).androidScaledFont(size: 9, relativeTo: .caption2).foregroundStyle(.secondary)
-                    }
-                    .frame(width: timeWidth, height: 48)
-                    ForEach(0..<7, id: \.self) { _ in Color.clear.frame(width: dayWidth, height: 48) }
-                }
-            }
-        }
-    }
-
-    private func courseCard(
-        _ course: Course,
-        dayWidth: CGFloat,
-        spacing: CGFloat,
-        timeWidth: CGFloat,
-        week: Int
-    ) -> some View {
-        let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
-        let height = CGFloat(course.duration) * 48 + CGFloat(max(course.duration - 1, 0)) * spacing
-        return Button { selectedCourse = course } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(course.name).androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold).lineLimit(3)
-                Spacer(minLength: 0)
-                Text(active ? shortLocation(course.location) : "非本周")
-                    .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity)
-                    .padding(2)
-                    .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 6))
-                    .foregroundStyle(.black)
-            }
-            .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
-            .padding(4)
-            .frame(width: dayWidth, height: height)
-            .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .offset(
-            x: timeWidth + spacing + CGFloat(presentation.column(for: course.weekday)) * (dayWidth + spacing),
-            y: 64 + spacing + CGFloat(course.startPeriod - 1) * (48 + spacing)
-        )
-        .accessibilityLabel("\(course.name)，\(course.location)，第\(course.startPeriod)节")
-        .accessibilityIdentifier(
-            ScheduleWeekNavigation.courseIdentifier(
-                courseID: course.courseID,
-                week: week,
-                selectedWeek: selectedWeek
-            )
-        )
-    }
-
-    private func overviewCourseGroupCard(
-        _ group: ScheduleOverviewGroup,
-        dayWidth: CGFloat,
-        spacing: CGFloat,
-        timeWidth: CGFloat,
-        week: Int
-    ) -> some View {
-        let height = CGFloat(group.duration) * 48 + CGFloat(max(group.duration - 1, 0)) * spacing
-        let cardHeight = max(1, (height - CGFloat(group.courses.count - 1)) / CGFloat(max(1, group.courses.count)))
-        return VStack(spacing: 1) {
-            ForEach(group.courses) { course in
-                let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
-                Button { selectedCourse = course } label: {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(course.name)
-                            .androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold)
-                            .lineLimit(group.courses.count == 1 ? 3 : cardHeight >= 70 ? 2 : 1)
-                        Spacer(minLength: 0)
-                        if cardHeight >= 48 {
-                            Text(ScheduleTextFormatter.weekRange(for: course))
-                                .androidScaledFont(size: 9, relativeTo: .caption2, weight: .bold)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                        }
-                        if cardHeight >= 40 {
-                            Text(shortLocation(course.location))
-                                .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
-                                .lineLimit(group.courses.count == 1 ? 2 : 1)
-                                .frame(maxWidth: .infinity)
-                                .padding(2)
-                                .background(active ? Color.white.opacity(0.82) : Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 6))
-                                .foregroundStyle(active ? .black : ScheduleInactiveCourseStyle.foreground(colorScheme))
-                        }
-                    }
-                    .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
-                    .padding(4)
-                    .frame(width: dayWidth, height: cardHeight)
-                    .background(active ? courseColor(course.name) : ScheduleInactiveCourseStyle.background(colorScheme),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(course.name)，\(ScheduleTextFormatter.weekRange(for: course))，\(course.location)")
-                .accessibilityValue(active ? "本周" : "非本周")
-                .accessibilityIdentifier(
-                    ScheduleWeekNavigation.courseIdentifier(
-                        courseID: course.courseID,
-                        week: week,
-                        selectedWeek: selectedWeek
-                    )
-                )
-            }
-        }
-        .frame(width: dayWidth, height: height)
-        .offset(
-            x: timeWidth + spacing + CGFloat(presentation.column(for: group.weekday)) * (dayWidth + spacing),
-            y: 64 + spacing + CGFloat(group.startPeriod - 1) * (48 + spacing)
-        )
-    }
-
-    private func visibleCourses(_ courses: [Course], week: Int) -> [Course] {
-        courses.filter { $0.occurs(inWeek: presentation.teachingWeek(weekday: $0.weekday, page: week)) }
-    }
-
-    private func courseColor(_ name: String) -> Color {
-        let names: [String]
-        if case let .loaded(courses) = model.state {
-            var uniqueNames: [String] = []
-            for course in courses where !uniqueNames.contains(course.name) {
-                uniqueNames.append(course.name)
-            }
-            names = uniqueNames
-        } else {
-            names = [name]
-        }
-        let index = names.firstIndex(of: name) ?? 0
-        let colors = [
-            Color(red: 182 / 255, green: 84 / 255, blue: 118 / 255),
-            Color(red: 181 / 255, green: 108 / 255, blue: 52 / 255),
-            Color(red: 145 / 255, green: 128 / 255, blue: 0 / 255),
-            Color(red: 62 / 255, green: 139 / 255, blue: 85 / 255),
-            Color(red: 76 / 255, green: 124 / 255, blue: 177 / 255),
-            Color(red: 80 / 255, green: 130 / 255, blue: 184 / 255),
-            Color(red: 112 / 255, green: 82 / 255, blue: 174 / 255)
-        ]
-        return colors[index % colors.count]
+        ScheduleWeekGrid(courses: courses, presentation: presentation, currentDisplayWeek: currentDisplayWeek,
+            currentWeekdayIndex: currentWeekdayIndex, showAllCourses: showAllCourses,
+            selectedWeek: $selectedWeek, selectedCourse: $selectedCourse, date: model.date)
     }
 
     private var currentWeekdayIndex: Int {
@@ -724,19 +452,7 @@ struct ScheduleView: View {
         return presentation.column(for: weekday)
     }
 
-    private func dateLabel(weekday: Int, week: Int) -> String {
-        guard let date = model.date(weekday: weekday, week: presentation.teachingWeek(weekday: weekday, page: week)) else { return "—" }
-        let components = ScheduleCalendar.campus.dateComponents([.month, .day], from: date)
-        return String(format: "%02d-%02d", components.month ?? 0, components.day ?? 0)
-    }
-
     private var demo: Bool { AppRuntime.isDemoSession }
-
-    private var scheduleGridHeight: CGFloat { 64 + 13 * 52 + 24 }
-
-    private func shortLocation(_ location: String) -> String {
-        ScheduleTextFormatter.shortLocation(location)
-    }
 
     private func handleImport(_ result: Result<[URL], Error>) {
         guard case let .success(urls) = result, let url = urls.first else {
@@ -767,6 +483,7 @@ struct ScheduleView: View {
 }
 
 private struct ScheduleSettingsView: View {
+    let appModel: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var showAllCourses: Bool
@@ -787,8 +504,9 @@ private struct ScheduleSettingsView: View {
                                   identifier: "schedule.settings.next-semester", isOn: $previewNextSemester)
                     if isExperienceMode {
                         Button("导入课表 JSON", systemImage: "square.and.arrow.down", action: importAction)
-                            .buttonStyle(.bordered)
+                            .componentButton()
                             .accessibilityIdentifier("schedule.settings.import")
+                        WidgetScheduleCopyView(appModel: appModel)
                     }
                 }
                 .padding(24)
@@ -819,93 +537,5 @@ private struct ScheduleSettingsView: View {
         }
         .accessibilityIdentifier(identifier)
         .sensoryFeedback(.selection, trigger: isOn.wrappedValue)
-    }
-}
-
-private struct CourseDetailView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var contentHeight: CGFloat = 240
-    let course: Course
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    Text(course.name)
-                        .font(.title2.bold())
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button("完成") { dismiss() }
-                        .fixedSize()
-                        .frame(minHeight: 44)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("周\(weekdayName) · 第\(course.startPeriod)–\(course.endPeriod)节")
-                        .font(.headline)
-                    Text("第\(weekDescription)周")
-                        .font(.subheadline)
-                        .accessibilityIdentifier("schedule.course-detail.weeks")
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Divider()
-                metadata
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 24)
-            .padding(.bottom, 16)
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                ceil(geometry.size.height)
-            } action: { height in
-                contentHeight = height
-            }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(max(180, contentHeight)), .large])
-        .presentationDragIndicator(.visible)
-        .accessibilityIdentifier("schedule.course-detail")
-    }
-
-    @ViewBuilder
-    private var metadata: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 12) { metadataFields }
-        } else {
-            HStack(alignment: .top, spacing: 20) { metadataFields }
-        }
-    }
-
-    @ViewBuilder
-    private var metadataFields: some View {
-        detail("location", course.location, label: "地点", identifier: "location")
-        detail("person.crop.circle", course.teacher, label: "授课老师", identifier: "teacher")
-    }
-
-    private func detail(_ icon: String, _ text: String, label: String, identifier: String) -> some View {
-        Label {
-            Text(text.isEmpty ? "未提供" : text)
-                .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: icon).foregroundStyle(.secondary)
-        }
-        .font(.body)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityLabel("\(label)：\(text.isEmpty ? "未提供" : text)")
-        .accessibilityIdentifier("schedule.course-detail.\(identifier)")
-    }
-
-    private var weekdayName: String {
-        let names = [1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "日"]
-        return names[course.weekday] ?? "未知"
-    }
-
-    private var weekDescription: String {
-        let weeks = course.activeWeeks
-        guard let first = weeks.first, let last = weeks.last else { return "未知" }
-        if first == last { return String(first) }
-        if zip(weeks, weeks.dropFirst()).allSatisfy({ $1 - $0 == 1 }) {
-            return "\(first)–\(last)"
-        }
-        return weeks.map(String.init).joined(separator: "、")
     }
 }

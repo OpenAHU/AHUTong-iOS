@@ -78,11 +78,11 @@ struct WidgetSharingResolution: Sendable {
             switch self {
             case .missingWidget: "安装包未保留课表小组件，请在重签时保留扩展。"
             case .mismatchedConfiguration: "App 与小组件的共享组配置不一致，请重新打包。"
-            case .unavailableProfiles: "无法确认安装的共享权限，请在签名时为 App 和课表小组件启用同一 App Group。"
-            case .appGroupNotProvisioned: "当前 App 的签名未授权共享组，请为 App 和小组件启用同一 App Group 后重新签名。"
+            case .unavailableProfiles: "无法确认共享权限。你可以在下方手动导入课表。"
+            case .appGroupNotProvisioned: "重签后没有课表共享权限。你可以手动导入，或为 App 和小组件启用同一 App Group 后重签。"
             case .mismatchedTeams: "App 与小组件未使用同一签名团队，请重新签名。"
-            case .noCommonGroup: "App 与课表小组件没有共同的 App Group，请在签名时为两者启用同一共享组。"
-            case .ambiguousGroups: "安装中存在多个共同共享组，请在打包时明确指定课表使用的 App Group。"
+            case .noCommonGroup: "App 和小组件没有共同的 App Group。可手动导入，或为两者启用同一共享组后重签。"
+            case .ambiguousGroups: "找到了多个共享组，无法确定课表存放位置。请手动导入或在打包时指定共享组。"
             case .accessDenied: "系统未允许访问课表共享组，请检查 App 和小组件的 App Group 签名权限。"
             }
         }

@@ -159,11 +159,10 @@ struct StudyRepositoryView: View {
 
     @ToolbarContentBuilder
     private var repositoryToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if !showsRepositorySelector {
-                Button("刷新资料", systemImage: "arrow.clockwise") { Task { await model.load(policy: .refresh) } }
-                    .disabled(model.state.isLoading)
-            }
+        RefreshToolbar("刷新资料", disabled: model.state.isLoading, action: {
+            await model.load(policy: .refresh)
+        }) { refresh in
+            if !showsRepositorySelector { refresh }
             NavigationLink {
                 RepositoryDownloadsView(service: model.service).androidDetailScreen()
             } label: { Label("已下载", systemImage: "arrow.down.circle") }
@@ -215,7 +214,8 @@ struct StudyRepositoryView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(AndroidParityPalette.warning.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
+                                .componentSurface(12, fill: AndroidParityPalette.warning.opacity(0.2),
+                                                  tint: AndroidParityPalette.warning.opacity(0.2))
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 6)
                         }
@@ -358,7 +358,7 @@ private struct RepositoryMarkdownReaderView: View {
                 ContentUnavailableView {
                     Label("Markdown 加载失败", systemImage: "exclamationmark.triangle")
                 } description: { Text(error.message) } actions: {
-                    Button("重试") { Task { await load() } }.buttonStyle(.bordered)
+                    Button("重试") { Task { await load() } }.componentButton()
                 }
             case let .loaded(document):
                 ScrollView {
@@ -415,7 +415,7 @@ private struct RepositoryAccelerationSettingsView: View {
     private var selectedSourceID = RepositoryAccelerationPreferences.defaultSource.rawValue
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section("GitHub 加速源") {
                 ForEach(RepositoryAccelerationSource.allCases) { source in
                     Button {
@@ -491,10 +491,8 @@ private struct RepositoryBreadcrumb: View {
                 .lineLimit(1)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(
-                    isSelected ? selectedChipColor : chipColor,
-                    in: Capsule()
-                )
+                .componentSurface(24, fill: isSelected ? selectedChipColor : chipColor,
+                                  tint: isSelected ? selectedChipColor : nil)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("repository.breadcrumb.\(item.id)")

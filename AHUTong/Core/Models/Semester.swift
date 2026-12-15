@@ -69,6 +69,12 @@ struct Semester: Codable, Equatable, Hashable, Sendable {
         return Semester(schoolYear: "\(startYear)-\(startYear + 1)", term: term)!
     }
 
+    var previous: Semester {
+        if term == "2" { return Semester(schoolYear: schoolYear, term: "1")! }
+        let start = Int(schoolYear.split(separator: "-")[0])!
+        return Semester(schoolYear: "\(start - 1)-\(start)", term: "2")!
+    }
+
     var next: Semester {
         if term == "1" {
             return Semester(schoolYear: schoolYear, term: "2")!

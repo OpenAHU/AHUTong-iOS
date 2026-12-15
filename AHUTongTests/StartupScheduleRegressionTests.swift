@@ -53,7 +53,8 @@ final class StartupScheduleRegressionTests: XCTestCase {
         try await seed(store, week: 7, at: now)
         let api = DeferredScheduleAPI(suspendsWeek: true)
         let model = scheduleModel(api: api, store: store, now: now)
-        let load = Task { await model.load() }
+        await model.load()
+        let load = Task { await model.refresh() }
         await api.waitForWeekRequest()
 
         XCTAssertEqual(model.state.value, [Self.course])
@@ -63,6 +64,34 @@ final class StartupScheduleRegressionTests: XCTestCase {
         XCTAssertEqual(model.date(weekday: 1, week: 8), try date(2026, 10, 19))
         await api.resumeWeekRequest()
         await load.value
+    }
+
+    @MainActor
+    func testColdStartHomeAndTimetableUseLocalDataWithoutAcademicRequests() async throws {
+        let secure = InMemorySecureStore()
+        let session = CampusSessionStore(secureStore: secure)
+        let user = User(name: "测试", studentID: "schedule-fixture")
+        try await session.save(.init(user: user, cookiesJSON: "[]"))
+        let store = InMemoryDataStore()
+        let now = Date()
+        try await seed(store, week: 7, at: now)
+        let api = DeferredScheduleAPI()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = AppModel(campusAPI: api, sessionStore: session, credentialStore: CredentialStore(secureStore: secure),
+                             scheduleStore: store, defaults: defaults)
+        await model.restore()
+        XCTAssertEqual(model.sessionState, .authenticated(user))
+        let home = HomeViewModel(api: api, userID: user.studentID, store: store, now: { now })
+        await home.refreshOnEntry(demo: false)
+        let schedule = scheduleModel(api: api, store: store, now: now)
+        await schedule.load()
+        XCTAssertEqual(home.courses, [Self.course])
+        XCTAssertEqual(schedule.state.value, [Self.course])
+        XCTAssertEqual(schedule.currentWeek, 7)
+        let queriedWeek = await api.requested
+        let courseRequests = await api.scheduleRequests
+        XCTAssertFalse(queriedWeek)
+        XCTAssertEqual(courseRequests, 0)
     }
 
     @MainActor
@@ -108,6 +137,7 @@ final class StartupScheduleRegressionTests: XCTestCase {
         let home = HomeViewModel(api: api, userID: "schedule-fixture", store: store, now: { now })
         await home.load(demo: false)
         XCTAssertTrue(home.todayCourses.isEmpty)
+        XCTAssertEqual(home.summary.headline, "课表待同步")
         let shortcut = try await ScheduleShortcutStore(userID: "schedule-fixture", dataStore: store).load()
         XCTAssertNil(shortcut, "A failed week lookup must not publish a fabricated shortcut anchor")
     }
@@ -119,17 +149,19 @@ final class StartupScheduleRegressionTests: XCTestCase {
         try await seed(store, week: 7, at: now)
         let semester = Semester.current(date: now)
         let scoped = UserScopedStore(store: store, userID: "schedule-fixture")
-        try await JSONStore<[Course]>(store: scoped, key: "schedule.\(semester.next.rawValue)").save([])
+        let nextCourses = ScheduleViewModel.demoNextSemesterCourses
+        try await JSONStore<[Course]>(store: scoped, key: "schedule.\(semester.next.rawValue)").save(nextCourses)
         let api = DeferredScheduleAPI(suspendsWeek: true)
         let model = scheduleModel(api: api, store: store, now: now)
-        let load = Task { await model.load() }
+        await model.load()
+        let load = Task { await model.refresh() }
         await api.waitForWeekRequest()
 
         await model.load(previewNext: true)
         await api.resumeWeekRequest()
         await load.value
 
-        XCTAssertEqual(model.state, .empty)
+        XCTAssertEqual(model.state.value, nextCourses)
         XCTAssertEqual(model.currentWeek, 1)
         XCTAssertNil(model.date(weekday: 1, week: 1))
     }
@@ -212,14 +244,14 @@ final class StartupScheduleRegressionTests: XCTestCase {
         try XCTUnwrap(ScheduleCalendar.campus.date(from: DateComponents(year: year, month: month, day: day)))
     }
 
-    private static let course = Course(weekday: 3, startWeek: 1, endWeek: 16, location: "A301",
+    fileprivate static let course = Course(weekday: 3, startWeek: 1, endWeek: 16, location: "A301",
         name: "离线课表", teacher: "老师", duration: 2, startPeriod: 1, courseID: "fixture", weekIndexes: Array(1...16))
 }
 
 private actor DeferredScheduleAPI: CampusCoreAPI {
     private let result: Result<Int, CampusCoreError>
     private var suspendsWeek: Bool
-    private var requested = false
+    private(set) var requested = false
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var weekWaiter: CheckedContinuation<Void, Never>?
 
@@ -246,7 +278,11 @@ private actor DeferredScheduleAPI: CampusCoreAPI {
     func initialize(cookiesJSON: String) {}
     func dumpCookies() -> String { "[]" }
     func cookiesFlat() -> String { "[]" }
-    func schedule() throws -> [Course] { throw CampusCoreError.invalidResponse }
+    private(set) var scheduleRequests = 0
+    func schedule() -> [Course] {
+        scheduleRequests += 1
+        return [StartupScheduleRegressionTests.course]
+    }
     func exams() -> [CampusExam] { [] }
     func grades() -> CampusGradeReport { CampusGradeReport(grades: [], gradePointAverage: nil, rank: nil, studentProfiles: []) }
     func cardBalance() -> Double { 0 }

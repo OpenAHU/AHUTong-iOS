@@ -23,6 +23,22 @@ final class CampusCardPriorityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["campus-card.fullscreen.qr-refresh"].waitForExistence(timeout: 3))
     }
     @MainActor
+    func testVisibleCodeRecoversWithoutManualRetryOrRelaunch() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session", "--demo-card-qr-fails-twice"]
+        app.launch()
+        defer { app.terminate() }
+        let card = app.buttons["campus-card.balance"]
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "126.35"), evaluatedWith: card)
+        waitForExpectations(timeout: 7)
+        card.tap()
+        XCTAssertTrue(app.buttons["campus-card.qr-retry"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["campus-card.qr-refresh"].waitForExistence(timeout: 22))
+        XCTAssertFalse(app.buttons["campus-card.qr-retry"].exists)
+    }
+
+    @MainActor
     func testOpeningAndExplicitRetryRecoverFailedPrefetch() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

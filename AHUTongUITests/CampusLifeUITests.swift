@@ -44,6 +44,13 @@ final class CampusLifeUITests: XCTestCase {
         defer { app.terminate() }
         let period = app.segmentedControls["canteen.period"]
         XCTAssertTrue(period.waitForExistence(timeout: 5))
+        let refresh = app.buttons["canteen.refresh"]
+        XCTAssertTrue(refresh.isHittable)
+        refresh.tap()
+        let animation = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        animation.name = "canteen-refresh-outline"
+        animation.lifetime = .keepAlways
+        add(animation)
         period.buttons["近30天"].tap()
         app.buttons["canteen.campus"].tap()
         let longhe = app.buttons["磬苑"]

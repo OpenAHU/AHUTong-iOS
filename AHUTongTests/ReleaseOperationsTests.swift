@@ -11,15 +11,11 @@ final class RedactingLoggerTests: XCTestCase {
         ].joined(separator: "\n")
         let output = RedactingLogger.sanitize(input)
 
-        XCTAssertFalse(output.contains("123456"))
-        XCTAssertFalse(output.contains("abc.def"))
-        XCTAssertFalse(output.contains("13800000000"))
-        XCTAssertTrue(output.contains("password=<redacted>"))
-        XCTAssertTrue(output.contains("token=<redacted>"))
-        XCTAssertTrue(output.contains("cookie=<redacted>"))
-        XCTAssertTrue(output.contains("authorization=<redacted>"))
-        XCTAssertTrue(output.contains("phone=<redacted>"))
-        XCTAssertTrue(output.contains("Bearer <redacted>"))
+        XCTAssertEqual(output, """
+        password=<redacted> token=<redacted> cookie=<redacted> phone=<redacted>
+        authorization=<redacted>
+        Bearer <redacted>
+        """)
         XCTAssertEqual(RedactingLogger.sanitize(output), output)
     }
 
@@ -56,24 +52,14 @@ final class RedactingLoggerTests: XCTestCase {
 
         let output = RedactingLogger.sanitize(input)
 
-        for secret in [
-            "cookie-value",
-            "local-server-value",
-            "contribution-fixture-value",
-            "base64-value",
-            "json-password",
-            "json-token",
-            "student-value",
-            "phone-value"
-        ] {
-            XCTAssertFalse(output.contains(secret))
-        }
-        XCTAssertTrue(output.contains("Cookie: <redacted>"))
-        XCTAssertTrue(output.contains("X-AHUTONG-TOKEN: <redacted>"))
-        XCTAssertTrue(output.contains("X-Api-Key: <redacted>"))
-        XCTAssertTrue(output.contains("Authorization: <redacted>"))
-        XCTAssertTrue(output.contains(#"payload={"password":"<redacted>","token":"<redacted>"}"#))
-        XCTAssertTrue(output.contains(#"other={'studentId':"<redacted>",'phone':"<redacted>"}"#))
+        XCTAssertEqual(output, """
+        Cookie: <redacted>
+        X-AHUTONG-TOKEN: <redacted>
+        X-Api-Key: <redacted>
+        Authorization: <redacted>
+        payload={"password":"<redacted>","token":"<redacted>"}
+        other={'studentId':"<redacted>",'phone':"<redacted>"}
+        """)
         XCTAssertEqual(RedactingLogger.sanitize(output), output)
     }
 
@@ -82,10 +68,7 @@ final class RedactingLoggerTests: XCTestCase {
             "token=alpha%20secret&next=preserved"
         )
 
-        XCTAssertFalse(output.contains("alpha"))
-        XCTAssertFalse(output.contains("secret"))
-        XCTAssertTrue(output.contains("token=<redacted>"))
-        XCTAssertTrue(output.contains("next=preserved"))
+        XCTAssertEqual(output, "token=<redacted>&next=preserved")
     }
 
     func testEmbeddedAuthorizationSchemeRedactsTheWholeCredential() {
@@ -110,26 +93,12 @@ final class RedactingLoggerTests: XCTestCase {
         XCTAssertTrue(output.contains("synjones-auth=<redacted>"))
     }
 
-    func testEmbeddedDigestAuthorizationIsFailClosed() {
-        let output = RedactingLogger.sanitize(
-            #"request Authorization: Digest username="u", response="proof""#
-        )
-
-        XCTAssertFalse(output.contains("Digest"))
-        XCTAssertFalse(output.contains("username"))
-        XCTAssertFalse(output.contains("proof"))
-        XCTAssertTrue(output.contains("Authorization: <redacted>"))
-    }
-
-    func testEqualsDigestAuthorizationIsFailClosed() {
-        let output = RedactingLogger.sanitize(
-            #"request Authorization=Digest username="u", response="proof""#
-        )
-
-        XCTAssertFalse(output.contains("Digest"))
-        XCTAssertFalse(output.contains("username"))
-        XCTAssertFalse(output.contains("proof"))
-        XCTAssertTrue(output.contains("Authorization=<redacted>"))
+    func testDigestAuthorizationDropsAllFieldsForEitherSeparator() {
+        for separator in [": ", "="] {
+            let prefix = "request Authorization" + separator
+            let input = prefix + #"Digest username="u", response="proof""#
+            XCTAssertEqual(RedactingLogger.sanitize(input), prefix + "<redacted>")
+        }
     }
 }
 

@@ -3,7 +3,7 @@ import SwiftUI
 struct FeedbackView: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
-        List {
+        ComponentList {
             NavigationLink { FeedbackComposeView() } label: { Label("问题反馈", systemImage: "bubble.left.and.text.bubble.right") }
                 .accessibilityIdentifier("feedback.compose")
             NavigationLink { FeedbackComposeView(exportOnly: true) } label: { Label("日志导出", systemImage: "square.and.arrow.up") }
@@ -23,7 +23,7 @@ struct FeedbackComposeView: View {
     @State private var failure: String?
     @State private var isExporting = false
     var body: some View {
-        Form {
+        ComponentForm {
             if !exportOnly {
                 Section("问题描述") {
                     TextField("发生了什么？", text: $message, axis: .vertical)
@@ -85,7 +85,7 @@ private struct FeedbackPreviewSheet: View {
     @State private var failure: String?
     var body: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 Section {
                     Text(String(preview.displayText.prefix(32_000))).font(.footnote).textSelection(.enabled)
                 } footer: {

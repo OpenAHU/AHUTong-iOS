@@ -56,100 +56,25 @@ struct HomeWidgetLayout: Codable, Equatable, Sendable {
     }
 }
 
-struct HomeCourseSummary: Equatable {
-    let title: String
-    let headline: String
-    let detail: String
-    let focusedCourseID: String?
-
-    static func make(courses: [Course], now: Date, calendar: Calendar = .current) -> Self {
-        let components = calendar.dateComponents([.hour, .minute], from: now)
-        let currentMinutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
-        let current = courses.first { range(for: $0).contains(currentMinutes) }
-        let next = courses.first { currentMinutes < range(for: $0).lowerBound }
-        let focused = current ?? next
-
-        guard let focused else {
-            return Self(title: "今日课程", headline: "已全部上完", detail: "准备您自己的安排吧", focusedCourseID: nil)
-        }
-
-        if current != nil {
-            let duration = range(for: focused).upperBound - currentMinutes
-            return Self(
-                title: "正在上课",
-                headline: focused.name,
-                detail: "距下课还有 \(durationText(duration))",
-                focusedCourseID: focused.courseID
-            )
-        }
-
-        let duration = range(for: focused).lowerBound - currentMinutes
-        return Self(
-            title: "下节课是",
-            headline: focused.name,
-            detail: "还有 \(durationText(duration))，在 \(focused.location)",
-            focusedCourseID: focused.courseID
-        )
-    }
-
-    static func range(for course: Course) -> ClosedRange<Int> {
-        let start = timetable[course.startPeriod]?.lowerBound ?? 0
-        let end = timetable[course.endPeriod]?.upperBound ?? start
-        return start...end
-    }
-
-    private static let timetable: [Int: ClosedRange<Int>] = [
-        1: 480...525, 2: 530...575, 3: 590...635, 4: 640...685,
-        5: 690...735, 6: 840...885, 7: 890...935, 8: 950...995,
-        9: 1_000...1_045, 10: 1_050...1_095, 11: 1_140...1_185,
-        12: 1_190...1_235, 13: 1_240...1_285
-    ]
-
-    private static func durationText(_ minutes: Int) -> String {
-        if minutes.isMultiple(of: 60) { return "\(minutes / 60)小时整" }
-        if minutes > 60 { return "\(minutes / 60)小时\(minutes % 60)分钟" }
-        return "\(minutes)分钟"
-    }
-}
-
-enum HomeCourseTimelineState: Equatable, Sendable {
-    case completed
-    case ongoing
-    case upcoming
-}
-
-enum HomeCourseTimeline {
-    static func states(
-        for courses: [Course],
-        now: Date,
-        calendar: Calendar = .current
-    ) -> [HomeCourseTimelineState] {
-        let components = calendar.dateComponents([.hour, .minute], from: now)
-        let currentMinutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
-        return courses.map { course in
-            let range = HomeCourseSummary.range(for: course)
-            if range.contains(currentMinutes) { return .ongoing }
-            if currentMinutes > range.upperBound { return .completed }
-            return .upcoming
-        }
-    }
-}
-
 @MainActor
 final class HomeViewModel: ObservableObject {
-    static let automaticRefreshInterval: TimeInterval = 60
+    static let automaticRefreshInterval = ScheduleSync.interval
+    static let foregroundCheckInterval: TimeInterval = 60
     @Published private(set) var courses: [Course] = []
     @Published private(set) var currentWeek = 1
     @Published private(set) var errorMessage: String?
     @Published private(set) var referenceDate = Date()
-    private var currentWeekIsKnown = false
-    private var isLoading = false
-    private var lastRefreshAttempt: Date?
+    @Published private var currentWeekIsKnown = false
+    @Published private var hasCourseList = false
+    @Published private var isLoading = false
+    private var nextRefresh: Date?
+    private var loadedSemester: Semester?
     private var isDemo = false
 
     private let repository: ScheduleRepository
     private let shortcutStore: ScheduleShortcutStore
-    private let weekRepository: ScheduleWeekRepository
+    private let api: any CampusCoreAPI
+    private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private let widgetStore: ScheduleWidgetSnapshotStore
 
@@ -167,19 +92,21 @@ final class HomeViewModel: ObservableObject {
             remote: RustScheduleRemoteDataSource(api: api),
             cache: cache
         )
-        weekRepository = ScheduleWeekRepository(
-            api: api, cache: cache,
-            semester: Semester.current(date: now(), calendar: ScheduleCalendar.campus), now: now
-        )
+        self.api = api
+        self.cache = cache
     }
 
     func load(demo: Bool, refresh: Bool = false) async {
         guard !isLoading else { return }
         isLoading = true
         isDemo = demo
-        lastRefreshAttempt = now()
-        defer { isLoading = false }
+        nextRefresh = now().addingTimeInterval(Self.automaticRefreshInterval)
+        defer {
+            isLoading = false
+            if Task.isCancelled && !hasCourseList { loadedSemester = nil }
+        }
         if demo {
+            hasCourseList = true
             currentWeekIsKnown = true
             courses = DemoDataState.current == .normal ? ScheduleViewModel.demoCourses : []
             currentWeek = 1
@@ -187,33 +114,59 @@ final class HomeViewModel: ObservableObject {
             return
         }
         let semester = Semester.current(date: now(), calendar: ScheduleCalendar.campus)
+        let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
+        if let loadedSemester, loadedSemester != semester {
+            courses = []
+            hasCourseList = false
+            currentWeekIsKnown = false
+        }
+        loadedSemester = semester
         let cached = await weekRepository.cached()
-        currentWeekIsKnown = !cached.isFallback
-        currentWeek = cached.week
-        referenceDate = cached.referenceDate
+        if !cached.isFallback || !currentWeekIsKnown {
+            currentWeekIsKnown = !cached.isFallback
+            currentWeek = cached.week
+            referenceDate = cached.referenceDate
+        } else {
+            advanceDate()
+        }
         do {
-            let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst)
+            let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst, at: now())
             guard !Task.isCancelled else { return }
             courses = result.courses
-            errorMessage = result.source == .staleCache ? "刷新失败，显示上次同步的课表" : nil
+            hasCourseList = true
+            errorMessage = result.source == .staleCache && !SessionRefreshCoordinator.isPassive
+                ? "刷新失败，显示上次同步的课表" : nil
             // A valid cached week can populate the widget immediately. A slow
             // school request must not leave it empty when the app backgrounds.
             await publishWidgetIfWeekKnown()
-            if let position = try? await weekRepository.refresh() {
+            if result.needsWeekRefresh(known: currentWeekIsKnown),
+               let position = try? await weekRepository.refresh(courseSource: result.source) {
                 guard !Task.isCancelled else { return }
                 currentWeekIsKnown = true
                 currentWeek = position.week
                 referenceDate = position.referenceDate
+                await publishWidgetIfWeekKnown()
             }
             guard !Task.isCancelled else { return }
-            await publishWidgetIfWeekKnown()
             try? await shortcutStore.record(
                 courses: result.courses, semester: semester,
                 currentWeek: currentWeekIsKnown ? currentWeek : nil,
                 source: result.source, at: referenceDate
             )
+            if currentWeekIsKnown && (result.source == .remote || cached.isFallback) {
+                await CourseReminderMaintenancePolicy.update(courses: courses, week: currentWeek)
+            }
         } catch {
             errorMessage = error.localizedDescription
+        }
+        // Reopening an empty timetable must neither re-fetch nor postpone the next attempt.
+        if let next = await ScheduleSync(cache: cache, semester: semester).nextAttempt() {
+            nextRefresh = min(next, now().addingTimeInterval(Self.automaticRefreshInterval))
+        } else if currentWeekIsKnown {
+            let sync = try? await shortcutStore.load()
+            var updated = sync?.semester == semester ? sync?.updatedAt : nil
+            if updated == nil { updated = await weekRepository.lastValidationDate() }
+            nextRefresh = min(updated ?? now(), now()).addingTimeInterval(Self.automaticRefreshInterval)
         }
     }
 
@@ -233,9 +186,19 @@ final class HomeViewModel: ObservableObject {
 
     func refreshOnEntry(demo: Bool) async {
         advanceDate()
-        if let lastRefreshAttempt,
-           now().timeIntervalSince(lastRefreshAttempt) < Self.automaticRefreshInterval { return }
-        await load(demo: demo, refresh: true)
+        guard !isLoading else { return }
+        if demo {
+            if !isDemo { await load(demo: true) }
+            return
+        }
+        let semester = Semester.current(date: now())
+        await SessionRefreshCoordinator.$isPassive.withValue(true) {
+            if loadedSemester != semester {
+                await load(demo: demo)
+            }
+            guard !Task.isCancelled, let nextRefresh, now() >= nextRefresh else { return }
+            await load(demo: demo, refresh: currentWeekIsKnown)
+        }
     }
 
     var todayCourses: [Course] {
@@ -246,14 +209,27 @@ final class HomeViewModel: ObservableObject {
     }
 
     var summary: HomeCourseSummary {
-        HomeCourseSummary.make(courses: todayCourses, now: referenceDate, calendar: ScheduleCalendar.campus)
+        guard hasCourseList && currentWeekIsKnown else {
+            if hasCourseList && currentWeek == ScheduleWeekNavigation.validWeeks.upperBound {
+                return HomeCourseSummary(title: "今日课程", headline: "已过第 20 教学周",
+                                         detail: "仍可在课表页查看本学期课程", focusedCourseID: nil)
+            }
+            let pending = isLoading || loadedSemester == nil
+            return HomeCourseSummary(
+                title: "今日课程", headline: pending ? "正在读取课表" : "课表待同步",
+                detail: pending ? "" : "联网同步后即可查看今日课程", focusedCourseID: nil
+            )
+        }
+        return HomeCourseSummary.make(courses: todayCourses, now: referenceDate, calendar: ScheduleCalendar.campus)
     }
 
     func advanceDate() {
         guard !isDemo else { return }
         let date = now()
         if currentWeekIsKnown {
-            currentWeek = ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate).resolved(at: date).week
+            let position = ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate).resolved(at: date)
+            currentWeekIsKnown = !position.isFallback
+            currentWeek = position.week
         }
         referenceDate = date
     }
@@ -334,10 +310,10 @@ struct HomeView: View {
                 }
                 .refreshable {
                     refreshAnimation += 1
+                    NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                     async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
                     async let weather: Void = weatherModel.refresh()
                     _ = await (schedule, weather)
-                    NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                 }
                 .scrollIndicators(.hidden)
                 .onLongPressGesture { beginEditing() }
@@ -361,9 +337,10 @@ struct HomeView: View {
         }
         .task {
             await loadLayout()
-            async let schedule: Void = model.load(demo: AppRuntime.isDemoSession)
-            async let weather: Void = weatherModel.start()
-            _ = await (schedule, weather)
+            await weatherModel.start()
+        }
+        .retryOnReconnect {
+            if effectiveShowWeatherOnHome { await weatherModel.recoverIfNeeded() }
         }
         .onChange(of: layout) { _, newValue in
             Task { try? await layoutStore.save(newValue) }
@@ -376,12 +353,11 @@ struct HomeView: View {
                 async let schedule: Void = model.refreshOnEntry(demo: AppRuntime.isDemoSession)
                 async let weather: Void = refreshHomeWeatherIfNeeded()
                 _ = await (schedule, weather)
-                do { try await Task.sleep(for: .seconds(HomeViewModel.automaticRefreshInterval)) }
+                do { try await Task.sleep(for: .seconds(HomeViewModel.foregroundCheckInterval)) }
                 catch { return }
             }
         }
         .onAppear {
-            Task { await model.refreshOnEntry(demo: AppRuntime.isDemoSession) }
             if requestEdit {
                 beginEditing()
                 requestEdit = false
@@ -401,101 +377,23 @@ struct HomeView: View {
     }
 
     private var overviewContent: some View {
-        VStack(alignment: .leading, spacing: 32) {
-            HStack(spacing: 12) {
-                Text(Self.dateFormatter.string(from: model.referenceDate))
-                    .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if effectiveShowWeatherOnHome,
-                   effectiveWeatherHomeMode == .compact,
-                   case let .loaded(snapshot) = weatherModel.state {
-                    NavigationLink(value: ToolItem.weather) {
-                        CompactHomeWeatherCard(weather: snapshot.response)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.weather.compact")
+        HomeDayHeader(referenceDate: model.referenceDate, summary: model.summary,
+                      refreshAnimation: refreshAnimation, onOpenSchedule: onOpenSchedule) {
+            if effectiveShowWeatherOnHome,
+               effectiveWeatherHomeMode == .compact,
+               case let .loaded(snapshot) = weatherModel.state {
+                NavigationLink(value: ToolItem.weather) {
+                    CompactHomeWeatherCard(weather: snapshot.response)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.weather.compact")
             }
-            .padding(.leading, 32)
-            .padding(.trailing, 16)
-            .padding(.top, 8)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(model.summary.title).font(.body.bold()).accessibilityIdentifier("screen.home")
-                Text(model.summary.headline)
-                    .font(.system(size: 40, weight: .bold)).lineLimit(2)
-                    .padding(.leading, model.summary.focusedCourseID == nil ? 0 : 8)
-                    .overlay(alignment: .leading) {
-                        if model.summary.focusedCourseID != nil {
-                            Rectangle().fill(Color(red: 100 / 255, green: 122 / 255, blue: 190 / 255)).frame(width: 4)
-                        }
-                    }
-                Text(model.summary.detail).font(.body).lineLimit(1)
-                    .nativeNumericTransition(value: model.summary.detail, countsDown: true)
-                    .accessibilityIdentifier("home.course-countdown")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .phaseAnimator([false, true], trigger: refreshAnimation) { content, contracted in
-                content.scaleEffect(reduceMotion || !contracted ? 1 : 0.95, anchor: .leading)
-            } animation: { contracted in
-                reduceMotion ? nil : .spring(response: contracted ? 0.22 : 0.4, dampingFraction: 0.75)
-            }
-            .padding(.horizontal, 32)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenSchedule)
-            .accessibilityHint("打开完整课表")
         }
     }
 
-    @ViewBuilder
     private var todayCourseList: some View {
-        Button(action: onOpenSchedule) {
-            AndroidCard(radius: 32, background: AndroidParityPalette.surface(colorScheme)) {
-                let states = HomeCourseTimeline.states(
-                    for: model.todayCourses,
-                    now: model.referenceDate
-                )
-                VStack(alignment: .leading, spacing: 0) {
-                    if model.todayCourses.isEmpty {
-                        Text("今天暂无课程").font(.headline)
-                        Text(model.errorMessage ?? "点击课表查看完整安排")
-                            .font(.body).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(model.todayCourses.indices, id: \.self) { index in
-                            let course = model.todayCourses[index]
-                            let state = states[index]
-                            HStack(spacing: 16) {
-                                HomeCourseTimelineIndicator(
-                                    state: state,
-                                    isFirst: index == model.todayCourses.startIndex,
-                                    isLast: index == model.todayCourses.index(before: model.todayCourses.endIndex)
-                                )
-                                Text("\(course.startPeriod) - \(course.endPeriod)")
-                                    .frame(width: 52, alignment: .leading)
-                                Text(course.name)
-                                    .fontWeight(state == .ongoing ? .bold : .medium)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(shortLocation(course.location))
-                                    .foregroundStyle(state == .ongoing ? .primary : .secondary)
-                                    .lineLimit(1)
-                            }
-                            .frame(minHeight: 40)
-                            .padding(.horizontal, 8)
-                            .background(
-                                state == .ongoing
-                                    ? AndroidParityPalette.primaryContainer(colorScheme)
-                                    : .clear,
-                                in: Capsule()
-                            )
-                        }
-                    }
-                }
-                .padding(16)
-            }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .accessibilityIdentifier("home.today-courses")
+        HomeDayCourses(todayCourses: model.todayCourses, referenceDate: model.referenceDate,
+                       onOpenSchedule: onOpenSchedule)
     }
 
     private var homeWidgetLayout: some View {
@@ -694,7 +592,7 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
         }
         .padding(16)
-        .background(AndroidParityPalette.raisedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 32))
+        .componentSurface(32, fill: AndroidParityPalette.raisedSurface(colorScheme))
         .padding(.horizontal, 12)
         .padding(.bottom, 88)
     }
@@ -714,42 +612,6 @@ struct HomeView: View {
             defaults.removeObject(forKey: "home.widget-layout-version")
         }
     }
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN"); formatter.dateFormat = "MM-dd / EE"; return formatter
-    }()
-}
-
-private struct HomeCourseTimelineIndicator: View {
-    let state: HomeCourseTimelineState
-    let isFirst: Bool
-    let isLast: Bool
-
-    private let active = Color(red: 100 / 255, green: 122 / 255, blue: 190 / 255)
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(state == .upcoming ? Color.secondary.opacity(0.4) : active)
-                .frame(width: state == .upcoming ? 1 : 2)
-                .opacity(isFirst ? 0 : 1)
-            Group {
-                if state == .upcoming {
-                    Circle()
-                        .stroke(Color.secondary.opacity(0.65), lineWidth: 2)
-                } else {
-                    Circle().fill(active)
-                }
-            }
-            .frame(width: state == .ongoing ? 10 : 8, height: state == .ongoing ? 10 : 8)
-            Rectangle()
-                .fill(state == .completed ? active : Color.secondary.opacity(0.4))
-                .frame(width: state == .completed ? 2 : 1)
-                .opacity(isLast ? 0 : 1)
-        }
-        .frame(width: 12, height: 40)
-        .accessibilityHidden(true)
-    }
 }
 
 private struct HomeWidgetCard: View {
@@ -762,147 +624,8 @@ private struct HomeWidgetCard: View {
         }
         .padding(8)
         .frame(width: 96, height: 88)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+        .componentSurface(18, fill: Color.primary.opacity(0.055))
     }
-}
-
-private struct HomeTextWidgetCard: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let title: String
-    let isEditing: Bool
-
-    var body: some View {
-        Text(title)
-            .font(.headline.bold())
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 16)
-            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .rotationEffect(.degrees(isEditing ? -0.7 : 0))
-    }
-}
-
-private struct HomeWeatherCard: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let weather: WeatherResponse
-    let configuration: WeatherHomeConfiguration
-
-    var body: some View {
-        AndroidCard(radius: 20, background: AndroidParityPalette.primaryContainer(colorScheme)) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if configuration.showLocation {
-                        Text(weather.locationName).font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .bottom, spacing: 8) {
-                        if configuration.showTemperature {
-                            Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--")
-                                .font(.system(size: 32, weight: .light))
-                                .nativeNumericTransition(value: weather.temperature)
-                        }
-                        if configuration.showCondition {
-                            Text(weather.weather ?? "").font(.body)
-                        }
-                    }
-                    Text(HomeWeatherPresentation.detail(
-                        weather: weather,
-                        showsAirQuality: configuration.showAirQuality
-                    ))
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundStyle(.orange)
-            }
-            .padding(16)
-        }
-        .padding(.horizontal, 16)
-    }
-}
-
-private struct CompactHomeWeatherCard: View {
-    let weather: WeatherResponse
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(HomeWeatherPresentation.glyph(weather))
-                .font(.system(size: 19))
-            VStack(alignment: .leading, spacing: 0) {
-                Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--°")
-                    .font(.system(size: 17, weight: .bold))
-                    .nativeNumericTransition(value: weather.temperature)
-                Text(weather.weather ?? "天气")
-                    .font(.caption2)
-                    .lineLimit(1)
-            }
-            VStack(alignment: .trailing, spacing: 0) {
-                ForEach(HomeWeatherPresentation.metricLines(weather), id: \.self) {
-                    Text($0).font(.system(size: 10, weight: .medium)).lineLimit(1)
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(minWidth: 154, maxWidth: 178, minHeight: 44, maxHeight: 44)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
-    }
-}
-
-enum HomeWeatherPresentation {
-    static func detail(weather: WeatherResponse, showsAirQuality: Bool) -> String {
-        let wind = "\(weather.windDirection ?? "") \(weather.windPower ?? "")"
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard showsAirQuality else { return wind }
-        return "\(wind)\(wind.isEmpty ? "" : " · ")空气\(weather.aqi.map(String.init) ?? "--")"
-    }
-
-    static func metricLines(_ weather: WeatherResponse) -> [String] {
-        let nextSix = Array((weather.hourlyForecast ?? []).prefix(6))
-        let probability = nextSix.compactMap(\.probabilityOfPrecipitation).max()
-        let rainWords = ["雨", "雪", "雹"]
-        let hasRain = [weather.weather, weather.forecast?.first?.weatherDay, weather.forecast?.first?.weatherNight]
-            .compactMap { $0 }
-            .contains { value in rainWords.contains { value.contains($0) } }
-            || nextSix.contains { hour in
-                guard let value = hour.weather else { return false }
-                return rainWords.contains { value.contains($0) }
-        }
-        let rain = probability.map { "雨 \($0)%" } ?? (hasRain ? "雨 --" : nil)
-        let ultraviolet: String?
-        if let currentValue = weather.ultraviolet {
-            ultraviolet = "UV \(Int(currentValue.rounded()))"
-        } else if let hourlyValue = weather.hourlyForecast?.first?.ultravioletIndex {
-            ultraviolet = "UV \(hourlyValue)"
-        } else if let dailyValue = weather.forecast?.first?.ultravioletIndex {
-            ultraviolet = "UV \(dailyValue)"
-        } else {
-            ultraviolet = nil
-        }
-        let fallback = weather.humidity.map { "湿 \($0)%" } ?? weather.windPower.map { "风 \($0)" }
-        return [rain, ultraviolet, fallback].compactMap { $0 }.prefix(2).map { $0 }
-    }
-
-    static func glyph(_ weather: WeatherResponse) -> String {
-        let code = Int(weather.weatherCode ?? weather.weatherIcon ?? "")
-        let text = weather.weather ?? ""
-        if (code.map { [100, 150].contains($0) } ?? false) || text.contains("晴") { return "☀" }
-        if (code.map { (101...103).contains($0) || (151...153).contains($0) } ?? false)
-            || ["多云", "少云", "云"].contains(where: text.contains) { return "⛅" }
-        if (code.map { [104, 154].contains($0) } ?? false) || text.contains("阴") { return "☁" }
-        if (code.map { (300...399).contains($0) } ?? false)
-            || ["雨", "雹"].contains(where: text.contains) { return "☔" }
-        if (code.map { (400...499).contains($0) } ?? false) || text.contains("雪") { return "❄" }
-        if (code.map { (500...515).contains($0) } ?? false)
-            || ["雾", "霾", "沙", "尘"].contains(where: text.contains) { return "≋" }
-        if (code.map { (200...213).contains($0) } ?? false) || text.contains("风") { return "↝" }
-        return "☁"
-    }
-}
-
-private func shortLocation(_ value: String) -> String {
-    value.replacingOccurrences(of: "博学北楼", with: "博北")
-        .replacingOccurrences(of: "博学南楼", with: "博南")
-        .replacingOccurrences(of: "笃行北楼", with: "笃北")
-        .replacingOccurrences(of: "笃行南楼", with: "笃南")
-        .replacingOccurrences(of: "互联大楼", with: "互楼")
 }
 
 private extension Array {

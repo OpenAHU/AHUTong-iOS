@@ -56,6 +56,33 @@ final class ReadOnlyServicesTests: XCTestCase {
         XCTAssertNotNil(otherAccount.error)
     }
 
+    func testProgramHandlesEscapedPageAndStringCredits() throws {
+        let escaped = #"var model = {program:{nameZh:'A\x26B'},requireInfo:{credits:160}}"#
+        XCTAssertEqual(try ProgramCompletionParser.parse(escaped).programName, "A&B")
+        let mixed = #"const model = {requireInfo:{credits:'160.0'},completionSummary:{passedCredits:'14'},moduleList:[{courseList:[{credits:'3.5',gradeStr:90}]}]}"#
+        let plan = try ProgramCompletionParser.parse(mixed)
+        XCTAssertEqual(plan.passed, 14)
+        XCTAssertEqual(plan.modules.first?.courses.first?.credits, 3.5)
+        XCTAssertEqual(plan.modules.first?.courses.first?.grade, "90")
+    }
+
+    @MainActor
+    func testProgramEntryStillWorksIfProfileLookupCannotBeParsed() async {
+        let api = ProgramFixtureAPI()
+        await api.fail()
+        ProgramHTTPProtocol.state.reset(location: "/student/for-std/program-completion-preview/info/123")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProgramHTTPProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let remote = OfficialProgramCompletionRemote(api: api, session: session)
+        let model = ProgramCompletionViewModel(api: api, userID: "a", remote: remote, store: InMemoryDataStore())
+        await model.load(demo: false)
+        XCTAssertEqual(model.saved?.value.required, 160)
+        XCTAssertEqual(ProgramHTTPProtocol.state.requests().map { $0.url?.lastPathComponent }, ["program-completion-preview", "123"])
+        XCTAssertNil(model.error)
+    }
+
     func testProgramEntryFollowsOnlyExactAcademicInfoRedirect() async throws {
         ProgramHTTPProtocol.state.reset(location: "/student/for-std/program-completion-preview/info/123")
         let configuration = URLSessionConfiguration.ephemeral

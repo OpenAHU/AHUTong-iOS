@@ -13,13 +13,20 @@ struct SettingsView: View {
     @ObservedObject var appModel: AppModel
     @State private var showClearConfirmation = false
     @State private var showUpdateLog = false
+    #if !AHUTONG_TESTFLIGHT
     @State private var updateResult: AppUpdateResult?
     @State private var isCheckingUpdate = false
+    #endif
     @State private var showsPrivacyConsent = false
 
     var body: some View {
-        Form {
-            Section { appCard.listRowInsets(EdgeInsets()) }
+        ComponentForm {
+            Section {
+                appCard
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             Section("账户信息") { accountCard }
             Section {
                 NavigationLink(value: SettingsRoute.preferences) { Label("偏好设置", systemImage: "slider.horizontal.3") }
@@ -43,6 +50,7 @@ struct SettingsView: View {
                     showClearConfirmation = true
                 }
                 .accessibilityIdentifier("settings.clear-data")
+                #if !AHUTONG_TESTFLIGHT
                 settingsButton(isCheckingUpdate ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                     guard !isCheckingUpdate else { return }
                     isCheckingUpdate = true
@@ -57,6 +65,7 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(isCheckingUpdate)
+                #endif
                 settingsButton("更新说明", systemImage: "doc.text") { showUpdateLog = true }
                     .accessibilityIdentifier("settings.update-notes")
             }
@@ -77,20 +86,28 @@ struct SettingsView: View {
         .confirmationDialog("清除本机数据？", isPresented: $showClearConfirmation, titleVisibility: .visible) {
             Button("清除", role: .destructive) {
                 Task {
-                    await AppDataCleaner.clearCaches()
-                    await appModel.signOut()
-                    await onboardingModel.resetConsent()
+                    let issues = await appModel.resetLocalData(consent: onboardingModel)
+                    if issues.isEmpty {
+                        toastCenter.show("已清除本机数据")
+                    } else {
+                        toastCenter.show("部分数据未能清除（\(issues.joined(separator: "、"))），请重试。", duration: .seconds(8))
+                    }
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将退出登录，并清除课表、缓存和隐私选择。")
+            Text("将退出登录，清除本机课表、缓存、偏好、背景副本和隐私选择，并取消课程提醒。相册原图不受影响。待确认的支付记录会保留。手动添加的课表码需在小组件中清除。")
         }
         .alert("更新说明", isPresented: $showUpdateLog) {
             Button("确定", role: .cancel) {}
         } message: {
+            #if AHUTONG_TESTFLIGHT
+            Text("• 修复会话续期时重复登录和空教室切换校区后显示旧结果的问题。\n• 新增小组件课表码导入，学期结束后会提示更新课表。")
+            #else
             Text("1.0.9\n\n• 新增“打开扫一扫”快捷指令。\n• 付款码快捷指令直接全屏显示并提高亮度。\n• 扫码支持全屏取景、手电筒和双指缩放。\n• 修复扫码识别与前后台恢复。")
+            #endif
         }
+        #if !AHUTONG_TESTFLIGHT
         .alert("检查更新", isPresented: Binding(
             get: { updateResult != nil },
             set: { if !$0 { updateResult = nil } }
@@ -100,6 +117,7 @@ struct SettingsView: View {
             }
             Button("知道了", role: .cancel) { updateResult = nil }
         } message: { Text(updateResult?.message ?? "") }
+        #endif
         .sheet(isPresented: $showsPrivacyConsent) {
             PrivacyConsentSheet(
                 accept: onboardingModel.consent.privacyDecision == .accepted ? nil : {
@@ -115,21 +133,22 @@ struct SettingsView: View {
     }
 
     private var appCard: some View {
-        AndroidCard(radius: 32, background: AndroidParityPalette.primaryContainer(colorScheme)) {
-            HStack(spacing: 16) {
-                Image("AppMark")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 72, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                VStack(alignment: .leading) {
-                    Text("安大通").font(.title2)
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0").font(.headline)
-                }
-                Spacer()
+        HStack(spacing: 16) {
+            Image("AppMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("安大通").font(.title2)
+                AppVersionLabel()
+                    .font(.headline).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 24).padding(.vertical, 16)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 24).padding(.vertical, 16)
+
+        .componentSurface(26, fill: AndroidParityPalette.primaryContainer(colorScheme))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings.app-card")
     }
@@ -350,6 +369,8 @@ private struct AndroidPreferencesView: View {
     @AppStorage("notifications.course-reminders") private var reminders = false
     @AppStorage("notifications.live-activity") private var liveActivity = false
     @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
+    @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @AppStorage private var prefersCMB: Bool
     @State private var showsCustomColor = false
     @State private var showsPrivacyConsent = false
@@ -371,7 +392,7 @@ private struct AndroidPreferencesView: View {
     }
 
     var body: some View {
-        Form {
+        ComponentForm {
             Section("隐私与登录") {
                 preferenceToggle(
                     title: "保存登录信息并自动续期",
@@ -434,7 +455,20 @@ private struct AndroidPreferencesView: View {
                 }
             }
 
-            Section {
+            Section("外观") {
+                Picker("显示模式", selection: $appearance) {
+                    ForEach(AppAppearance.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityLabel("显示模式")
+                .accessibilityValue(appearance.title)
+                .accessibilityIdentifier("preferences.appearance")
+                if #available(iOS 26, *) {
+                    preferenceToggle(title: "组件优化", detail: "为卡片、按钮和列表使用液态玻璃",
+                                     isOn: $componentOptimization, identifier: "preferences.component-optimization")
+                }
                 NavigationLink { BackgroundSettingsView() } label: {
                     Label("背景", systemImage: "photo")
                 }
@@ -570,10 +604,10 @@ private struct PrivacyConsentSheet: View {
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 12) {
                     Button(accept == nil ? "关闭" : "取消") { dismiss() }
-                        .buttonStyle(.bordered)
+                        .componentButton()
                     if let accept {
                         Button("同意并去登录", action: accept)
-                            .buttonStyle(.borderedProminent)
+                            .componentButton(prominent: true)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -599,20 +633,6 @@ struct IOSLicenseEntry: Identifiable, Equatable, Sendable {
 enum IOSLicenseCatalog {
     static let entries = [
         IOSLicenseEntry(
-            name: "Sentry SDK 9.31.0",
-            author: "Sentry",
-            url: URL(string: "https://github.com/getsentry/sentry-cocoa")!,
-            license: "MIT License",
-            bundledDocuments: ["Sentry-LICENSE.txt"]
-        ),
-        IOSLicenseEntry(
-            name: "Material Icons",
-            author: "The Android Open Source Project",
-            url: URL(string: "https://github.com/google/material-design-icons")!,
-            license: "Apache License 2.0",
-            bundledDocuments: ["MaterialIcons-NOTICE.txt", "MaterialIcons-LICENSE.txt"]
-        ),
-        IOSLicenseEntry(
             name: "GuiXu (Rust rewrite)",
             author: "Delsart 与 GuiXu Rust contributors",
             url: URL(string: "https://github.com/Yukon163/GuiXu/tree/rust-rewrite")!,
@@ -632,6 +652,27 @@ enum IOSLicenseCatalog {
             url: URL(string: "https://github.com/OpenAHU/AHUTong-sdk/blob/master/Cargo.lock")!,
             license: "精确版本由随构建固定的 Cargo.lock 记录；各项遵循其上游许可证",
             bundledDocuments: []
+        ),
+        IOSLicenseEntry(
+            name: "Material Icons",
+            author: "The Android Open Source Project",
+            url: URL(string: "https://github.com/google/material-design-icons")!,
+            license: "Apache License 2.0",
+            bundledDocuments: ["MaterialIcons-NOTICE.txt", "MaterialIcons-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
+            name: "Sentry SDK 9.31.0",
+            author: "Sentry",
+            url: URL(string: "https://github.com/getsentry/sentry-cocoa")!,
+            license: "MIT License",
+            bundledDocuments: ["Sentry-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
+            name: "holiday-cn",
+            author: "NateScarlet",
+            url: URL(string: "https://github.com/NateScarlet/holiday-cn")!,
+            license: "MIT License",
+            bundledDocuments: ["HolidayCN-LICENSE.txt"]
         )
     ]
 }
@@ -665,7 +706,7 @@ private struct ThirdPartyLicensesView: View {
                                     .foregroundStyle(AndroidParityPalette.systemTheme)
                             }
                             .padding(16)
-                            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 16))
+                            .componentSurface(16, fill: AndroidParityPalette.surface(colorScheme))
                         }
                         .buttonStyle(PressFeedbackStyle(cornerRadius: 16))
                         .padding(.horizontal, 16)
@@ -705,24 +746,5 @@ private struct ThirdPartyLicensesView: View {
             return value
         }
         .joined(separator: "\n\n")
-    }
-}
-
-@MainActor
-enum AppDataCleaner {
-    static func clearCaches() async {
-        _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(false, courses: [], currentWeek: 1)
-        await AppPersistence.clearCaches()
-        if let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/Cache", isDirectory: true))
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/Repository", isDirectory: true))
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("AHUTong/schedule-widget.json"))
-        }
-        let exact = ["home.widget-layout", "schedule.show-all", "schedule.preview-next", "home.default-payment-code", "notifications.course-reminders", "notifications.live-activity"]
-        let prefixes = ["campus-card.balance.", "payments.pending-order.", DebugRuntimeSettings.endpointKeyPrefix]
-        for key in UserDefaults.standard.dictionaryRepresentation().keys where exact.contains(key) || prefixes.contains(where: key.hasPrefix) {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        try? await AppRuntime.widgetSnapshotStore.save(.unavailable(.signedOut))
     }
 }

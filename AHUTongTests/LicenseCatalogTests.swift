@@ -3,7 +3,8 @@ import XCTest
 
 final class LicenseCatalogTests: XCTestCase {
     func testThirdPartyDependenciesProvideOfflineAttribution() throws {
-        for name in ["Material Icons", "Sentry SDK 9.31.0"] {
+        XCTAssertEqual(IOSLicenseCatalog.entries.last?.name, "holiday-cn")
+        for name in ["Material Icons", "Sentry SDK 9.31.0", "holiday-cn"] {
             let entry = try XCTUnwrap(IOSLicenseCatalog.entries.first { $0.name == name })
             for resource in entry.bundledDocuments {
                 let url = try XCTUnwrap(

@@ -65,6 +65,7 @@ final class AppModel: ObservableObject {
     private let credentialStore: CredentialStore
     private let refreshCoordinator: SessionRefreshCoordinator
     private let experienceScheduleStore: ExperienceScheduleStore
+    private let scheduleStore: any DataStore
     private let defaults: UserDefaults
     private let accountCacheCleaner: @Sendable () async -> Void
     private var sessionGeneration = UUID()
@@ -76,6 +77,7 @@ final class AppModel: ObservableObject {
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
         experienceScheduleStore: ExperienceScheduleStore = ExperienceScheduleStore(),
+        scheduleStore: any DataStore = AppPersistence.migratingDefaults(),
         defaults: UserDefaults = .standard,
         accountCacheCleaner: @escaping @Sendable () async -> Void = {
             await AppDataCleaner.clearCaches()
@@ -86,6 +88,7 @@ final class AppModel: ObservableObject {
         self.credentialStore = credentialStore
         self.refreshCoordinator = refreshCoordinator
         self.experienceScheduleStore = experienceScheduleStore
+        self.scheduleStore = scheduleStore
         self.defaults = defaults
         self.accountCacheCleaner = accountCacheCleaner
     }
@@ -93,6 +96,16 @@ final class AppModel: ObservableObject {
     var isExperienceMode: Bool {
         if case .experience = sessionState { return true }
         return false
+    }
+
+    func cachedSchedule(for user: User) async -> (courses: [Course], week: Int)? {
+        let cache = UserScopedStore(store: scheduleStore, userID: user.studentID)
+        let semester = Semester.current()
+        let week = await ScheduleWeekRepository(api: campusAPI, cache: cache, semester: semester).cached()
+        guard !week.isFallback else { return nil }
+        let repository = ScheduleRepository(remote: RustScheduleRemoteDataSource(api: campusAPI), cache: cache)
+        guard let courses = await repository.cachedCourses(for: semester) else { return nil }
+        return (courses, week.week)
     }
 
     func restore(
@@ -150,19 +163,19 @@ final class AppModel: ObservableObject {
                 // take tens of seconds and must not hold the launch screen open.
                 reauthenticationMessage = nil
                 sessionState = .authenticated(snapshot.user)
+                // With a local timetable the next real academic request can
+                // validate on demand. Do not make startup compete with the QR.
+                guard await cachedSchedule(for: snapshot.user) == nil,
+                      sessionGeneration == generation else { return }
+                let revision = await refreshCoordinator.revision()
                 do {
                     try await campusAPI.validateSession(scope: .academic)
                 } catch CampusCoreError.unauthorized {
                     guard sessionGeneration == generation else { return }
-                    try await refreshCoordinator.refresh(scope: .academic) { [campusAPI] in
-                        try await campusAPI.refreshSession(scope: .academic)
-                    }
-                    guard sessionGeneration == generation else { return }
-                    do {
-                        try await campusAPI.validateSession(scope: .academic)
-                    } catch CampusCoreError.unauthorized {
-                        guard sessionGeneration == generation else { return }
-                        throw CampusCoreError.sessionRefreshDeferred
+                    try await SessionRefreshCoordinator.$isPassive.withValue(true) {
+                        try await refreshCoordinator.refresh(scope: .academic, observedRevision: revision) { [campusAPI] in
+                            try await campusAPI.refreshSession(scope: .academic)
+                        }
                     }
                 }
                 let refreshedSnapshot = try await sessionStore.load()
@@ -193,6 +206,7 @@ final class AppModel: ObservableObject {
             throw CampusWebAuthenticationError.credentialsUnavailable
         }
         AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
         let canonicalID = StudentIDCanonicalizer.canonical(credentials.studentID)
         let normalizedCredentials = LoginCredentials(
             studentID: canonicalID,
@@ -268,8 +282,9 @@ final class AppModel: ObservableObject {
     }
 
     func enterExperienceMode(preserveSchedule: Bool = true) async {
-        AppDiagnostics.shared.accountChanged()
         sessionGeneration = UUID()
+        AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
         let snapshot = try? await sessionStore.load()
         if preserveSchedule, let studentID = snapshot?.user.studentID {
             await experienceScheduleStore.preserveAccountCache(userID: studentID)
@@ -289,22 +304,47 @@ final class AppModel: ObservableObject {
     }
 
     func prepareForRealLogin() async {
-        AppDiagnostics.shared.accountChanged()
         sessionGeneration = UUID()
+        AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
         defaults.set(false, forKey: Self.experienceEnabledKey)
         reauthenticationMessage = nil
         sessionState = .signedOut
     }
 
-    func signOut() async {
-        AppDiagnostics.shared.accountChanged()
+    func resetLocalData(consent: OnboardingViewModel) async -> [String] {
         sessionGeneration = UUID()
+        sessionState = .loading
+        reauthenticationMessage = nil
+        AppDiagnostics.shared.updateConsent(.empty)
+        AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
+
+        var issues = [String]()
+        do { try await sessionStore.clear() } catch { issues.append("校园会话") }
+        do { try await credentialStore.removeAllCredentials() } catch { issues.append("钥匙串") }
+        if !AppRuntime.usesIsolatedUITestStorage {
+            do { try await campusAPI.initialize(cookiesJSON: "") } catch { issues.append("校园登录状态") }
+        }
+        issues += await AppDataCleaner.reset()
+        if !(await consent.resetConsent()) { issues.append("隐私选择") }
+        sessionState = .signedOut
+        return issues
+    }
+
+    func signOut() async {
+        sessionGeneration = UUID()
+        AppDiagnostics.shared.accountChanged()
+        await refreshCoordinator.accountChanged()
         if case let .authenticated(user) = sessionState {
             try? await credentialStore.removeCredentials(for: user.studentID)
         }
         try? await sessionStore.clear()
         try? await campusAPI.initialize(cookiesJSON: "")
         try? await AppRuntime.widgetSnapshotStore.save(.unavailable(.signedOut))
+        if !AppRuntime.usesIsolatedUITestStorage {
+            try? await SystemNotificationScheduler().removeCourseReminders()
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
         defaults.set(false, forKey: Self.experienceEnabledKey)
         sessionState = .signedOut
@@ -327,6 +367,7 @@ final class AppModel: ObservableObject {
 
     func requireReauthentication() async {
         sessionGeneration = UUID()
+        await refreshCoordinator.accountChanged()
         try? await sessionStore.clear()
         reauthenticationMessage = "登录信息需要更新，请重新登录一次"
         sessionState = .signedOut
@@ -334,19 +375,43 @@ final class AppModel: ObservableObject {
 
     private func rejectCredentials(for studentID: String) async {
         sessionGeneration = UUID()
+        await refreshCoordinator.accountChanged()
         try? await credentialStore.removeCredentials(for: studentID)
         try? await sessionStore.clear()
         reauthenticationMessage = "保存的登录信息已失效，请重新登录"
         sessionState = .signedOut
     }
 
+    func widgetScheduleCode(at now: Date) async throws -> String {
+        if AppRuntime.isDemoSession {
+            return try WidgetScheduleCode.encode(courses: ScheduleViewModel.demoCourses, semesterStart: now, now: now)
+        }
+        let semester = Semester.current(date: now)
+        let snapshot: ShortcutScheduleSnapshot?
+        switch sessionState {
+        case .authenticated(let user):
+            snapshot = try await ScheduleShortcutStore(userID: user.studentID).load()
+        case .experience:
+            let experience = await experienceScheduleStore.snapshot()
+            guard let week = experience.knownWeek(at: now) else { throw WidgetScheduleCode.ImportError.unavailable }
+            snapshot = .make(semester: semester, courses: experience.coursesBySemester[semester.rawValue] ?? [],
+                             currentWeek: week, referenceDate: now, updatedAt: experience.updatedAt)
+        default:
+            throw WidgetScheduleCode.ImportError.unavailable
+        }
+        guard let snapshot, snapshot.semester == semester else { throw WidgetScheduleCode.ImportError.unavailable }
+        return try WidgetScheduleCode.encode(courses: snapshot.courses, semesterStart: snapshot.semesterStart, now: now)
+    }
+
     private func publishExperienceWidget() async {
         let snapshot = await experienceScheduleStore.snapshot()
         let current = Semester.current()
         let courses = snapshot.coursesBySemester[current.rawValue] ?? []
-        try? await AppRuntime.widgetSnapshotStore.save(
-            .make(courses: courses, currentWeek: snapshot.resolvedCurrentWeek())
-        )
+        let now = Date()
+        let widget = snapshot.knownWeek(at: now).map {
+            ScheduleWidgetSnapshot.make(courses: courses, currentWeek: $0, updatedAt: now)
+        } ?? .unavailable(.expired)
+        try? await AppRuntime.widgetSnapshotStore.save(widget)
         WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
     }
 }

@@ -167,11 +167,12 @@ actor OfficialAttendanceRemote: AttendanceRemote {
     }
 
     private func entryURL() async throws -> URL {
+        let revision = await SessionRefreshCoordinator.shared.revision(scope: .campusCard)
         let apps = try await client.response(url: AttendanceContract.appsURL, followsRedirects: false)
         do { return try AttendanceContract.entryURL(apps.data) }
         catch CampusWebError.unauthorized {
             // ADWMH can report expiry in a 200 JSON body, independently of CAS.
-            try await SessionRefreshCoordinator.shared.refresh(scope: .campusCard) { [api] in
+            try await SessionRefreshCoordinator.shared.refresh(scope: .campusCard, observedRevision: revision) { [api] in
                 try await api.refreshSession(scope: .campusCard)
             }
             let fresh = try await client.response(url: AttendanceContract.appsURL, followsRedirects: false,
@@ -183,6 +184,7 @@ actor OfficialAttendanceRemote: AttendanceRemote {
     private func token() async throws -> String {
         if let token = cachedToken, token.expiry.timeIntervalSinceNow > 60 { return token.value }
         for attempt in 0...1 {
+            let revision = await SessionRefreshCoordinator.shared.revision()
             do {
                 var url = try await entryURL()
                 var cookies = try JSONDecoder().decode([CampusCookie].self, from: Data(try await api.cookiesFlat().utf8))
@@ -208,7 +210,7 @@ actor OfficialAttendanceRemote: AttendanceRemote {
                 }
                 throw CampusWebError.server("教务考勤跳转次数过多")
             } catch CampusWebError.unauthorized where attempt == 0 {
-                try await SessionRefreshCoordinator.shared.refresh(scope: .academic) { [api] in try await api.refreshSession(scope: .academic) }
+                try await SessionRefreshCoordinator.shared.refresh(scope: .academic, observedRevision: revision) { [api] in try await api.refreshSession(scope: .academic) }
             }
         }
         throw CampusWebError.unauthorized

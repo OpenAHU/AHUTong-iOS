@@ -218,9 +218,8 @@ struct GradeView: View {
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $query, isPresented: $isSearching, prompt: "搜索课程")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新成绩", systemImage: "arrow.clockwise") { Task { await model.load(demo: AppRuntime.isDemoSession) } }
-                    .disabled(model.state.isLoading)
+            RefreshToolbar("刷新成绩", disabled: model.state.isLoading) {
+                await model.load(demo: AppRuntime.isDemoSession)
             }
         }
         .task { await model.load(demo: AppRuntime.isDemoSession) }
@@ -317,7 +316,7 @@ struct GradeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24).padding(.vertical, 16)
-        .background(AndroidParityPalette.surface(colorScheme))
+        .componentSurface(0, fill: AndroidParityPalette.surface(colorScheme))
     }
 
     private func weightedGPA(_ grades: [CampusGrade]) -> Double? {
@@ -356,7 +355,7 @@ struct GradeView: View {
         case let .failed(error):
             VStack(spacing: 20) {
                 Text(error.message).foregroundStyle(.red).multilineTextAlignment(.center)
-                Button("重试") { Task { await model.load() } }.buttonStyle(.borderedProminent)
+                Button("重试") { Task { await model.load() } }.componentButton(prominent: true)
             }.padding(24)
         case .loaded:
             EmptyView()

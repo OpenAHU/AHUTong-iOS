@@ -60,6 +60,33 @@ final class ScheduleRepositoryTests: XCTestCase {
         }
     }
 
+    func testEmptyResponseDoesNotReplaceCurrentOrNextSemesterCourses() async throws {
+        let cache = UserScopedStore(store: InMemoryDataStore(), userID: "empty")
+        let repo = ScheduleRepository(remote: ScheduleRemoteStub(courses: []), cache: cache)
+        for semester in [Self.semester, Self.semester.next] {
+            let store = JSONStore<[Course]>(store: cache, key: "schedule.\(semester.rawValue)")
+            try await store.save([Self.course])
+            let result = try await repo.load(semester: semester, policy: .refresh)
+            XCTAssertEqual(result.source, .staleCache)
+            XCTAssertEqual(result.courses, [Self.course])
+            let persisted = try await store.load()
+            XCTAssertEqual(persisted, [Self.course])
+        }
+    }
+
+    func testEmptyResponseWithoutCacheIsNotSaved() async throws {
+        let cache = UserScopedStore(store: InMemoryDataStore(), userID: "first")
+        let repo = ScheduleRepository(remote: ScheduleRemoteStub(courses: []), cache: cache)
+        do {
+            _ = try await repo.load(semester: Self.semester)
+            XCTFail("Empty responses must not become a successful sync")
+        } catch let error as ScheduleRepositoryError {
+            XCTAssertEqual(error, .noValidCourses)
+        }
+        let data = try await cache.data(forKey: "schedule.\(Self.semester.rawValue)")
+        XCTAssertNil(data)
+    }
+
     private static let semester = Semester(schoolYear: "2025-2026", term: "1")!
     private static let course = Course(
         weekday: 1,

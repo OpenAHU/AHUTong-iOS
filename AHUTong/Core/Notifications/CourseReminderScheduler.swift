@@ -39,6 +39,13 @@ actor SystemNotificationScheduler: NotificationScheduling {
         try await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    func removeCourseReminders() async throws {
+        try await replaceCourseReminders(with: [])
+        let delivered = await center.deliveredNotifications()
+        let ids = delivered.map(\.request.identifier).filter { $0.hasPrefix("course-reminder.") }
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     func replaceCourseReminders(with requests: [CourseReminderRequest]) async throws {
         let pending = await center.pendingNotificationRequests()
         center.removePendingNotificationRequests(
@@ -68,6 +75,7 @@ struct CourseReminderPlanner: Sendable {
     ) -> [CourseReminderRequest] {
         let weekday = calendar.component(.weekday, from: now)
         let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7), to: calendar.startOfDay(for: now)) ?? now
+        let holidays = ScheduleHolidayCalendar.local(for: now)
         let requests = (0..<21).flatMap { dayOffset -> [CourseReminderRequest] in
             guard let day = calendar.date(byAdding: .day, value: dayOffset, to: monday) else { return [] }
             let week = currentWeek + dayOffset / 7
@@ -79,7 +87,7 @@ struct CourseReminderPlanner: Sendable {
                 return CourseReminderRequest(
                     identifier: "course-reminder.\(week).\(course.id)",
                     title: "10 分钟后上课",
-                    body: "\(course.name) · \(course.location)",
+                    body: "\(course.name) · \(course.location)" + (holidays[day].map { "\n" + $0.notice } ?? ""),
                     date: reminder
                 )
             }

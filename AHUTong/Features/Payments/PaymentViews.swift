@@ -437,7 +437,7 @@ struct BathroomPaymentView: View {
                     Button("重新查询") {
                         lookup()
                     }
-                    .buttonStyle(.bordered)
+                    .componentButton()
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .accessibilityIdentifier(
@@ -934,7 +934,7 @@ private struct PaymentReadOnlyStateRow: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button("重试", action: retry)
-                .buttonStyle(.bordered)
+                .componentButton()
                 .accessibilityIdentifier(retryIdentifier)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1015,6 +1015,7 @@ private struct PaymentMenuRow: View {
 }
 
 struct PaymentStateButton: View {
+    let fullWidth: Bool
     let phase: PaymentPhase
     let identifier: String
     let leadingTitle: String?
@@ -1028,6 +1029,7 @@ struct PaymentStateButton: View {
     init(
         phase: PaymentPhase,
         identifier: String,
+        fullWidth: Bool = false,
         leadingTitle: String? = nil,
         leadingIdentifier: String? = nil,
         confirm: @escaping () -> Void,
@@ -1038,6 +1040,7 @@ struct PaymentStateButton: View {
     ) {
         self.phase = phase
         self.identifier = identifier
+        self.fullWidth = fullWidth
         self.leadingTitle = leadingTitle
         self.leadingIdentifier = leadingIdentifier
         self.leadingAction = leadingAction
@@ -1051,42 +1054,46 @@ struct PaymentStateButton: View {
         HStack {
             if let leadingTitle, let leadingAction {
                 Button(leadingTitle, action: leadingAction)
-                    .buttonStyle(.bordered)
+                    .componentButton()
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .accessibilityIdentifier(leadingIdentifier ?? "")
             }
-            Spacer()
-            Group {
-                switch phase {
-                case .idle:
-                    Button("确认", action: confirm)
-                case .creating, .confirming, .reconciling:
-                    HStack(spacing: 12) { ProgressView(); Text("支付中...").fontWeight(.bold) }
-                case .awaitingConfirmation:
-                    Button("继续确认支付", action: continueConfirmation)
-                case .awaitingExternal:
-                    Button("核验支付结果", action: reconcile)
-                case let .succeeded(orderID, _):
-                    Button { reset() } label: { Label("支付成功！订单号：\(orderID)", systemImage: "checkmark") }
-                case let .failed(message):
-                    Button { reset() } label: { Label("支付失败！\(message)", systemImage: "xmark") }
-                case .cancelled:
-                    Button { reset() } label: { Label("支付已取消", systemImage: "xmark") }
-                case let .unknown(_, message):
-                    Button(action: reconcile) { Label("结果待确认：\(message)", systemImage: "questionmark") }
-                case let .creationUnknown(message):
-                    Label("建单待确认：\(message)", systemImage: "questionmark")
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .tint(phaseTint)
-            .frame(minHeight: 50)
-            .accessibilityIdentifier(identifier)
+            if !fullWidth { Spacer() }
+            action
+                .componentButton(prominent: true)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(phaseTint)
+                .frame(minHeight: 50)
+                .accessibilityIdentifier(identifier)
         }
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder private var action: some View {
+        switch phase {
+        case .idle:
+            Button(action: confirm) {
+                Text("确认").frame(maxWidth: fullWidth ? .infinity : nil)
+            }
+        case .creating, .confirming, .reconciling:
+            HStack(spacing: 12) { ProgressView(); Text("支付中...").fontWeight(.bold) }
+        case .awaitingConfirmation:
+            Button("继续确认支付", action: continueConfirmation)
+        case .awaitingExternal:
+            Button("核验支付结果", action: reconcile)
+        case let .succeeded(orderID, _):
+            Button { reset() } label: { Label("支付成功！订单号：\(orderID)", systemImage: "checkmark") }
+        case let .failed(message):
+            Button { reset() } label: { Label("支付失败！\(message)", systemImage: "xmark") }
+        case .cancelled:
+            Button { reset() } label: { Label("支付已取消", systemImage: "xmark") }
+        case let .unknown(_, message):
+            Button(action: reconcile) { Label("结果待确认：\(message)", systemImage: "questionmark") }
+        case let .creationUnknown(message):
+            Label("建单待确认：\(message)", systemImage: "questionmark")
+        }
     }
 
     private var phaseTint: Color {
@@ -1134,7 +1141,7 @@ struct AndroidPaymentDialog<Content: View, Actions: View>: View {
             }
             .padding(24)
             .frame(maxWidth: 350)
-            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .componentSurface(28, fill: AndroidParityPalette.surface(colorScheme))
             .padding(24)
         }
     }

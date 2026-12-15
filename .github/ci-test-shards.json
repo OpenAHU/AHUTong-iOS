@@ -48,11 +48,11 @@
     "StartupScheduleUITests",
     "ExperiencePolishUITests/testCampusCodeExpandsWithLargerSquareAndCollapses",
     "ExperiencePolishUITests/testCourseDetailFitsShortContentWithoutTallMetadata",
-    "ExperiencePolishUITests/testCourseDetailScrollsWithAccessibilityTextSize",
-    "ExperiencePolishUITests/testCourseDetailShowsAllIrregularWeeksAndLongMetadata",
+    "ExperiencePolishUITests/testCourseDetailShowsIrregularTeachingWeeks",
     "ExperiencePolishUITests/testSettingsTabReturnsToRootAfterLeavingDetailViaShortcut",
     "ExperiencePolishUITests/testHomeRefreshPreservesCourseStatusAndNavigation",
     "ExperiencePolishUITests/testHomeRefreshWithoutCoursesRemainsInteractive",
+    "ExperiencePolishUITests/testGlassWeeksSnapAfterPartialScroll",
     "ExperiencePolishUITests/testWeekIndicatorsAreCirclesForSingleAndDoubleDigits"
   ]
 }

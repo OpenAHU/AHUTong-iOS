@@ -1,11 +1,33 @@
 import SwiftUI
 
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 struct RootView: View {
+    @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @State private var selectedTab: AppTab = .home
     @StateObject private var onboardingModel: OnboardingViewModel
     @StateObject private var appModel: AppModel
@@ -18,12 +40,13 @@ struct RootView: View {
     @State private var toolsPath = NavigationPath()
     @State private var toolsSearchText = ""
     @State private var toolsSearchPresented = false
-    @State private var scheduleHeaderAction: ScheduleHeaderAction?
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
+    #if !AHUTONG_TESTFLIGHT
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
+    #endif
 
     init(
         consentStore: any AgreementConsentStoring = AgreementConsentStore(
@@ -42,6 +65,7 @@ struct RootView: View {
                 sessionStore: CampusSessionStore(secureStore: secureStore),
                 credentialStore: CredentialStore(secureStore: secureStore),
                 experienceScheduleStore: ExperienceScheduleStore(store: testStore),
+                scheduleStore: testStore,
                 defaults: AppRuntime.sessionDefaults,
                 accountCacheCleaner: {}
             ))
@@ -90,6 +114,9 @@ struct RootView: View {
         .environmentObject(toastCenter)
         .fullScreenCover(isPresented: $showsScanner, onDismiss: handleShortcutRequest) { ScanView() }
         .defaultAppStorage(AppRuntime.sessionDefaults)
+        .environment(\.componentGlass, componentOptimization)
+        .scrollIndicators(.hidden, axes: .vertical)
+        .preferredColorScheme(appearance.colorScheme)
         .overlay { AppToastOverlay(center: toastCenter) }
         .task {
             let isolated = AppRuntime.usesIsolatedUITestStorage
@@ -102,6 +129,7 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
+        #if !AHUTONG_TESTFLIGHT
         .task(id: canPresentUpdate) {
             guard canPresentUpdate else { return }
             await updateMonitor.check()
@@ -117,7 +145,9 @@ struct RootView: View {
             }
             Button("稍后", role: .cancel) { updatePrompt = nil }
         } message: { Text(updatePrompt?.message ?? "") }
+        #endif
         .onChange(of: onboardingModel.consent) { _, consent in
+            if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
             Task {
                 await restoreForCurrentConsent()
@@ -171,10 +201,6 @@ struct RootView: View {
             guard !AppRuntime.isDemoSession else { return }
             Task { await appModel.requireReauthentication() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .campusCardAutomaticLoginFailed)) { notification in
-            guard let reason = notification.object as? String else { return }
-            toastCenter.show("校园服务自动登录失败：\(reason)")
-        }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             Task { await rescheduleCourseRemindersIfNeeded() }
         }
@@ -192,6 +218,7 @@ struct RootView: View {
         }
     }
 
+    #if !AHUTONG_TESTFLIGHT
     private var canPresentUpdate: Bool {
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
@@ -202,6 +229,7 @@ struct RootView: View {
         case .loading, .signedOut: return false
         }
     }
+    #endif
 
     private var tabSelection: Binding<AppTab> {
         Binding(get: { selectedTab }, set: { tab in
@@ -214,26 +242,15 @@ struct RootView: View {
 
     @ToolbarContentBuilder
     private func rootToolbar(for tab: AppTab) -> some ToolbarContent {
-        if (tab == .schedule || tab == .tools), navigationPath(for: tab).wrappedValue.isEmpty {
-            // Both native bars receive the same update during the tab transition.
-            // UIKit can then animate its glass group instead of crossfading two unrelated groups.
+        if tab == .tools, selectedTab == .tools, toolsPath.isEmpty {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if selectedTab == .schedule {
-                    Button("回到当前周", systemImage: "location") { scheduleHeaderAction = .currentWeek }
-                        .accessibilityIdentifier("schedule.action.回到当前周")
-                    Button("课表设置", systemImage: "gearshape") { scheduleHeaderAction = .settings }
-                        .accessibilityIdentifier("schedule.settings")
-                    Button("刷新课表", systemImage: "arrow.clockwise") { scheduleHeaderAction = .refresh }
-                        .accessibilityIdentifier("schedule.refresh")
-                } else if selectedTab == .tools {
-                    Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
-                        .accessibilityIdentifier("tools.scan")
-                    Button("编辑首页", systemImage: "square.grid.2x2") {
-                        AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
-                        selectedTab = .home
-                    }
-                    .accessibilityIdentifier("tools.edit-home")
+                Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
+                    .accessibilityIdentifier("tools.scan")
+                Button("编辑首页", systemImage: "square.grid.2x2") {
+                    AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
+                    selectedTab = .home
                 }
+                .accessibilityIdentifier("tools.edit-home")
             }
         }
     }
@@ -275,7 +292,7 @@ struct RootView: View {
                 selectedTab = .schedule
             }
         case .schedule:
-            ScheduleView(appModel: appModel, headerAction: $scheduleHeaderAction)
+            ScheduleView(appModel: appModel)
         case .tools:
             ToolsView(appModel: appModel, searchText: $toolsSearchText, searchPresented: $toolsSearchPresented, onOpenSchedule: {
                 selectedTab = .schedule
@@ -366,31 +383,25 @@ struct RootView: View {
             _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(false, courses: [], currentWeek: 1)
             return
         }
-        do {
-            async let courses = appModel.campusAPI.schedule()
-            async let week = appModel.campusAPI.currentWeek()
-            let (loadedCourses, loadedWeek) = try await (courses, week)
-            guard case let .authenticated(currentUser) = appModel.sessionState,
-                  currentUser.studentID == user.studentID else { return }
-            if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
-                _ = try? await CourseReminderCoordinator().setEnabled(
-                    true,
-                    courses: loadedCourses,
-                    currentWeek: loadedWeek
-                )
-            }
-            _ = try await CourseLiveActivityCoordinator.shared.setEnabled(
-                UserDefaults.standard.bool(forKey: "notifications.live-activity"),
-                courses: loadedCourses,
-                currentWeek: loadedWeek
-            )
-        } catch {
-            // Foreground maintenance is best-effort; existing pending requests remain valid.
-        }
+        guard let schedule = await appModel.cachedSchedule(for: user),
+              case let .authenticated(currentUser) = appModel.sessionState,
+              currentUser.studentID == user.studentID else { return }
+        await CourseReminderMaintenancePolicy.update(courses: schedule.courses, week: schedule.week)
     }
 }
 
 enum CourseReminderMaintenancePolicy {
+    @MainActor
+    static func update(courses: [Course], week: Int) async {
+        guard !AppRuntime.usesIsolatedUITestStorage, !AppRuntime.isDemoSession else { return }
+        if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
+            _ = try? await CourseReminderCoordinator().setEnabled(true, courses: courses, currentWeek: week)
+        }
+        if UserDefaults.standard.bool(forKey: "notifications.live-activity") {
+            _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(true, courses: courses, currentWeek: week)
+        }
+    }
+
     static func shouldRefresh(
         isDemoSession: Bool,
         remindersEnabled: Bool,

@@ -217,11 +217,7 @@ struct AndroidCard<Content: View>: View {
     }
 
     var body: some View {
-        content
-            .background(
-                background ?? AndroidParityPalette.surface(colorScheme),
-                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-            )
+        content.componentSurface(radius, fill: background ?? AndroidParityPalette.surface(colorScheme), tint: background)
     }
 }
 

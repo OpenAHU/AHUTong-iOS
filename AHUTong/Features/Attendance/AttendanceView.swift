@@ -56,7 +56,7 @@ struct AttendanceView: View {
         _model = StateObject(wrappedValue: AttendanceViewModel(remote: OfficialAttendanceRemote(api: appModel.campusAPI)))
     }
     var body: some View {
-        List {
+        ComponentList(loading: model.isLoading && model.records.isEmpty ? "正在查询考勤" : nil) {
             Picker("考勤状态", selection: $status) {
                 Text("全部").tag(0); Text("正常").tag(1); Text("迟到").tag(2); Text("缺勤").tag(3); Text("请假").tag(5)
             }
@@ -79,7 +79,6 @@ struct AttendanceView: View {
                         }.font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                if model.isLoading { ProgressView("正在查询考勤") }
                 if model.records.isEmpty, !model.isLoading, model.error == nil {
                     ContentUnavailableView("暂无考勤记录", systemImage: "checkmark.circle", description: Text("所选状态下没有记录"))
                 }
@@ -98,8 +97,8 @@ struct AttendanceView: View {
         .task(id: status) { await load(refresh: true) }
         .refreshable { await load(refresh: true) }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await load(refresh: true) } }.disabled(model.isLoading)
+            RefreshToolbar("刷新", disabled: model.isLoading) {
+                await load(refresh: true)
             }
         }
     }
@@ -112,7 +111,7 @@ struct AttendanceView: View {
 private struct AttendanceDetailView: View {
     let record: AttendanceRecord
     var body: some View {
-        Form {
+        ComponentForm {
             Section {
                 LabeledContent("课程", value: record.courseName)
                 LabeledContent("状态", value: record.statusText)

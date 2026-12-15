@@ -940,6 +940,7 @@ actor YCardProductionPaymentClient {
             try authorizeDebitTransport()
         }
         try await prepareCredentialsIfNeeded()
+        let revision = await refreshCoordinator.revision()
         let resolvedQuery: [URLQueryItem]
         if operation == .networkWarmUp {
             guard let accessToken else { throw YCardProductionPaymentError.credentialsUnavailable }
@@ -989,7 +990,7 @@ actor YCardProductionPaymentClient {
                 throw YCardProductionPaymentError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh { [campusAPI] in
+                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
                     try await campusAPI.refreshSession(scope: .academic)
                 }
             } catch {

@@ -14,7 +14,7 @@ struct PhoneBookView: View {
     }
 
     var body: some View {
-        List {
+        ComponentList {
             if !isFiltering {
                 Section {
                     Picker("分类", selection: $selectedCategory) {

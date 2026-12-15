@@ -18,10 +18,37 @@ enum ScheduleSnapshotSource: String, Equatable, Sendable {
 struct ScheduleSnapshot: Equatable, Sendable {
     let courses: [Course]
     let source: ScheduleSnapshotSource
+
+    func needsWeekRefresh(known: Bool) -> Bool {
+        source == .remote || (source == .cache && !known)
+    }
 }
 
-enum ScheduleRepositoryError: Error, Equatable, Sendable {
+enum ScheduleRepositoryError: LocalizedError, Equatable, Sendable {
     case noValidCourses
+
+    var errorDescription: String? { "暂未获取到有效课表，请稍后手动刷新" }
+}
+
+// Per account and semester. A cache read never extends the deadline.
+struct ScheduleSync {
+    static let interval: TimeInterval = 24 * 60 * 60
+    private let lastAttempt: JSONStore<Date>
+
+    init(cache: UserScopedStore, semester: Semester) {
+        lastAttempt = JSONStore(store: cache, key: "schedule.sync.\(semester.rawValue)")
+    }
+
+    func nextAttempt() async -> Date? {
+        try? await lastAttempt.load()?.addingTimeInterval(Self.interval)
+    }
+
+    func begin(at date: Date) async -> Bool {
+        if SessionRefreshCoordinator.isPassive, let next = await nextAttempt(),
+           next > date, next <= date.addingTimeInterval(Self.interval) { return false }
+        try? await lastAttempt.save(date)
+        return true
+    }
 }
 
 struct ScheduleRepository: Sendable {
@@ -33,24 +60,39 @@ struct ScheduleRepository: Sendable {
         self.cache = cache
     }
 
+    func cachedCourses(for semester: Semester) async -> [Course]? {
+        if let courses = await loadCacheRecoveringCorruption(from: courseStore(for: semester)),
+           !courses.isEmpty, courses.allSatisfy(\.isStructurallyValid) { return courses }
+        guard let backup = try? await ScheduleShortcutStore(cache: cache).load(),
+              backup.semester == semester, !backup.courses.isEmpty,
+              backup.courses.allSatisfy(\.isStructurallyValid) else { return nil }
+        return backup.courses
+    }
+
+    private func courseStore(for semester: Semester) -> JSONStore<[Course]> {
+        JSONStore(store: cache, key: "schedule.\(semester.rawValue)")
+    }
+
     func load(
         semester: Semester,
-        policy: ScheduleLoadPolicy = .cacheFirst
+        policy: ScheduleLoadPolicy = .cacheFirst,
+        at date: Date = Date()
     ) async throws -> ScheduleSnapshot {
-        let store = JSONStore<[Course]>(
-            store: cache,
-            key: "schedule.\(semester.rawValue)"
-        )
-        let cachedCourses = await loadCacheRecoveringCorruption(from: store)
+        let store = courseStore(for: semester)
+        let cachedCourses = await cachedCourses(for: semester)
 
         if policy == .cacheFirst, let cachedCourses {
             return ScheduleSnapshot(courses: cachedCourses, source: .cache)
         }
 
+        guard await ScheduleSync(cache: cache, semester: semester).begin(at: date) else {
+            guard let cachedCourses else { throw ScheduleRepositoryError.noValidCourses }
+            return ScheduleSnapshot(courses: cachedCourses, source: .cache)
+        }
         do {
             let fetchedCourses = try await remote.fetchCourses(for: semester)
             let validCourses = fetchedCourses.filter(\.isStructurallyValid)
-            if !fetchedCourses.isEmpty, validCourses.isEmpty {
+            if validCourses.isEmpty {
                 throw ScheduleRepositoryError.noValidCourses
             }
             try await store.save(validCourses)
@@ -68,8 +110,11 @@ struct ScheduleRepository: Sendable {
     ) async -> [Course]? {
         do {
             return try await store.load()
-        } catch {
+        } catch is DecodingError {
             try? await store.remove()
+            return nil
+        } catch {
+            // An unavailable local store is not evidence of a corrupt schedule.
             return nil
         }
     }
