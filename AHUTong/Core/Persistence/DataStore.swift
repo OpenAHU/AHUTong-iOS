@@ -1,6 +1,6 @@
 import Foundation
 
-protocol DataStore: Sendable {
+protocol DataStore: AnyObject, Sendable {
     func data(forKey key: String) async throws -> Data?
     func set(_ data: Data, forKey key: String) async throws
     func removeValue(forKey key: String) async throws
@@ -23,8 +23,14 @@ actor InMemoryDataStore: DataStore {
 }
 
 struct UserScopedStore: Sendable {
+    struct Scope: Hashable, Sendable {
+        let store: ObjectIdentifier
+        let userID: String
+    }
+
     private let store: any DataStore
     private let userID: String
+    var scope: Scope { Scope(store: ObjectIdentifier(store), userID: userID) }
 
     init(store: any DataStore, userID: String) {
         let normalizedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)

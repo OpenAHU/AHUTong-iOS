@@ -24,8 +24,8 @@ final class HomeRefreshTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
-    func testAutomaticRefreshThrottlesFailedAttemptsAndRetriesAtInterval() async {
-        let api = HomeRefreshFixture()
+    func testMissingCoursesBackOffBrieflyAcrossLaunchesThenReturnToDailySync() async {
+        let api = HomeRefreshFixture(courses: [course(weekday: 1)])
         await api.fail()
         let clock = MutableTestClock()
         let store = InMemoryDataStore()
@@ -33,15 +33,25 @@ final class HomeRefreshTests: XCTestCase {
             HomeViewModel(api: api, userID: "foreground-fixture", store: store, now: { clock.now() })
         }
         await launch().refreshOnEntry(demo: false)
-        clock.advance(seconds: 24 * 3600 - 1)
+        clock.advance(seconds: 14)
         let model = launch()
         await model.refreshOnEntry(demo: false)
-        let calls = await api.scheduleRequests
-        XCTAssertEqual(calls, 1)
+        let early = await api.scheduleRequests
+        XCTAssertEqual(early, 1)
         clock.advance(seconds: 1)
         await model.refreshOnEntry(demo: false)
-        let retriedCalls = await api.scheduleRequests
-        XCTAssertEqual(retriedCalls, 2)
+        clock.advance(seconds: 59)
+        await model.refreshOnEntry(demo: false)
+        let waiting = await api.scheduleRequests
+        XCTAssertEqual(waiting, 2)
+        await api.recover()
+        clock.advance(seconds: 1)
+        await model.refreshOnEntry(demo: false)
+        XCTAssertEqual(model.courses, [course(weekday: 1)])
+        clock.advance(seconds: 24 * 3600 - 1)
+        await launch().refreshOnEntry(demo: false)
+        let recovered = await api.scheduleRequests
+        XCTAssertEqual(recovered, 3)
     }
 
     func testForegroundRefreshRespectsPreviousSyncAcrossLaunchesAndBacksOffWhenOffline() async {
@@ -198,12 +208,20 @@ final class HomeRefreshTests: XCTestCase {
     }
 
     func testOfflineWithoutAnyScheduleDoesNotClaimAllClassesAreFinished() async {
-        let api = HomeRefreshFixture()
+        let api = HomeRefreshFixture(courses: [course(weekday: 2)])
         await api.fail()
-        let model = HomeViewModel(api: api, userID: "empty-offline", store: InMemoryDataStore())
+        let store = InMemoryDataStore()
+        let model = HomeViewModel(api: api, userID: "empty-offline", store: store)
         await model.refreshOnEntry(demo: false)
         XCTAssertEqual(model.summary.headline, "课表待同步")
         XCTAssertNil(model.summary.focusedCourseID)
+        await api.recover()
+        let tab = ScheduleViewModel(api: api, userID: "empty-offline",
+                                    experienceStore: ExperienceScheduleStore(store: store), store: store)
+        await tab.refresh()
+        XCTAssertEqual(model.courses, [course(weekday: 2)])
+        XCTAssertEqual(model.currentWeek, 7)
+        XCTAssertNotEqual(model.summary.headline, "课表待同步")
     }
 
     func testCountdownAdvancesWithoutAnotherNetworkRequest() async throws {
@@ -252,6 +270,7 @@ private actor HomeRefreshFixture: CampusCoreAPI {
     private let courses: [Course]
     init(courses: [Course] = []) { self.courses = courses }
     func fail() { fails = true }
+    func recover() { fails = false }
     private(set) var weekRequests = 0
     private var onFetch: (@Sendable () async throws -> Void)?
     func beforeFetch(_ handler: @escaping @Sendable () async throws -> Void) { onFetch = handler }

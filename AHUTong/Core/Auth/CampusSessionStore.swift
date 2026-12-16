@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
     private let credentialStore: CredentialStore
     private let refreshCoordinator: SessionRefreshCoordinator
     private let experienceScheduleStore: ExperienceScheduleStore
-    private let scheduleStore: any DataStore
+    let scheduleStore: any DataStore
     private let defaults: UserDefaults
     private let accountCacheCleaner: @Sendable () async -> Void
     private var sessionGeneration = UUID()
@@ -200,13 +200,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func invalidateSessionRequests() async {
+        await ScheduleSync.courses.invalidate(store: scheduleStore)
+        await ScheduleSync.weeks.invalidate(store: scheduleStore)
+        await refreshCoordinator.accountChanged()
+    }
+
     func completeWebLogin(_ result: CampusWebAuthenticationResult) async throws {
         sessionGeneration = UUID()
         guard let credentials = result.credentials else {
             throw CampusWebAuthenticationError.credentialsUnavailable
         }
         AppDiagnostics.shared.accountChanged()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         let canonicalID = StudentIDCanonicalizer.canonical(credentials.studentID)
         let normalizedCredentials = LoginCredentials(
             studentID: canonicalID,
@@ -284,7 +290,7 @@ final class AppModel: ObservableObject {
     func enterExperienceMode(preserveSchedule: Bool = true) async {
         sessionGeneration = UUID()
         AppDiagnostics.shared.accountChanged()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         let snapshot = try? await sessionStore.load()
         if preserveSchedule, let studentID = snapshot?.user.studentID {
             await experienceScheduleStore.preserveAccountCache(userID: studentID)
@@ -306,7 +312,7 @@ final class AppModel: ObservableObject {
     func prepareForRealLogin() async {
         sessionGeneration = UUID()
         AppDiagnostics.shared.accountChanged()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         defaults.set(false, forKey: Self.experienceEnabledKey)
         reauthenticationMessage = nil
         sessionState = .signedOut
@@ -318,7 +324,7 @@ final class AppModel: ObservableObject {
         reauthenticationMessage = nil
         AppDiagnostics.shared.updateConsent(.empty)
         AppDiagnostics.shared.accountChanged()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
 
         var issues = [String]()
         do { try await sessionStore.clear() } catch { issues.append("校园会话") }
@@ -335,7 +341,7 @@ final class AppModel: ObservableObject {
     func signOut() async {
         sessionGeneration = UUID()
         AppDiagnostics.shared.accountChanged()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         if case let .authenticated(user) = sessionState {
             try? await credentialStore.removeCredentials(for: user.studentID)
         }
@@ -367,7 +373,7 @@ final class AppModel: ObservableObject {
 
     func requireReauthentication() async {
         sessionGeneration = UUID()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         try? await sessionStore.clear()
         reauthenticationMessage = "登录信息需要更新，请重新登录一次"
         sessionState = .signedOut
@@ -375,7 +381,7 @@ final class AppModel: ObservableObject {
 
     private func rejectCredentials(for studentID: String) async {
         sessionGeneration = UUID()
-        await refreshCoordinator.accountChanged()
+        await invalidateSessionRequests()
         try? await credentialStore.removeCredentials(for: studentID)
         try? await sessionStore.clear()
         reauthenticationMessage = "保存的登录信息已失效，请重新登录"

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WidgetKit
 
@@ -67,6 +68,7 @@ final class HomeViewModel: ObservableObject {
     @Published private var currentWeekIsKnown = false
     @Published private var hasCourseList = false
     @Published private var isLoading = false
+    private var loadID = UUID()
     private var nextRefresh: Date?
     private var loadedSemester: Semester?
     private var isDemo = false
@@ -74,6 +76,7 @@ final class HomeViewModel: ObservableObject {
     private let repository: ScheduleRepository
     private let shortcutStore: ScheduleShortcutStore
     private let api: any CampusCoreAPI
+    private var observations = Set<AnyCancellable>()
     private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private let widgetStore: ScheduleWidgetSnapshotStore
@@ -94,16 +97,52 @@ final class HomeViewModel: ObservableObject {
         )
         self.api = api
         self.cache = cache
+        ScheduleSync.courses.updates.sink { [weak self] update in
+            guard let self, !isDemo, let semester = loadedSemester,
+                  semester == Semester.current(date: now()), update.key == ScheduleKey(cache, semester) else { return }
+            courses = update.value
+            hasCourseList = true
+            errorMessage = nil
+            nextRefresh = update.date.addingTimeInterval(needsScheduleData ? 15 : Self.automaticRefreshInterval)
+        }.store(in: &observations)
+        ScheduleSync.weeks.updates.sink { [weak self] update in
+            guard let self, !isDemo, let semester = loadedSemester,
+                  semester == Semester.current(date: now()), update.key == ScheduleKey(cache, semester) else { return }
+            let week = update.value.resolved(at: now())
+            currentWeekIsKnown = !week.isFallback
+            currentWeek = week.week
+            referenceDate = week.referenceDate
+            if hasCourseList && currentWeekIsKnown {
+                nextRefresh = update.date.addingTimeInterval(Self.automaticRefreshInterval)
+            }
+        }.store(in: &observations)
+    }
+
+    private var needsScheduleData: Bool {
+        !hasCourseList || (!currentWeekIsKnown && currentWeek < 20)
+    }
+
+    var nextCheckInterval: TimeInterval {
+        min(Self.foregroundCheckInterval, max(1, nextRefresh?.timeIntervalSince(now()) ?? Self.foregroundCheckInterval))
+    }
+
+    func recoverIfNeeded() async {
+        guard !isDemo, !isLoading, needsScheduleData else { return }
+        await load(demo: false)
     }
 
     func load(demo: Bool, refresh: Bool = false) async {
-        guard !isLoading else { return }
+        guard !isLoading || (refresh && !SessionRefreshCoordinator.isPassive) else { return }
+        let id = UUID()
+        loadID = id
         isLoading = true
         isDemo = demo
         nextRefresh = now().addingTimeInterval(Self.automaticRefreshInterval)
         defer {
-            isLoading = false
-            if Task.isCancelled && !hasCourseList { loadedSemester = nil }
+            if id == loadID {
+                isLoading = false
+                if Task.isCancelled && needsScheduleData { nextRefresh = now() }
+            }
         }
         if demo {
             hasCourseList = true
@@ -122,6 +161,7 @@ final class HomeViewModel: ObservableObject {
         }
         loadedSemester = semester
         let cached = await weekRepository.cached()
+        guard loadID == id, !Task.isCancelled else { return }
         if !cached.isFallback || !currentWeekIsKnown {
             currentWeekIsKnown = !cached.isFallback
             currentWeek = cached.week
@@ -131,7 +171,7 @@ final class HomeViewModel: ObservableObject {
         }
         do {
             let result = try await repository.load(semester: semester, policy: refresh ? .refresh : .cacheFirst, at: now())
-            guard !Task.isCancelled else { return }
+            guard loadID == id, !Task.isCancelled else { return }
             courses = result.courses
             hasCourseList = true
             errorMessage = result.source == .staleCache && !SessionRefreshCoordinator.isPassive
@@ -139,15 +179,16 @@ final class HomeViewModel: ObservableObject {
             // A valid cached week can populate the widget immediately. A slow
             // school request must not leave it empty when the app backgrounds.
             await publishWidgetIfWeekKnown()
+            guard loadID == id, courses == result.courses, !Task.isCancelled else { return }
             if result.needsWeekRefresh(known: currentWeekIsKnown),
                let position = try? await weekRepository.refresh(courseSource: result.source) {
-                guard !Task.isCancelled else { return }
+                guard loadID == id, !Task.isCancelled else { return }
                 currentWeekIsKnown = true
                 currentWeek = position.week
                 referenceDate = position.referenceDate
                 await publishWidgetIfWeekKnown()
             }
-            guard !Task.isCancelled else { return }
+            guard loadID == id, !Task.isCancelled, courses == result.courses else { return }
             try? await shortcutStore.record(
                 courses: result.courses, semester: semester,
                 currentWeek: currentWeekIsKnown ? currentWeek : nil,
@@ -156,11 +197,20 @@ final class HomeViewModel: ObservableObject {
             if currentWeekIsKnown && (result.source == .remote || cached.isFallback) {
                 await CourseReminderMaintenancePolicy.update(courses: courses, week: currentWeek)
             }
+        } catch is CancellationError {
+            // A manual refresh on the other tab may have superseded this read.
+            // Keep listening for its result even when cancellation is immediate.
+            if id == loadID && needsScheduleData { nextRefresh = now().addingTimeInterval(15) }
+            return
         } catch {
+            guard loadID == id else { return }
             errorMessage = error.localizedDescription
         }
-        // Reopening an empty timetable must neither re-fetch nor postpone the next attempt.
-        if let next = await ScheduleSync(cache: cache, semester: semester).nextAttempt() {
+        guard loadID == id else { return }
+        if needsScheduleData {
+            let sync = ScheduleSync(cache: cache, semester: semester, week: hasCourseList)
+            nextRefresh = await sync.nextAttempt(hasCache: false) ?? now().addingTimeInterval(15)
+        } else if let next = await ScheduleSync(cache: cache, semester: semester).nextAttempt() {
             nextRefresh = min(next, now().addingTimeInterval(Self.automaticRefreshInterval))
         } else if currentWeekIsKnown {
             let sync = try? await shortcutStore.load()
@@ -275,7 +325,7 @@ struct HomeView: View {
         self.onOpenSchedule = onOpenSchedule
         let userID: String
         if case let .authenticated(user) = appModel.sessionState { userID = user.studentID } else { userID = "guest" }
-        _model = StateObject(wrappedValue: HomeViewModel(api: appModel.campusAPI, userID: userID))
+        _model = StateObject(wrappedValue: HomeViewModel(api: appModel.campusAPI, userID: userID, store: appModel.scheduleStore))
         layoutStore = JSONStore(
             store: UserScopedStore(store: AppPersistence.migratingDefaults(), userID: userID),
             key: "home.widget-layout.v2"
@@ -331,6 +381,7 @@ struct HomeView: View {
             await weatherModel.start()
         }
         .retryOnReconnect {
+            await model.recoverIfNeeded()
             if effectiveShowWeatherOnHome { await weatherModel.recoverIfNeeded() }
         }
         .onChange(of: layout) { _, newValue in
@@ -344,7 +395,7 @@ struct HomeView: View {
                 async let schedule: Void = model.refreshOnEntry(demo: AppRuntime.isDemoSession)
                 async let weather: Void = refreshHomeWeatherIfNeeded()
                 _ = await (schedule, weather)
-                do { try await Task.sleep(for: .seconds(HomeViewModel.foregroundCheckInterval)) }
+                do { try await Task.sleep(for: .seconds(model.nextCheckInterval)) }
                 catch { return }
             }
         }
