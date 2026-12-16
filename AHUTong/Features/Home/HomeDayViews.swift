@@ -232,7 +232,6 @@ private struct HomeCourseTimelineIndicator: View {
 struct HomeTextWidgetCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
-    let isEditing: Bool
 
     var body: some View {
         Text(title)
@@ -241,7 +240,6 @@ struct HomeTextWidgetCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 16)
             .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
-            .rotationEffect(.degrees(isEditing ? -0.7 : 0))
     }
 }
 

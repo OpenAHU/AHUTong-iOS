@@ -295,6 +295,8 @@ struct HomeView: View {
     @State private var isEditing = false
     @State private var editFeedback = 0
     @State private var isRemoveTargeted = false
+    @State private var targetedSlot: Int?
+    @State private var draggedID: String?
     @State private var refreshAnimation = 0
     @AppStorage("home.request-edit") private var requestEdit = false
     @AppStorage("weather.show-on-home") private var showWeatherOnHome = false
@@ -336,39 +338,34 @@ struct HomeView: View {
     var body: some View {
         AndroidScreen {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 24) {
-                        atAGlance
-                        if !model.todayCourses.isEmpty { todayCourseList }
-                        if effectiveShowWeatherOnHome,
-                           effectiveWeatherHomeMode == .detailed,
-                           case let .loaded(snapshot) = weatherModel.state {
-                            NavigationLink(value: ToolItem.weather) {
-                                HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+                VStack(spacing: 0) {
+                    ScrollView {
+                        LazyVStack(spacing: 24) {
+                            if !isEditing {
+                                overview
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("home.weather")
+                            homeWidgetLayout.id("home.payment-code")
                         }
-                        homeWidgetLayout.id("home.payment-code")
+                        .padding(.top, isEditing ? 12 : 0)
+                        .padding(.bottom, 16)
                     }
-                    .padding(.bottom, isEditing ? 420 : 16)
-                }
-                .refreshable {
-                    refreshAnimation += 1
-                    NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
-                    async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
-                    async let weather: Void = weatherModel.refresh()
-                    _ = await (schedule, weather)
-                }
-                .scrollIndicators(.hidden)
-                .onLongPressGesture { beginEditing() }
-                .overlay(alignment: .bottom) {
-                    if isEditing { widgetLibrary }
-                }
-                .task(id: paymentCodeRequestID) {
-                    guard paymentCodeRequestID != nil else { return }
-                    await Task.yield()
-                    proxy.scrollTo("home.payment-code", anchor: .top)
+                    .refreshable {
+                        refreshAnimation += 1
+                        NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
+                        async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
+                        async let weather: Void = weatherModel.refresh()
+                        _ = await (schedule, weather)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onLongPressGesture { beginEditing() }
+                    .task(id: paymentCodeRequestID) {
+                        guard paymentCodeRequestID != nil else { return }
+                        await Task.yield()
+                        proxy.scrollTo("home.payment-code", anchor: .top)
+                    }
+                    if isEditing {
+                        widgetLibrary.transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -409,6 +406,20 @@ struct HomeView: View {
 
     private func refreshHomeWeatherIfNeeded() async {
         if effectiveShowWeatherOnHome { await weatherModel.refreshIfNeeded() }
+    }
+
+    @ViewBuilder private var overview: some View {
+        atAGlance
+        if !model.todayCourses.isEmpty { todayCourseList }
+        if effectiveShowWeatherOnHome,
+           effectiveWeatherHomeMode == .detailed,
+           case let .loaded(snapshot) = weatherModel.state {
+            NavigationLink(value: ToolItem.weather) {
+                HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.weather")
+        }
     }
 
     private var atAGlance: some View {
@@ -472,43 +483,67 @@ struct HomeView: View {
         .padding(.horizontal, 16)
     }
 
-    @ViewBuilder
+    private var editAnimation: Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.28)
+    }
+
     private func homeSlot(index: Int, height: CGFloat) -> some View {
-        if let id = layout.slots[index], let tool = ToolItem.allCases.first(where: { $0.homeID == id }) {
-            homeToolCard(tool, height: height)
-                .onDrag { startDragging(tool) }
-                .dropDestination(for: String.self) { items, _ in
-                    guard let id = items.first else { return false }
-                    return placeTool(id, at: index)
-                }
-                .overlay(alignment: .topTrailing) {
-                    if isEditing {
-                        Button(role: .destructive) { removeTool(tool.homeID) } label: {
-                            Image(systemName: "minus.circle.fill")
-                                .font(.title2)
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .red)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("从首页移除\(tool.title)")
-                        .accessibilityIdentifier("home.widget-remove.\(tool.homeID)")
-                        .offset(x: 12, y: -14)
+        let tool = ToolItem.allCases.first { $0.homeID == layout.slots[index] }
+        let targeted = targetedSlot == index
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return Group {
+            if let tool {
+                homeToolCard(tool, height: height)
+                    .onDrag { startDragging(tool) }
+            } else if isEditing {
+                shape.fill(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.6))
+                    .overlay { shape.strokeBorder(.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [7, 5])) }
+                    .overlay {
+                        Label(targeted ? "松开添加" : "拖到这里", systemImage: targeted ? "plus.circle.fill" : "plus")
+                            .font(.subheadline.weight(.medium))
                     }
+                    .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("空白小工具槽位 \(index + 1)")
+                    .accessibilityIdentifier("home.widget-slot.\(index)")
+            }
+        }
+        .overlay {
+            if targeted {
+                shape.fill(.tint.opacity(0.18))
+                    .overlay { shape.strokeBorder(.tint, lineWidth: 2) }
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: targeted)
+        .dropDestination(for: String.self) { items, _ in
+            targetedSlot = nil
+            guard isEditing, let id = items.first else { return false }
+            return placeTool(id, at: index)
+        } isTargeted: { active in
+            if active, let draggedID, layout.slots[index] != draggedID,
+               tool == nil || layout.slots.contains(draggedID) {
+                targetedSlot = index
+            } else if targetedSlot == index {
+                targetedSlot = nil
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isEditing, let tool {
+                Button(role: .destructive) { removeTool(tool.homeID) } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
-        } else if isEditing {
-            RoundedRectangle(cornerRadius: 24)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [8, 6]))
-                .foregroundStyle(.secondary)
-                .overlay { Text("拖到这里").font(.caption) }
-                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-                .dropDestination(for: String.self) { items, _ in
-                    guard let id = items.first else { return false }
-                    return placeTool(id, at: index)
-                }
-                .accessibilityLabel("空白小工具槽位 \(index + 1)")
-                .accessibilityIdentifier("home.widget-slot.\(index)")
+                .buttonStyle(.plain)
+                .accessibilityLabel("从首页移除\(tool.title)")
+                .accessibilityIdentifier("home.widget-remove.\(tool.homeID)")
+                .offset(x: 10, y: -11)
+            }
         }
     }
 
@@ -516,7 +551,7 @@ struct HomeView: View {
         // Cancellation animates back to this source. Keep its identity stable
         // when a long press enters editing while the system is lifting it.
         NavigationLink(value: tool) {
-            HomeTextWidgetCard(title: tool.title, isEditing: isEditing)
+            HomeTextWidgetCard(title: tool.title)
         }
         .buttonStyle(PressFeedbackStyle(cornerRadius: 24))
         .disabled(isEditing)
@@ -529,19 +564,19 @@ struct HomeView: View {
 
     private func beginEditing() {
         guard !isEditing else { return }
-        isEditing = true
+        withAnimation(editAnimation) { isEditing = true }
         editFeedback += 1
     }
 
     private func startDragging(_ tool: ToolItem) -> NSItemProvider {
-        isEditing = true
-        editFeedback += 1
+        draggedID = tool.homeID
+        beginEditing()
         return NSItemProvider(object: tool.homeID as NSString)
     }
 
     private func placeTool(_ id: String, at index: Int) -> Bool {
         let previous = layout
-        layout.place(id, at: index)
+        withAnimation(editAnimation) { layout.place(id, at: index) }
         guard layout != previous else { return false }
         editFeedback += 1
         return true
@@ -550,7 +585,7 @@ struct HomeView: View {
     @discardableResult
     private func removeTool(_ id: String) -> Bool {
         guard let index = layout.slots.firstIndex(of: id) else { return false }
-        layout.remove(at: index)
+        withAnimation(editAnimation) { layout.remove(at: index) }
         editFeedback += 1
         return true
     }
@@ -590,17 +625,26 @@ struct HomeView: View {
 
     private var widgetLibrary: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Capsule().fill(.secondary).frame(width: 42, height: 4).frame(maxWidth: .infinity)
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("添加小工具").font(.title3.bold())
                         .accessibilityIdentifier("home.widget-library")
-                    Text("拖动排序，点减号或拖到移除区即可移除。")
+                    Text(layout.slots.contains(nil) ? "轻点添加，或拖到空位。拖动已添加的工具可换位。" : "已放满，移除小工具后可继续添加。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("完成") { isEditing = false }
-                    .accessibilityIdentifier("home.widget-edit.done")
+                Button("完成") {
+                    targetedSlot = nil
+                    draggedID = nil
+                    isRemoveTargeted = false
+                    withAnimation(editAnimation) { isEditing = false }
+                }
+                .fontWeight(.medium)
+                .foregroundStyle(.primary)
+                .fixedSize()
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("home.widget-edit.done")
             }
             Label("拖到这里移除", systemImage: "trash")
                 .font(.subheadline.weight(.medium))
@@ -612,7 +656,9 @@ struct HomeView: View {
                 .dropDestination(for: String.self) { items, _ in
                     guard let id = items.first else { return false }
                     return removeTool(id)
-                } isTargeted: { isRemoveTargeted = $0 }
+                } isTargeted: { active in
+                    isRemoveTargeted = active && draggedID.map { layout.slots.contains($0) } == true
+                }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("home.widget-remove-target")
                 .accessibilityHint("仅从首页移除，小工具页仍可使用")
@@ -620,11 +666,18 @@ struct HomeView: View {
                 HStack(spacing: 8) {
                     ForEach(ToolItem.allCases.filter { !layout.slots.contains($0.homeID) }) { tool in
                         Button {
-                            layout.add(tool.homeID)
+                            withAnimation(editAnimation) { layout.add(tool.homeID) }
                             editFeedback += 1
                         } label: { HomeWidgetCard(tool: tool) }
                             .buttonStyle(PressFeedbackStyle(cornerRadius: 18))
-                            .onDrag { startDragging(tool) }
+                            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .onDrag { startDragging(tool) } preview: {
+                                ToolIcon(tool: tool)
+                                    .font(.system(size: 26, weight: .medium))
+                                    .frame(width: 52, height: 52)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            }
                             .disabled(!layout.slots.contains(nil))
                             .accessibilityLabel("添加\(tool.title)")
                             .accessibilityIdentifier("home.widget-add.\(tool.homeID)")
@@ -636,7 +689,7 @@ struct HomeView: View {
         .padding(16)
         .componentSurface(32, fill: AndroidParityPalette.raisedSurface(colorScheme))
         .padding(.horizontal, 12)
-        .padding(.bottom, 88)
+        .padding(.bottom, 8)
     }
 
     private func loadLayout() async {
