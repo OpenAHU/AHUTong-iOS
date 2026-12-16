@@ -207,11 +207,11 @@ private struct ShortcutsGuideView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     AndroidHeader(title: "Siri 与快捷指令")
-                    Text("打开付款码、扫一扫，或查询某天的课表。")
+                    Text("打开付款码、扫一扫，或查询某天的课表")
                         .foregroundStyle(.secondary)
                     AndroidCard {
                         VStack(alignment: .leading, spacing: 12) {
-                            Label("先允许 Siri 调用", systemImage: "mic").font(.headline)
+                            Label("允许 Siri 调用", systemImage: "mic").font(.headline)
                             Text("在系统设置中开启 Siri，并在“安大通”的“Siri”或“Apple 智能与 Siri”中，打开“与 Siri 请求搭配使用”（若有）。")
                                 .font(.subheadline).foregroundStyle(.secondary)
                             Button("前往系统设置") {
@@ -454,7 +454,7 @@ private struct AndroidPreferencesView: View {
                     }
                     .buttonStyle(PressFeedbackStyle())
                 } header: { Text("通知增强") } footer: {
-                    Text("打开 App 或刷新课表时更新。课中不显示；后台运行受限时会提前结束。")
+                    Text("打开 App 或刷新课表时更新")
                 }
             }
 
@@ -469,7 +469,7 @@ private struct AndroidPreferencesView: View {
                 .accessibilityValue(appearance.title)
                 .accessibilityIdentifier("preferences.appearance")
                 if #available(iOS 26, *) {
-                    preferenceToggle(title: "组件优化", detail: "为卡片、按钮和列表使用液态玻璃",
+                    preferenceToggle(title: "组件优化", detail: "使用更激进的液态玻璃效果",
                                      isOn: $componentOptimization, identifier: "preferences.component-optimization")
                 }
                 NavigationLink { BackgroundSettingsView() } label: {
@@ -646,7 +646,7 @@ enum IOSLicenseCatalog {
             name: "AHUTong Rust SDK",
             author: "OpenAHU contributors",
             url: URL(string: "https://github.com/OpenAHU/AHUTong-sdk")!,
-            license: "源码仓库尚未声明独立许可证",
+            license: "GPL-3.0",
             bundledDocuments: []
         ),
         IOSLicenseEntry(
