@@ -1,15 +1,11 @@
 import SwiftUI
 
-/// One glass surface, sized by the real controls (a single circle or a capsule).
 struct RefreshToolbar<Controls: View>: ToolbarContent {
     private let title: LocalizedStringKey
     private let disabled: Bool
     private let action: @MainActor () async -> Void
     private let controls: (RefreshTrigger) -> Controls
     @State private var animation: RefreshAnimation?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
-    @Environment(\.colorScheme) private var colorScheme
 
     init(_ title: LocalizedStringKey, disabled: Bool = false,
          action: @escaping @MainActor () async -> Void,
@@ -18,6 +14,39 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
         self.disabled = disabled
         self.action = action
         self.controls = controls
+    }
+
+    var body: some ToolbarContent {
+        ToolActionToolbar(animation: animation) {
+            controls(RefreshTrigger(title: title, disabled: disabled, busy: animation?.isRunning == true, action: refresh))
+        }
+    }
+
+    private func refresh() {
+        guard animation?.isRunning != true, !disabled else { return }
+        animation = RefreshAnimation(start: .now)
+        Task { @MainActor in
+            await action()
+            let completion = Date.now
+            animation?.completion = completion
+            try? await Task.sleep(for: .seconds(RefreshAnimation.finishDuration))
+            // A new tap can start another request during the fade.
+            if animation?.completion == completion { animation = nil }
+        }
+    }
+}
+
+/// Native glass capsule shared by tool screens, with an optional refresh outline.
+struct ToolActionToolbar<Controls: View>: ToolbarContent {
+    private let controls: Controls
+    private let animation: RefreshAnimation?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var theme = AndroidThemeColor.defaultValue
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(animation: RefreshAnimation? = nil, @ViewBuilder controls: () -> Controls) {
+        self.animation = animation
+        self.controls = controls()
     }
 
     var body: some ToolbarContent {
@@ -43,7 +72,7 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
 
     private var buttons: some View {
         HStack(spacing: 0) {
-            controls(RefreshTrigger(title: title, disabled: disabled, busy: animation?.isRunning == true, action: refresh))
+            controls
         }
         .labelStyle(.iconOnly)
         .buttonStyle(ToolbarIconStyle())
@@ -57,19 +86,6 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
                 .foregroundStyle(accent)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-        }
-    }
-
-    private func refresh() {
-        guard animation?.isRunning != true, !disabled else { return }
-        animation = RefreshAnimation(start: .now)
-        Task { @MainActor in
-            await action()
-            let completion = Date.now
-            animation?.completion = completion
-            try? await Task.sleep(for: .seconds(RefreshAnimation.finishDuration))
-            // A new tap can start another request during the fade.
-            if animation?.completion == completion { animation = nil }
         }
     }
 }

@@ -243,7 +243,7 @@ struct RootView: View {
     @ToolbarContentBuilder
     private func rootToolbar(for tab: AppTab) -> some ToolbarContent {
         if tab == .tools, selectedTab == .tools, toolsPath.isEmpty {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
                     .accessibilityIdentifier("tools.scan")
                 Button("编辑首页", systemImage: "square.grid.2x2") {
