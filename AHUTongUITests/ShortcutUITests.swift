@@ -26,7 +26,7 @@ final class ShortcutUITests: XCTestCase {
         XCTAssertEqual(shortcutCell.frame.width, privacyCell.frame.width, accuracy: 1)
         attachScreenshot(app, "preferences-shortcuts-card-alignment")
         entry.tap()
-        XCTAssertTrue(app.staticTexts["先允许 Siri 调用"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["允许 Siri 调用"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["shortcuts.siri-settings"].exists)
         XCTAssertTrue(app.buttons["shortcuts.open"].label.contains("安大通"))
         attachScreenshot(app, "preferences-shortcuts-permission")

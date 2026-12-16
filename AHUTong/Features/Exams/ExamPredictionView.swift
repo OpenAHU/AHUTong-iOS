@@ -115,14 +115,14 @@ struct ExamPredictionView: View {
                         }
                     }
                 } header: {
-                    Text("按教室占用记录推算，考试时间、考场及座位以教务公布为准。")
+                    Text("按教室占用推算，具体考试时间及考场以公布为准")
                         .textCase(nil)
                 } footer: {
                     VStack(alignment: .leading, spacing: 5) {
                         if let start = saved.feed.window?.start, let end = saved.feed.window?.end {
                             Text("覆盖日期 \(start) 至 \(end)")
                         }
-                        if saved.feed.complete != true { Text("部分日期的数据暂缺，可能有遗漏。") }
+                        if saved.feed.complete != true { Text("部分日期的数据暂缺，可能有遗漏") }
                         if let generated = saved.feed.generatedAt, let date = ISO8601DateFormatter().date(from: generated) {
                             Text("数据更新于 \(date.formatted(date: .abbreviated, time: .shortened))")
                         } else {
