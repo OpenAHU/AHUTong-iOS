@@ -274,6 +274,16 @@ private final class YCardReadOnlyNoRedirectDelegate:
     }
 }
 
+enum YCardSessionExpiry {
+    static func isExpired(_ response: HTTPURLResponse, data: Data) -> Bool {
+        if CampusSessionExpiryDetector.isExpired(response: response, data: data) { return true }
+        guard (200..<300).contains(response.statusCode),
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        let code = body["code"] as? Int ?? (body["code"] as? String).flatMap(Int.init)
+        return code == 401 || code == 403
+    }
+}
+
 actor YCardReadOnlyClient {
     private static let origin = URL(string: "https://ycard.ahu.edu.cn")!
 
@@ -349,7 +359,7 @@ actor YCardReadOnlyClient {
         mayRefreshSession: Bool
     ) async throws -> Data {
         try await prepareCredentialsIfNeeded()
-        let revision = await refreshCoordinator.revision()
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         let request = try Self.makeRequest(
             endpoint,
             queryItems: queryItems,
@@ -368,17 +378,14 @@ actor YCardReadOnlyClient {
         guard let response = rawResponse as? HTTPURLResponse else {
             throw YCardReadOnlyError.invalidResponse
         }
-        let businessCode = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? Int
-        if businessCode == 401 || businessCode == 403
-            || CampusSessionExpiryDetector.isExpired(response: response, data: data)
-            || (300..<400).contains(response.statusCode) {
+        if YCardSessionExpiry.isExpired(response, data: data) || (300..<400).contains(response.statusCode) {
             clearCredentials()
             guard mayRefreshSession else {
                 throw YCardReadOnlyError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .academic)
+                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .campusCard)
                 }
             } catch let error as CampusCoreError
                 where error == .credentialsUnavailable
@@ -398,10 +405,6 @@ actor YCardReadOnlyClient {
         guard response.url == request.url else {
             clearCredentials()
             throw YCardReadOnlyError.invalidResponse
-        }
-        if response.statusCode == 401 || response.statusCode == 403 {
-            clearCredentials()
-            throw YCardReadOnlyError.credentialsUnavailable
         }
         captureResponseCookies(response, requestURL: request.url)
         guard (200..<300).contains(response.statusCode), !data.isEmpty else {

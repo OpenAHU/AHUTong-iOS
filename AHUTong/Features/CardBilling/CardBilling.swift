@@ -14,6 +14,28 @@ struct CardBill: Decodable, Equatable, Identifiable, Sendable {
     let effectdateStr: String?
     let jndatetimeStr: String?
     let locationName: String?
+    let isRefund: RefundFlag?
+
+    struct RefundFlag: Decodable, Equatable, Sendable {
+        let excluded: Bool
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let flag = try? value.decode(Bool.self) { excluded = flag }
+            else if let code = try? value.decode(Int.self) { excluded = code != 0 }
+            else { excluded = !["0", "false"].contains((try? value.decode(String.self))?.lowercased() ?? "") }
+        }
+    }
+
+    var isPostedRecharge: Bool {
+        guard typeFrom == "1", tranamt > 0, isRefund?.excluded != true else { return false }
+        let labels = [turnoverType, consumeTypeName, resume, toMerchant, remark].compactMap { $0 }
+        guard !labels.contains(where: { label in
+            ["退款", "退回", "撤销", "冲正", "失败"].contains(where: label.contains)
+        }) else { return false }
+        let rechargeTypes: Set<String> = ["充值", "校园卡充值", "银行卡充值", "银行转账充值", "招商银行充值", "农业银行充值"]
+        return [turnoverType, consumeTypeName].compactMap { $0 }.contains { rechargeTypes.contains($0) }
+    }
+
     var id: String { orderId }
     var isExpense: Bool { typeFrom != "1" }
     var merchant: String { [toMerchant, resume, turnoverType].compactMap { $0 }.first { !$0.isEmpty } ?? "校园卡交易" }
@@ -80,13 +102,17 @@ enum CardBillingContract {
     }
     static func decode<T: Decodable & Sendable>(_ type: T.Type, data: Data) throws -> T {
         let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
-        guard envelope.code == 200, let value = envelope.data else {
+        guard envelope.code == 200, envelope.success != false, let value = envelope.data else {
             if envelope.code == 401 || envelope.code == 403 { throw YCardReadOnlyError.credentialsUnavailable }
             throw YCardReadOnlyError.server
         }
         return value
     }
-    private struct Envelope<T: Decodable & Sendable>: Decodable { let code: Int; let data: T? }
+    private struct Envelope<T: Decodable & Sendable>: Decodable {
+        let code: Int
+        let success: Bool?
+        let data: T?
+    }
 }
 
 protocol CardBillingRemote: Sendable {

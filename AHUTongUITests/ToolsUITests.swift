@@ -276,6 +276,7 @@ final class ToolsUITests: XCTestCase {
         XCTAssertTrue(prediction.waitForExistence(timeout: 4))
         XCTAssertTrue(refresh.isHittable)
         XCTAssertEqual(prediction.frame.width, refresh.frame.width, accuracy: 1)
+        XCTAssertEqual(refresh.frame.midX - prediction.frame.midX, 44, accuracy: 1)
         XCTAssertEqual(prediction.frame.midY, refresh.frame.midY, accuracy: 1)
         XCTAssertFalse(app.staticTexts["exams.prediction-hint"].exists)
         capture(app, name: "prediction-entry")

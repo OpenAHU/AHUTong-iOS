@@ -22,7 +22,10 @@ final class StudentMailUITests: XCTestCase {
         mail.tap()
         let unread = app.switches["mail.unread-only"]
         XCTAssertTrue(unread.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["mail.compose"].isHittable)
+        let compose = app.buttons["mail.compose"]
+        let folders = app.buttons["mail.folders"]
+        XCTAssertTrue(compose.isHittable && folders.isHittable)
+        XCTAssertEqual(compose.frame.midX - folders.frame.midX, 44, accuracy: 1)
         app.buttons["mail.message.fixture-unread"].tap()
         XCTAssertTrue(app.staticTexts["mail.detail.body"].waitForExistence(timeout: 5))
         capture(app, "student-mail-native-detail")

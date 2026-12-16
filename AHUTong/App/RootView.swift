@@ -43,7 +43,10 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
-    #if !AHUTONG_TESTFLIGHT
+    #if AHUTONG_TESTFLIGHT
+    @StateObject private var updateMonitor = TestFlightUpdateMonitor()
+    @State private var updatePrompt: TestFlightUpdate?
+    #else
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
     #endif
@@ -95,6 +98,10 @@ struct RootView: View {
                                     ToolDestination(tool: tool, appModel: appModel)
                                 }
                                 .toolbar { rootToolbar(for: tab) }
+                                .task(id: selectedTab == tab && canPresentUpdate) {
+                                    guard selectedTab == tab, canPresentUpdate else { return }
+                                    await checkForUpdate()
+                                }
                         }
                         .tabItem {
                             Label {
@@ -129,23 +136,18 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
-        #if !AHUTONG_TESTFLIGHT
-        .task(id: canPresentUpdate) {
-            guard canPresentUpdate else { return }
-            await updateMonitor.check()
-            guard canPresentUpdate, !Task.isCancelled, let update = updateMonitor.available else { return }
-            updatePrompt = update
-            updateMonitor.markPresented(update)
-        }
         .alert("有可用更新", isPresented: Binding(
             get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }
         )) {
             if let update = updatePrompt {
+                #if AHUTONG_TESTFLIGHT
+                Button("前往 TestFlight") { openURL(update.destination) }
+                #else
                 Button("查看下载") { openURL(update.destination) }
+                #endif
             }
-            Button("稍后", role: .cancel) { updatePrompt = nil }
+            Button("暂不更新", role: .cancel) { updatePrompt = nil }
         } message: { Text(updatePrompt?.message ?? "") }
-        #endif
         .onChange(of: onboardingModel.consent) { _, consent in
             if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
@@ -218,8 +220,19 @@ struct RootView: View {
         }
     }
 
-    #if !AHUTONG_TESTFLIGHT
+    // The tab root's task is cancelled when a destination (including payment) covers it.
+    private func checkForUpdate() async {
+        await updateMonitor.check()
+        guard canPresentUpdate, !Task.isCancelled, updatePrompt == nil,
+              let update = updateMonitor.available else { return }
+        updatePrompt = update
+        updateMonitor.markPresented(update)
+    }
+
     private var canPresentUpdate: Bool {
+        #if AHUTONG_TESTFLIGHT
+        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
+        #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
               paymentCodeRequestID == nil, homePath.isEmpty, schedulePath.isEmpty,
@@ -229,7 +242,6 @@ struct RootView: View {
         case .loading, .signedOut: return false
         }
     }
-    #endif
 
     private var tabSelection: Binding<AppTab> {
         Binding(get: { selectedTab }, set: { tab in
@@ -243,7 +255,7 @@ struct RootView: View {
     @ToolbarContentBuilder
     private func rootToolbar(for tab: AppTab) -> some ToolbarContent {
         if tab == .tools, selectedTab == .tools, toolsPath.isEmpty {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
                     .accessibilityIdentifier("tools.scan")
                 Button("编辑首页", systemImage: "square.grid.2x2") {

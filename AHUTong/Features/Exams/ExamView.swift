@@ -225,10 +225,10 @@ struct ExamView: View {
                 await model.load(demo: isDemo)
             }) { refresh in
                 Button { showsPredictions = true } label: {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 15, weight: .medium))
-                        .accessibilityLabel("考试预测")
+                    // Center the calendar and its trailing clock badge together.
+                    Image(systemName: "calendar.badge.clock").offset(x: -2)
                 }
+                .accessibilityLabel("考试预测")
                 .accessibilityIdentifier("exams.prediction")
                 refresh.accessibilityIdentifier("exams.refresh")
             }

@@ -45,7 +45,10 @@ final class CampusLifeUITests: XCTestCase {
         let period = app.segmentedControls["canteen.period"]
         XCTAssertTrue(period.waitForExistence(timeout: 5))
         let refresh = app.buttons["canteen.refresh"]
+        let draw = app.buttons["canteen.draw"]
         XCTAssertTrue(refresh.isHittable)
+        XCTAssertEqual(draw.frame.midX - app.buttons["canteen.my-records"].frame.midX, 44, accuracy: 1)
+        XCTAssertEqual(refresh.frame.midX - draw.frame.midX, 44, accuracy: 1)
         refresh.tap()
         let animation = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         animation.name = "canteen-refresh-outline"

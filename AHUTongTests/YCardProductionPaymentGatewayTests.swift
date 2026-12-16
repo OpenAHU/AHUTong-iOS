@@ -71,7 +71,7 @@ final class YCardProductionPaymentSigningTests: XCTestCase {
     func testCardBankBodyKeepsSynAccessSourceOutsideAndroidSignature() throws {
         let form = try signer().cardBankSubmit(orderID: "ORDER-FIXED-01", channel: .agricultural)
         XCTAssertEqual(form.fields.map(\.name), [
-            "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
+            "opAppId", "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
             "userAgent", "APP_ID", "TIMESTAMP", "SIGN_TYPE", "NONCE", "SIGN",
             "synAccessSource"
         ])
@@ -385,8 +385,8 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         YCardProductionTestURLProtocol.handler = { request, index in
             try response(
                 request,
-                status: index == 1 ? 401 : 200,
-                json: index == 1 ? "" : #"{"code":200,"success":true,"data":{"card":[]}}"#
+                status: 200,
+                json: index == 1 ? #"{"code":"401"}"# : #"{"code":200,"success":true,"data":{"card":[]}}"#
             )
         }
 
@@ -396,8 +396,8 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         )
 
         XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 2)
-        let refreshCount = await api.refreshCount()
-        XCTAssertEqual(refreshCount, 1)
+        let refreshes = await api.refreshes
+        XCTAssertEqual(refreshes, [.campusCard])
     }
 
     func testOrderCreationPostIsNeverRepeatedAfterSessionRefresh() async throws {
@@ -430,8 +430,8 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         }
 
         XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 1)
-        let refreshCount = await api.refreshCount()
-        XCTAssertEqual(refreshCount, 1)
+        let refreshes = await api.refreshes
+        XCTAssertEqual(refreshes, [.campusCard])
     }
 
     func testCMBResumesOnlyTheSavedChannelAndNeverRepeatsFinalSubmission() async throws {
@@ -1193,6 +1193,30 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 11)
     }
 
+    func testRecoveredBankOrderRequiresAnExactPostedRechargeAndOnlyReadsBills() async throws {
+        YCardProductionTestURLProtocol.handler = { request, index in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/berserker-search/search/personal/turnover")
+            let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertTrue(query?.contains { $0.name == "timeFrom" } == true)
+            let id = index == 1 ? "OTHER" : "CARD-123"
+            let direction = index == 2 ? "2" : "1"
+            let kind = index == 3 ? "退款" : "充值"
+            let refund = index == 4 ? "1" : "0"
+            return try response(request, json: """
+            {"code":200,"data":{"records":[{"orderId":"\(id)","typeFrom":"\(direction)","tranamt":1000,"toMerchant":"校园卡充值","turnoverType":"\(kind)","isRefund":"\(refund)"}]}}
+            """)
+        }
+        let gateway = makeGateway()
+        for _ in 1...4 {
+            let result = try await gateway.status(orderID: "CARD-123", feature: .cardRecharge, method: .chinaMerchantsBank)
+            guard case .unknown = result else { return XCTFail("Unrelated bills must not unlock a pending order") }
+        }
+        let posted = try await gateway.status(orderID: "CARD-123", feature: .cardRecharge, method: .chinaMerchantsBank)
+        assertConfirmed(posted)
+        XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 5)
+    }
+
     func testFreshGatewayStatusFailsClosedWithoutReplayingAnyPaymentRequest() async throws {
         let gateway = makeGateway()
         let status = try await gateway.status(
@@ -1730,7 +1754,7 @@ private final class YCardProductionLockedBox<Value>: @unchecked Sendable {
 }
 
 private actor YCardProductionCampusAPIStub: CampusCoreAPI {
-    private var refreshes = 0
+    private(set) var refreshes: [CampusSessionScope] = []
     func initialize(cookiesJSON: String) { }
     func login(studentID: String, password: String) throws -> User {
         throw CampusCoreError.invalidResponse
@@ -1744,6 +1768,5 @@ private actor YCardProductionCampusAPIStub: CampusCoreAPI {
     func cardBalance() throws -> Double { throw CampusCoreError.invalidResponse }
     func cardQRCode() throws -> String { throw CampusCoreError.invalidResponse }
     func cardAccessToken() -> String { "fixture-token" }
-    func refreshSession(scope: CampusSessionScope) { refreshes += 1 }
-    func refreshCount() -> Int { refreshes }
+    func refreshSession(scope: CampusSessionScope) { refreshes.append(scope) }
 }

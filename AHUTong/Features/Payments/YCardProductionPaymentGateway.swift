@@ -123,6 +123,7 @@ struct YCardProductionPaymentSigner: Sendable {
         ] + signedBusiness
         let signature = Self.signature(for: signingFields)
         let body = [
+            YCardPaymentFormField("opAppId", ""),
             YCardPaymentFormField("paytypeid", channel.rawValue),
             YCardPaymentFormField("paytype", channel.payType),
             YCardPaymentFormField("paystep", "2"),
@@ -667,11 +668,12 @@ enum YCardProductionPaymentRequestPolicy {
             try requireSignedMetadata(form)
         case let .cardBankSubmit(channel):
             try require(form, keys: [
-                "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
+                "opAppId", "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
                 "userAgent", "APP_ID", "TIMESTAMP", "SIGN_TYPE", "NONCE", "SIGN",
                 "synAccessSource"
             ])
-            guard form["paytypeid"] == channel.rawValue,
+            guard form["opAppId"] == "",
+                  form["paytypeid"] == channel.rawValue,
                   form["paytype"] == channel.payType,
                   form["paystep"] == "2",
                   form["userAgent"] == "h5",
@@ -960,7 +962,7 @@ actor YCardProductionPaymentClient {
             try authorizeDebitTransport()
         }
         try await prepareCredentialsIfNeeded()
-        let revision = await refreshCoordinator.revision()
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         let resolvedQuery: [URLQueryItem]
         if operation == .networkWarmUp {
             guard let accessToken else { throw YCardProductionPaymentError.credentialsUnavailable }
@@ -1004,14 +1006,14 @@ actor YCardProductionPaymentClient {
               let responseURL = response.url else {
             throw YCardProductionPaymentError.invalidResponse
         }
-        if CampusSessionExpiryDetector.isExpired(response: response, data: data) {
+        if YCardSessionExpiry.isExpired(response, data: data) {
             clearCredentials()
             guard mayRefreshSession else {
                 throw YCardProductionPaymentError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .academic)
+                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .campusCard)
                 }
             } catch {
                 throw YCardProductionPaymentError.credentialsUnavailable
@@ -1030,10 +1032,6 @@ actor YCardProductionPaymentClient {
         }
         guard responseURL == request.url else {
             throw YCardProductionPaymentError.invalidResponse
-        }
-        if response.statusCode == 401 || response.statusCode == 403 {
-            clearCredentials()
-            throw YCardProductionPaymentError.credentialsUnavailable
         }
         captureResponseCookies(response, requestURL: responseURL)
         let accepted = (200..<300).contains(response.statusCode)
@@ -1055,6 +1053,24 @@ actor YCardProductionPaymentClient {
             responseURL: responseURL,
             location: Self.validatedLocation(response, relativeTo: responseURL)
         )
+    }
+
+    /// A positive balance change alone cannot establish which order was paid.
+    func hasPostedRecharge(orderID: String) async throws -> Bool {
+        let reader = YCardReadOnlyClient(
+            campusAPI: campusAPI, configuration: session.configuration, refreshCoordinator: refreshCoordinator
+        )
+        // Without an explicit interval the bill service only returns the current month.
+        let now = Date()
+        let start = ScheduleCalendar.campus.date(byAdding: .month, value: -2, to: now) ?? now
+        let range = CardBillRange(from: CardBillRange.month(containing: start).from,
+                                  to: CardBillRange.month(containing: now).to)
+        let data = try await reader.request(
+            .billPage, queryItems: CardBillingContract.query(page: 1, size: 100, range: range, type: "1")
+        )
+        let page = try CardBillingContract.decode(CardBillPage.self, data: data)
+        let matches = (page.records ?? []).filter { $0.orderId == orderID }
+        return matches.count == 1 && matches[0].isPostedRecharge
     }
 
     func clearCredentials() {
@@ -1805,20 +1821,32 @@ actor YCardProductionPaymentGateway: PaymentGateway {
         feature: PaymentFeature,
         method: PaymentMethod
     ) async throws -> PaymentOrderStatus {
+        if let record = orders[orderID] {
+            guard record.feature == feature, record.method == method else {
+                throw PaymentGatewayError.featureMismatch
+            }
+            if let status = record.terminalStatus {
+                switch status {
+                case .confirmed, .rejected: return status
+                case .unknown, .pending: break
+                }
+            }
+        }
+        if feature == .cardRecharge, YCardBankChannel(method: method) != nil {
+            guard PendingPayment.isValidOrderID(orderID) else { throw PaymentGatewayError.invalidResponse }
+            guard try await client.hasPostedRecharge(orderID: orderID) else {
+                return .unknown("暂未查到这笔充值，请稍后核验，勿重复支付")
+            }
+            let result = PaymentOrderStatus.confirmed("校园卡账单已确认入账")
+            orders[orderID]?.terminalStatus = result
+            return result
+        }
         guard let record = orders[orderID] else {
             return .unknown("本机已恢复待处理订单，但学校未提供可安全重放的订单查询接口")
         }
-        guard record.feature == feature, record.method == method else {
-            throw PaymentGatewayError.featureMismatch
-        }
         if let terminalStatus = record.terminalStatus {
-            switch terminalStatus {
-            case .confirmed, .rejected:
-                return terminalStatus
-            case .pending, .unknown:
-                try? await refreshBalance(for: record)
-                return terminalStatus
-            }
+            try? await refreshBalance(for: record)
+            return terminalStatus
         }
         if method == .alipay {
             return .unknown("请在支付宝中核验充值结果")

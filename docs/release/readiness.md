@@ -9,6 +9,14 @@
 - 从免登录版升级前，建议先在课表设置导出 JSON。校园版的体验账户可在课表设置中导入本学期或下学期的课表。
 - 对外分发时如实更新测试说明、账号访问方式和加密信息。重大功能更新按 [Apple 审核指南第 2.2 条](https://developer.apple.com/cn/app-store/review/guidelines/#beta-testing) 提交 TestFlight App 审核。
 
+### 让旧版提示更新
+
+外测组确认可安装后，将[版本清单模板](testflight.example.json)中的 `version` 和 `build` 改为实际对外开放的版本号与整数构建号，`joinCode` 填入该组 Apple 公开链接 `https://testflight.apple.com/join/` 后的 8 位代码。仅使用可公开的外测组，不在清单中放置私密邀请或密钥。空代码会停用提示。
+
+将文件作为官网静态资源 `public/ahutong/testflight.json` 发布，确认 `https://openahu.org/ahutong/testflight.json` 直接返回这份 JSON。清单发布独立于构建。请勿在仅上传、等待审核或尚未开放安装时提前更新清单。
+
+包含检查功能的 TestFlight 版在同意隐私政策、进入主界面时检查。先比较版本号，再比较同版本的构建号。每台设备只对更高的版本组合提醒一次。检查失败不弹窗，下次进入前台可重试。
+
 ## 用 Sideloadly 或 AltStore 安装
 
 从 [GitHub Actions](https://github.com/OpenAHU/AHUTong-iOS/actions/workflows/ios-unsigned-ipa.yml?query=branch%3Adevelop) 下载最近 7 天内成功构建的 `AHUTong-unsigned-ipa-构建编号`。解压后选择 `AHUTong-unsigned.ipa`，用自己的开发者账号重签。保留 `PlugIns/AHUTongWidget.appex`，否则系统找不到课表小组件。

@@ -5,6 +5,46 @@ final class AppUpdateCheckerTests: XCTestCase {
     private let installed = InstalledBuild(actionsRun: 147, builtAt: nil)
     private let now = Date(timeIntervalSince1970: 1_793_318_400)
 
+    @MainActor
+    func testTestFlightNotifiesOncePerPublishedBuildAcrossLaunches() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let installed = ReleaseDiagnostics(version: "1.0.9", build: "8")
+        func manifest(_ version: String, _ build: Int) -> (Data, Int) {
+            (Data(#"{"version":"\#(version)","build":\#(build),"joinCode":"aBC123xy"}"#.utf8), 200)
+        }
+        let next = manifest("1.0.9", 10)
+        let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [next]), defaults: defaults)
+        await monitor.check(installed: installed, now: now)
+        let update = try XCTUnwrap(monitor.available)
+        XCTAssertEqual(update.destination.absoluteString, "https://testflight.apple.com/join/aBC123xy")
+        monitor.markPresented(update)
+        XCTAssertNil(monitor.available)
+
+        let transport = UpdateTransportStub(responses: [next, manifest("1.0.10", 1)])
+        let reopened = TestFlightUpdateMonitor(transport: transport, defaults: defaults)
+        await reopened.check(installed: installed, now: now)
+        XCTAssertNil(reopened.available)
+        await reopened.check(installed: installed, now: now.addingTimeInterval(60))
+        XCTAssertNil(reopened.available)
+        await reopened.check(installed: installed, now: now.addingTimeInterval(3600))
+        XCTAssertEqual(reopened.available?.message, "安大通 1.0.10 build 1 已发布。")
+    }
+
+    func testTestFlightIgnoresSameOlderAndInvalidBuilds() {
+        let installed = ReleaseDiagnostics(version: "1.0.0", build: "3")
+        for json in [
+            #"{"version":"1.0.0","build":3,"joinCode":"aBC123xy"}"#,
+            #"{"version":"0.9.9","build":99,"joinCode":"aBC123xy"}"#,
+            #"{"version":"2..0","build":1,"joinCode":"aBC123xy"}"#,
+            #"{"version":"2.0.0","build":0,"joinCode":"aBC123xy"}"#,
+            #"{"version":"2.0.0","build":3,"joinCode":"bad/path"}"#,
+            #"{"version":"2.0.0","build":3,"joinCode":""}"#,
+            "<html>Unavailable</html>"
+        ] {
+            XCTAssertNil(TestFlightUpdate(data: Data(json.utf8), installed: installed))
+        }
+    }
+
     func testSemanticVersionComparison() {
         XCTAssertEqual(AppUpdateChecker.compare("3.2.0", "3.1.9"), .orderedDescending)
         XCTAssertEqual(AppUpdateChecker.compare("3.1.9", "3.1.9"), .orderedSame)

@@ -356,10 +356,10 @@ final class PaymentReadOnlyRequestPolicyTests: XCTestCase {
             )
 
             let tokenRequestCount = await api.tokenRequestCount()
-            let refreshCount = await api.refreshCount()
+            let refreshes = await api.refreshes
             XCTAssertEqual(String(decoding: result, as: UTF8.self), "ok")
             XCTAssertEqual(tokenRequestCount, 2)
-            XCTAssertEqual(refreshCount, 1)
+            XCTAssertEqual(refreshes, [.campusCard])
             XCTAssertEqual(sentCookies.value.count, 2)
             XCTAssertEqual(sentCookies.value[0], "SESSION=old-cookie")
             XCTAssertNil(sentCookies.value[1])
@@ -872,8 +872,8 @@ final class OfficialPaymentReadOnlyDataSourceTests: XCTestCase {
                 }
             }
             XCTAssertEqual(requestCount.value, 2)
-            let refreshCount = await api.refreshCount()
-            XCTAssertEqual(refreshCount, 1)
+            let refreshes = await api.refreshes
+            XCTAssertEqual(refreshes, [.campusCard])
         }
     }
 
@@ -1512,7 +1512,7 @@ private final class YCardReadOnlyLockedBox<Value>: @unchecked Sendable {
 private actor YCardReadOnlyAPIStub: CampusCoreAPI {
     private var cookies: String
     private var tokenRequests = 0
-    private var refreshes = 0
+    private(set) var refreshes: [CampusSessionScope] = []
 
     init(cookies: String) {
         self.cookies = cookies
@@ -1545,7 +1545,7 @@ private actor YCardReadOnlyAPIStub: CampusCoreAPI {
 
 
     func refreshSession(scope: CampusSessionScope) {
-        refreshes += 1
+        refreshes.append(scope)
         cookies = "[]"
     }
 
@@ -1554,5 +1554,4 @@ private actor YCardReadOnlyAPIStub: CampusCoreAPI {
     }
 
     func tokenRequestCount() -> Int { tokenRequests }
-    func refreshCount() -> Int { refreshes }
 }

@@ -184,7 +184,7 @@ struct StudentMailView: View {
         .searchable(text: $query, prompt: "筛选已加载邮件")
         .refreshable { await model.load() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Menu {
                     Picker("文件夹", selection: $model.selectedFolder) {
                         ForEach(model.folders) { folder in
@@ -194,9 +194,9 @@ struct StudentMailView: View {
                     Button("重新连接", systemImage: "arrow.clockwise") { Task { await model.reconnect() } }
                     NavigationLink("邮箱网页版", destination: StudentMailWebView(client: model.client))
                 } label: { Label("文件夹", systemImage: "folder") }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
                 .accessibilityIdentifier("mail.folders")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button("写信", systemImage: "square.and.pencil") { draft = StudentMailDraft() }
                     .disabled(model.account.isEmpty).accessibilityIdentifier("mail.compose")
             }
