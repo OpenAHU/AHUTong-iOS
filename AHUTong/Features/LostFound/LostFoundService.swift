@@ -1,8 +1,9 @@
+import CoreFoundation
 import Foundation
 
 private struct ObjectEnvelope<Value: Decodable>: Decodable {
     let code: Int
-    let msg: String
+    let msg: String?
     let object: Value
 }
 
@@ -41,7 +42,7 @@ struct CampusLostFoundRemote: LostFoundRemote {
         let campuses = try JSONDecoder().decode(ObjectEnvelope<[LostFoundCampus]>.self, from: await campusesData)
         let types = try JSONDecoder().decode(ObjectEnvelope<[LostFoundType]>.self, from: await typesData)
         guard Self.readSuccess(campuses.code), Self.readSuccess(types.code) else {
-            throw CampusWebError.server(Self.readSuccess(campuses.code) ? types.msg : campuses.msg)
+            throw CampusWebError.server((Self.readSuccess(campuses.code) ? types.msg : campuses.msg) ?? "暂时无法读取校区和物品类型")
         }
         return LostFoundCatalog(campuses: campuses.object, types: types.object)
     }
@@ -52,23 +53,70 @@ struct CampusLostFoundRemote: LostFoundRemote {
             URLQueryItem(name: "pageSize", value: String(size)),
             URLQueryItem(name: "state", value: String(state))
         ])
-        let envelope = try JSONDecoder().decode(
-            ObjectEnvelope<LostFoundPage>.self,
-            from: await requestData(url: url)
+        return try Self.decodePage(await requestData(url: url), state: state, page: page, size: size)
+    }
+
+    // Legacy posts can omit images, type metadata, or the nested publisher.
+    // Keep identifiers as text, including leading zeroes on string IDs.
+    static func decodePage(_ data: Data, state: Int, page: Int, size: Int) throws -> LostFoundPage {
+        typealias Object = [String: Any]
+        func text(_ raw: Any?) -> String? {
+            if let value = raw as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let value = Int64(number.stringValue) else { return nil }
+            return String(value)
+        }
+        func item(_ raw: Any) -> LostFoundItem? {
+            guard let post = raw as? Object, let id = text(post["id"]) else { return nil }
+            let publisher = post["pubuser"] as? Object
+            let publisherID = text(publisher?["idNumber"]) ?? text(post["createuser"])
+            let author = publisherID == nil && publisher == nil ? nil : LostFoundUser(idNumber: publisherID, userName: text(publisher?["userName"]))
+            let kind = post["lostType"] as? Object
+            let typeID = text(post["typeid"]) ?? text(kind?["typeId"])
+            let type = text(kind?["typeName"]).map { LostFoundType(typeId: typeID ?? "", typeName: $0) }
+            let images = (post["imgs"] as? [Any] ?? []).compactMap { raw -> LostFoundImage? in
+                guard let photo = raw as? Object, let path = text(photo["imgPath"]) else { return nil }
+                return LostFoundImage(imgId: text(photo["imgId"]) ?? path, imgPath: path)
+            }
+            return LostFoundItem(
+                id: id, title: text(post["title"]) ?? "未填写标题",
+                phone: text(post["phone"]), linkman: text(post["linkman"]), createtime: text(post["createtime"]),
+                state: text(post["state"]).flatMap(Int.init) ?? state, typeid: typeID, campusid: text(post["campusid"]),
+                num1: text(post["num1"]), campusName: text(post["campusName"]), imgs: images, pubuser: author, lostType: type
+            )
+        }
+
+        guard size > 0, let envelope = try? JSONSerialization.jsonObject(with: data) as? Object,
+              let code = text(envelope["code"]).flatMap(Int.init) else { throw CampusWebError.invalidResponse }
+        guard readSuccess(code) else { throw CampusWebError.server("学校暂时无法提供帖子列表，请稍后重试") }
+        guard let body = envelope["object"] as? Object else { throw CampusWebError.invalidResponse }
+        let total = text(body["total"]).flatMap(Int.init)
+        let rows = body["list"] as? [Any]
+        guard rows != nil || (total == 0 && (body["list"] == nil || body["list"] is NSNull)) else {
+            throw CampusWebError.invalidResponse
+        }
+        let items = (rows ?? []).compactMap(item)
+        guard !items.isEmpty || ((rows ?? []).isEmpty && (total ?? 0) == 0) else { throw CampusWebError.invalidResponse }
+        let actualSize = max(1, text(body["pageSize"]).flatMap(Int.init) ?? size)
+        let pageCount = text(body["pages"]).flatMap(Int.init) ?? total.map { (max(1, $0) - 1) / actualSize + 1 } ?? 1
+        return LostFoundPage(
+            pageNum: text(body["pageNum"]).flatMap(Int.init) ?? page, pageSize: actualSize,
+            total: total ?? items.count, pages: max(1, pageCount), list: items
         )
-        guard Self.readSuccess(envelope.code) else { throw CampusWebError.server(envelope.msg) }
-        return envelope.object
     }
 
     func ownedPosts(userID: String) async throws -> [LostFoundItem] {
         guard !userID.isEmpty else { return [] }
-        async let lost = allPages(state: 1)
-        async let found = allPages(state: 2)
+        async let lost = ownedPages(state: 1, userID: userID)
+        async let found = ownedPages(state: 2, userID: userID)
         let (lostItems, foundItems) = try await (lost, found)
         let values = lostItems + foundItems
         var seen: Set<String> = []
         return values
-            .filter { $0.pubuser?.idNumber == userID && seen.insert($0.id).inserted }
+            .filter { seen.insert($0.id).inserted }
             .sorted { ($0.createtime ?? "") > ($1.createtime ?? "") }
     }
 
@@ -140,16 +188,16 @@ struct CampusLostFoundRemote: LostFoundRemote {
         ).data
     }
 
-    private func allPages(state: Int) async throws -> [LostFoundItem] {
-        let size = 100
-        let first = try await page(state: state, page: 1, size: size)
-        guard first.pages > 1 else { return first.list }
-        var items = first.list
-        for pageNumber in 2...min(first.pages, 100) {
-            let next = try await page(state: state, page: pageNumber, size: size)
-            items.append(contentsOf: next.list)
+    private func ownedPages(state: Int, userID: String) async throws -> [LostFoundItem] {
+        var items: [LostFoundItem] = []
+        for number in 1...100 {
+            try Task.checkCancellation()
+            let result = try await page(state: state, page: number, size: 100)
+            guard result.pageNum == number else { throw CampusWebError.invalidResponse }
+            items.append(contentsOf: result.list.filter { $0.belongs(to: userID) })
+            if number >= result.pages { return items }
         }
-        return items
+        throw CampusWebError.server("帖子数量超出查询范围，未能加载完整列表。")
     }
 }
 
@@ -190,7 +238,7 @@ actor DemoLostFoundRemote: LostFoundRemote {
 
     func ownedPosts(userID: String) -> [LostFoundItem] {
         items
-            .filter { $0.pubuser?.idNumber == userID }
+            .filter { $0.belongs(to: userID) }
             .sorted { ($0.createtime ?? "") > ($1.createtime ?? "") }
     }
 

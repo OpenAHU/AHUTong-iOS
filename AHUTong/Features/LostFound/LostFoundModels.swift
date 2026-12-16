@@ -37,6 +37,10 @@ struct LostFoundItem: Codable, Identifiable, Equatable, Sendable {
     let pubuser: LostFoundUser?
     let lostType: LostFoundType?
 
+    func belongs(to userID: String) -> Bool {
+        !userID.isEmpty && !id.isEmpty && pubuser?.idNumber == userID
+    }
+
     func matches(query: String, campusID: String?, typeID: String?) -> Bool {
         guard campusID == nil || campusid == campusID,
               typeID == nil || typeid == typeID else { return false }
