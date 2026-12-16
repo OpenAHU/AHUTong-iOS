@@ -509,6 +509,8 @@ final class AppShellUITests: XCTestCase {
         openHomePayment("home.payment.electricity", marker: "payment.electricity.screen", app: app)
         waitForRendering()
         capture("30-electricity-payment", app: app)
+        let change = app.buttons["payment.electricity.change"]
+        if change.exists { change.tap() }
         choose("磬苑校区", from: "payment.electricity.campus", app: app)
         choose("竹园", from: "payment.electricity.building", app: app)
         choose("3 层", from: "payment.electricity.floor", app: app)
@@ -743,6 +745,7 @@ final class AppShellUITests: XCTestCase {
             evaluatedWith: menu
         )
         waitForExpectations(timeout: 8)
+        if menu.label == option { return }
         menu.tap()
         let choice = app.buttons[option]
         XCTAssertTrue(choice.waitForExistence(timeout: 3))

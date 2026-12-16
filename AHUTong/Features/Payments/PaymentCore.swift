@@ -1591,6 +1591,8 @@ enum PaymentDemoCatalog {
     ]
     static let electricityRooms = [
         ElectricityRoom(id: "qy-zhu-3-305", campus: "磬苑校区", building: "竹园", floor: "3 层", room: "305", balance: 20.00),
+        ElectricityRoom(id: "qy-zhu-3-306-light", campus: "磬苑校区", building: "竹园", floor: "3 层", room: "306照明", balance: 18.60),
+        ElectricityRoom(id: "qy-zhu-3-306-ac", campus: "磬苑校区", building: "竹园", floor: "3 层", room: "306空调", balance: 32.10),
         ElectricityRoom(id: "qy-ju-5-512", campus: "磬苑校区", building: "桔园", floor: "5 层", room: "512", balance: 36.40),
         ElectricityRoom(id: "lh-north-2-203", campus: "龙河校区", building: "北楼", floor: "2 层", room: "203", balance: 15.80)
     ]

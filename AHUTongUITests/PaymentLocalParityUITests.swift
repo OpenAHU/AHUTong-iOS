@@ -22,6 +22,8 @@ final class PaymentLocalParityUITests: XCTestCase {
                 .waitForExistence(timeout: 4)
         )
 
+        let change = app.buttons["payment.electricity.change"]
+        if change.exists { change.tap() }
         choose("磬苑校区", from: "payment.electricity.campus", app: app)
         choose("竹园", from: "payment.electricity.building", app: app)
         choose("3 层", from: "payment.electricity.floor", app: app)
@@ -79,6 +81,68 @@ final class PaymentLocalParityUITests: XCTestCase {
     }
 
     @MainActor
+    func testElectricityRestoresRoomAndSwitchesMeterWithoutPayment() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session", "-appearance.mode", "dark"]
+        defer { app.terminate() }
+        func open() {
+            app.launch()
+            let entry = app.buttons["home.payment.electricity"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 6))
+            if !entry.isHittable { app.swipeUp() }
+            entry.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["payment.electricity.screen"].waitForExistence(timeout: 5))
+        }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        open()
+        let change = app.buttons["payment.electricity.change"]
+        if change.exists { change.tap() }
+        choose("磬苑校区", from: "payment.electricity.campus", app: app)
+        choose("竹园", from: "payment.electricity.building", app: app)
+        choose("3 层", from: "payment.electricity.floor", app: app)
+        choose("306照明", from: "payment.electricity.room", app: app)
+        XCTAssertTrue(app.buttons["payment.electricity.presets"].waitForExistence(timeout: 4))
+        app.terminate()
+        open()
+        let current = app.staticTexts["payment.electricity.current-room"]
+        XCTAssertTrue(current.waitForExistence(timeout: 4))
+        XCTAssertEqual(current.label, "306照明")
+        XCTAssertFalse(app.buttons["payment.electricity.campus"].exists)
+        let amount = app.textFields["payment.electricity.amount"]
+        enter("20", into: amount, app: app)
+        let meters = app.segmentedControls["payment.electricity.meters"]
+        XCTAssertTrue(meters.buttons["照明"].isSelected)
+        meters.buttons["空调"].tap()
+        XCTAssertEqual(current.label, "306空调")
+        XCTAssertTrue(meters.buttons["空调"].isSelected)
+        XCTAssertNotEqual(amount.value as? String, "20")
+        XCTAssertFalse(app.secureTextFields["payment.electricity.password"].exists)
+        capture("electricity-restored")
+        app.buttons["payment.electricity.presets"].tap()
+        let preset = app.buttons.matching(NSPredicate(format: "label CONTAINS '306空调'")).firstMatch
+        XCTAssertTrue(preset.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '306照明'")).firstMatch.exists)
+        capture("electricity-presets")
+        preset.swipeLeft()
+        let delete = app.buttons["删除"]
+        if delete.exists { delete.tap() }
+        XCTAssertTrue(preset.waitForNonExistence(timeout: 3))
+        app.terminate()
+        open()
+        if current.waitForExistence(timeout: 2) {
+            XCTAssertFalse(current.label.contains("306"))
+        } else {
+            XCTAssertTrue(app.buttons["payment.electricity.campus"].exists)
+        }
+    }
+
+    @MainActor
     private func enter(
         _ value: String,
         into field: XCUIElement,
@@ -108,6 +172,7 @@ final class PaymentLocalParityUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
         expectation(for: NSPredicate(format: "enabled == true AND hittable == true"), evaluatedWith: menu)
         waitForExpectations(timeout: 8)
+        if menu.label == option { return }
         menu.tap()
         let choice = app.buttons[option]
         XCTAssertTrue(choice.waitForExistence(timeout: 3))

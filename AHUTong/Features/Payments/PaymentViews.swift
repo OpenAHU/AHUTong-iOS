@@ -630,6 +630,8 @@ struct ElectricityPaymentView: View {
     @StateObject private var chargeHistory: ElectricityChargeHistoryModel
     @StateObject private var accountModel: ElectricityAccountViewModel
     @State private var amount = ""
+    @State private var showsPresets = false
+    @State private var editingLocation = false
     @State private var passwordEntry = CampusPaymentPasswordEntry()
     @State private var showsPasswordDialog = false
     @State private var showsChargeHistoryReset = false
@@ -670,7 +672,8 @@ struct ElectricityPaymentView: View {
         )
         _accountModel = StateObject(
             wrappedValue: ElectricityAccountViewModel(
-                dataSource: resolvedAccountDataSource
+                dataSource: resolvedAccountDataSource,
+                presetStore: ElectricityRoomPresetStore(userID: userID)
             )
         )
     }
@@ -713,6 +716,12 @@ struct ElectricityPaymentView: View {
                     title: "请输入校园卡密码",
                     identifier: "payment.electricity.password-dialog"
                 ) {
+                    if coordinator.phase == .idle, let room = accountModel.selectedRoom {
+                        Text(room.label)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("缴费金额　¥\(amount)").font(.headline)
+                    }
                     SecureField(
                         "密码（6 位数字）",
                         text: Binding(
@@ -741,9 +750,28 @@ struct ElectricityPaymentView: View {
         }
         .navigationTitle("电控缴费")
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            if !accountModel.presets.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("预设房间", systemImage: "clock.arrow.circlepath") { showsPresets = true }
+                        .accessibilityIdentifier("payment.electricity.presets")
+                        .disabled(selectionLocked || accountModel.isLoading)
+                }
+            }
+        }
+        .sheet(isPresented: $showsPresets) { presetSheet }
         .task {
             await coordinator.resumePendingOrder()
-            await accountModel.load()
+            await accountModel.load(restoreLast: coordinator.phase == .idle)
+        }
+        .onChange(of: accountModel.currentPreset) { previous, _ in
+            guard previous != nil else { return }
+            amount = ""
+            passwordEntry.reset()
+            switch coordinator.phase {
+            case .succeeded, .failed, .cancelled: coordinator.reset()
+            default: break
+            }
         }
         .onDisappear {
             passwordEntry.reset()
@@ -768,42 +796,130 @@ struct ElectricityPaymentView: View {
         .paymentKeyboardDismissal()
     }
 
+    private var selectionLocked: Bool {
+        switch coordinator.phase {
+        case .idle, .succeeded, .failed, .cancelled: showsPasswordDialog
+        default: true
+        }
+    }
+
+    private var presetSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(accountModel.presets) { preset in
+                        Button {
+                            showsPresets = false
+                            editingLocation = false
+                            accountModel.usePreset(preset)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(preset.room.name).font(.headline)
+                                    Text(preset.location).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if accountModel.selectedRoom != nil, preset == accountModel.currentPreset {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete { offsets in
+                        let rooms = accountModel.presets
+                        for index in offsets { accountModel.removePreset(rooms[index]) }
+                        if accountModel.presets.isEmpty { showsPresets = false }
+                    }
+                } footer: {
+                    Text("查询成功后自动保存最近使用的 12 个房间，仅保存在本机。")
+                }
+            }
+            .navigationTitle("预设房间")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { EditButton() }
+                ToolbarItem(placement: .confirmationAction) { Button("关闭") { showsPresets = false } }
+            }
+        }
+        .componentSheet()
+    }
+
+    @ViewBuilder private var roomDirectory: some View {
+        PaymentMenuRow(
+            title: "选择校区",
+            value: accountModel.selectedCampus?.name ?? "请选择校区",
+            options: accountModel.campuses.map(\.name),
+            identifier: "payment.electricity.campus"
+        ) { value in
+            editingLocation = true
+            accountModel.selectCampus(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择楼栋",
+            value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
+            options: accountModel.buildings.map(\.name),
+            identifier: "payment.electricity.building"
+        ) { value in
+            accountModel.selectBuilding(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择楼层",
+            value: accountModel.selectedFloor?.name ?? "请选择楼层",
+            options: accountModel.floors.map(\.name),
+            identifier: "payment.electricity.floor"
+        ) { value in
+            accountModel.selectFloor(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择房间",
+            value: accountModel.selectedRoomOption?.name ?? "请选择房间",
+            options: accountModel.rooms.map(\.name),
+            identifier: "payment.electricity.room"
+        ) { value in
+            accountModel.selectRoom(named: value)
+        }
+    }
+
     private var locationCard: some View {
         AndroidCard(radius: 16) {
             VStack(spacing: 0) {
-                PaymentMenuRow(
-                    title: "选择校区",
-                    value: accountModel.selectedCampus?.name ?? "请选择校区",
-                    options: accountModel.campuses.map(\.name),
-                    identifier: "payment.electricity.campus"
-                ) { value in
-                    accountModel.selectCampus(named: value)
+                if let preset = accountModel.displayedPreset, !editingLocation {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(preset.room.name).font(.title2.bold())
+                                .accessibilityIdentifier("payment.electricity.current-room")
+                            Text(preset.location).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("更换") { editingLocation = true }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .foregroundStyle(.primary)
+                            .accessibilityIdentifier("payment.electricity.change")
+                    }
+                    .padding(16)
+                } else {
+                    roomDirectory
                 }
-                PaymentMenuRow(
-                    title: "选择楼栋",
-                    value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
-                    options: accountModel.buildings.map(\.name),
-                    identifier: "payment.electricity.building"
-                ) { value in
-                    accountModel.selectBuilding(named: value)
+                let meters = accountModel.meterOptions
+                if !meters.isEmpty, let room = accountModel.selectedRoomOption {
+                    Picker("用电类型", selection: Binding(
+                        get: { room.name },
+                        set: { accountModel.selectRoom(named: $0) }
+                    )) {
+                        ForEach(meters, id: \.title) { meter in
+                            Text(meter.title).tag(meter.option.name)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("payment.electricity.meters")
                 }
-                PaymentMenuRow(
-                    title: "选择楼层",
-                    value: accountModel.selectedFloor?.name ?? "请选择楼层",
-                    options: accountModel.floors.map(\.name),
-                    identifier: "payment.electricity.floor"
-                ) { value in
-                    accountModel.selectFloor(named: value)
+                if let notice = accountModel.presetNotice {
+                    Text(notice).font(.subheadline).foregroundStyle(.secondary)
                 }
-                PaymentMenuRow(
-                    title: "选择房间",
-                    value: accountModel.selectedRoomOption?.name ?? "请选择房间",
-                    options: accountModel.rooms.map(\.name),
-                    identifier: "payment.electricity.room"
-                ) { value in
-                    accountModel.selectRoom(named: value)
-                }
-                PaymentValueRow(title: "信息", value: electricityInformation)
+                PaymentValueRow(title: showsBalanceOnly ? "当前余量" : "信息", value: electricityInformation)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation { chargeHistory.revealInfo() }
@@ -849,6 +965,11 @@ struct ElectricityPaymentView: View {
             }
         }
         .padding(.horizontal, 16)
+        .disabled(selectionLocked)
+    }
+
+    private var showsBalanceOnly: Bool {
+        !editingLocation && accountModel.selectedRoom != nil && accountModel.selectedRoom?.information == nil
     }
 
     private var electricityInformation: String {
@@ -860,6 +981,7 @@ struct ElectricityPaymentView: View {
         }
         let amount = selectedRoom.balance.map { "￥\($0.currencyText)" }
             ?? "未获取"
+        if showsBalanceOnly { return amount }
         return "房间：\(selectedRoom.campus) \(selectedRoom.building) \(selectedRoom.floor) \(selectedRoom.room)\n当前余量：\(amount)"
     }
 
