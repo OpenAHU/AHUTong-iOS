@@ -23,8 +23,22 @@ enum PaymentFeature: String, Codable, CaseIterable, Sendable {
 
 enum PaymentMethod: String, Codable, Sendable {
     case bankCard
+    case chinaMerchantsBank
     case alipay
     case campusAccount
+
+    var displayName: String {
+        switch self {
+        case .bankCard: "农业银行"
+        case .chinaMerchantsBank: "招商银行"
+        case .alipay: "支付宝"
+        case .campusAccount: "校园卡"
+        }
+    }
+}
+
+enum PaymentCredentialPersistence: Equatable, Sendable {
+    case memoryOnly
 }
 
 enum PaymentValidationError: LocalizedError, Equatable, Sendable {
@@ -294,7 +308,7 @@ struct PendingPayment: Codable, Equatable, Sendable {
         }
         switch feature {
         case .cardRecharge:
-            return method == .bankCard || method == .alipay
+            return method == .bankCard || method == .chinaMerchantsBank || method == .alipay
         case .bathroom, .electricity, .networkRecharge:
             return method == .campusAccount
         }
@@ -797,6 +811,11 @@ final class PaymentCoordinator: ObservableObject {
     private let pendingStore: PendingPaymentStore
     private var operationRevision = 0
 
+    var pendingPayment: PendingPayment? {
+        guard case let .value(pending) = pendingStore.loadResult(), pending.feature == feature else { return nil }
+        return pending
+    }
+
     init(
         feature: PaymentFeature,
         gateway: any PaymentGateway,
@@ -1001,6 +1020,7 @@ final class PaymentCoordinator: ObservableObject {
     }
 
     func continuePendingOrder(
+        expected: PendingPayment? = nil,
         authorization: TransientPaymentAuthorization? = nil
     ) async {
         guard !phase.isBusy else {
@@ -1018,6 +1038,10 @@ final class PaymentCoordinator: ObservableObject {
         case let .value(pending):
             guard pending.feature == feature else {
                 lockForCorruptState()
+                return
+            }
+            guard expected == nil || expected == pending else {
+                restoreWithoutNetwork(pending)
                 return
             }
             switch pending.stage {
@@ -1131,6 +1155,13 @@ final class PaymentCoordinator: ObservableObject {
 
         guard revision == operationRevision else {
             prepared.clear()
+            return
+        }
+
+        // Preparation suspends. A second view may already have advanced this order.
+        guard feature != .cardRecharge || pendingStore.loadResult() == .value(pending) else {
+            prepared.clear()
+            phase = .unknown(orderID, "原订单状态已变化，请先核验支付结果")
             return
         }
 

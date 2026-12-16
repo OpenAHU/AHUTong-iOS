@@ -1,6 +1,16 @@
 import Combine
 import Foundation
 
+extension CampusCookie {
+    static func isTrustedSchoolCookie(_ cookie: CampusCookie) -> Bool {
+        let domain = cookie.domain
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        return domain == "ahu.edu.cn" || domain.hasSuffix(".ahu.edu.cn")
+    }
+}
+
 enum YCardReadOnlyError: LocalizedError, Equatable {
     case disallowedEndpoint
     case credentialsUnavailable
@@ -124,7 +134,7 @@ enum YCardReadOnlyContract {
 }
 
 enum YCardReadOnlyRequestPolicy {
-    static let credentialPersistence: CMBRechargeCredentialPersistence = .memoryOnly
+    static let credentialPersistence: PaymentCredentialPersistence = .memoryOnly
 
     static func authorize(_ request: URLRequest) throws {
         guard let url = request.url,
@@ -495,7 +505,7 @@ actor YCardReadOnlyClient {
             [CampusCookie].self,
             from: Data(rawCookies.utf8)
         )) ?? []
-        sessionCookies = cookies.filter(CampusCookieWebBridge.isTrustedSchoolCookie)
+        sessionCookies = cookies.filter(CampusCookie.isTrustedSchoolCookie)
     }
 
     private func captureResponseCookies(
@@ -516,8 +526,8 @@ actor YCardReadOnlyClient {
         CampusCookieResponsePolicy.merge(
             received,
             into: &sessionCookies,
-            identityIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie,
-            storedCookieIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie
+            identityIsAllowed: CampusCookie.isTrustedSchoolCookie,
+            storedCookieIsAllowed: CampusCookie.isTrustedSchoolCookie
         )
     }
 }

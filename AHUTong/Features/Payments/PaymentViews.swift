@@ -2,17 +2,24 @@ import SwiftUI
 import UIKit
 
 struct CardRechargeView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @AppStorage private var prefersCMB: Bool
     @StateObject private var coordinator: PaymentCoordinator
     @StateObject private var accountModel: CardRechargeAccountViewModel
     @State private var amount = ""
-    @State private var showsMethodDialog = false
-    @State private var showsCMBPreferenceDialog = false
-    @State private var showsCMBRecharge = false
+    @State private var selectedMethod: PaymentMethod?
+    @State private var confirmation: Confirmation?
+    @State private var submitting = false
+
+    private enum Confirmation {
+        case recharge(PaymentRequest)
+        case resume(PendingPayment)
+        case alipay
+    }
+
     @State private var validationMessage: String?
     private let appModel: AppModel
+    private let ownerID: String
     private let demo: Bool
 
     init(
@@ -45,6 +52,7 @@ struct CardRechargeView: View {
         } else {
             "guest"
         }
+        ownerID = userID
         _prefersCMB = AppStorage(
             wrappedValue: false,
             AccountPreferenceKey.make(
@@ -67,75 +75,59 @@ struct CardRechargeView: View {
                     AndroidHeader(title: "校园卡充值", large: true)
                         .accessibilityIdentifier("payment.card.screen")
                     accountCard
-                    PaymentAmountCard(title: "充值金额", amount: $amount, identifier: "payment.card.amount")
+                    AndroidCard(radius: 16) {
+                        HStack {
+                            Text("充值方式").font(.headline)
+                            Spacer()
+                            Picker("充值方式", selection: Binding(
+                                get: { method }, set: { selectedMethod = $0 }
+                            )) {
+                                ForEach([PaymentMethod.bankCard, .chinaMerchantsBank, .alipay], id: \.self) { option in
+                                    Text(option.displayName).tag(option)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("payment.card.method")
+                        }
+                        .padding(16)
+                    }
+                    .padding(.horizontal, 16)
+                    .disabled(coordinator.phase != .idle || submitting)
+                    if method != .alipay {
+                        PaymentAmountCard(title: "充值金额", amount: $amount, identifier: "payment.card.amount")
+                            .disabled(coordinator.phase != .idle || submitting)
+                    }
+                    if case .succeeded = coordinator.phase, method == .chinaMerchantsBank {
+                        Text("请刷卡将过渡余额转入校园卡。")
+                            .font(.subheadline)
+                            .accessibilityIdentifier("payment.card.cmb-transfer")
+                    }
                     PaymentStateButton(
-                        phase: coordinator.phase,
-                        identifier: "payment.card.state",
-                        leadingTitle: "招商银行充值点这里",
-                        leadingIdentifier: "payment.card.cmb-entry"
+                        phase: coordinator.phase, identifier: "payment.card.state", fullWidth: true,
+                        confirmTitle: method == .alipay ? "前往支付宝" : "确认充值"
                     ) {
-                        validateAndShowMethods()
+                        review()
                     } continueConfirmation: {
-                        Task { await coordinator.continuePendingOrder() }
+                        if let pending = coordinator.pendingPayment, pending.stage == .orderCreated {
+                            confirmation = .resume(pending)
+                        } else {
+                            coordinator.reset()
+                        }
                     } reconcile: {
                         Task { await coordinator.resumeExternalReturn() }
                     } reset: {
                         coordinator.reset()
-                    } leadingAction: {
-                        showsCMBPreferenceDialog = true
                     }
+                    .disabled(submitting)
                 }
                 .padding(.bottom, 48)
             }
             .scrollDismissesKeyboard(.interactively)
-
-            if showsMethodDialog {
-                AndroidPaymentDialog(title: "确认支付", identifier: "payment.card.method-dialog") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(methodDescription)
-                            .foregroundStyle(.secondary)
-                        Text("姓名：\(user.name)\n学号：\(user.studentID)")
-                        Text("iOS 不把姓名、学号或支付凭据复制到剪贴板。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } actions: {
-                    Button("支付宝支付") { submit(method: .alipay) }
-                        .accessibilityIdentifier("payment.card.alipay")
-                    Button("银行卡支付") { submit(method: .bankCard) }
-                        .accessibilityIdentifier("payment.card.bank")
-                    Button("取消", role: .cancel) { showsMethodDialog = false }
-                }
-            }
-
-            if showsCMBPreferenceDialog {
-                AndroidPaymentDialog(
-                    title: "使用招商银行充值",
-                    identifier: "payment.card.cmb-preference-dialog"
-                ) {
-                    Text("是否以后都默认使用招商银行充值？")
-                        .foregroundStyle(.secondary)
-                } actions: {
-                    Button("取消", role: .cancel) {
-                        showsCMBPreferenceDialog = false
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-cancel")
-                    Button("仅本次") {
-                        showsCMBPreferenceDialog = false
-                        showsCMBRecharge = true
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-once")
-                    Button("以后都用") {
-                        prefersCMB = true
-                        showsCMBPreferenceDialog = false
-                        showsCMBRecharge = true
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-always")
-                }
-            }
         }
         .paymentKeyboardDismissal()
         .task {
+            if let pending = coordinator.pendingPayment { selectedMethod = pending.method }
             await coordinator.resumePendingOrder()
             await accountModel.load()
         }
@@ -143,12 +135,26 @@ struct CardRechargeView: View {
             guard url.scheme == "ahutong", url.host == "payment-return" else { return }
             Task { await coordinator.resumeExternalReturn() }
         }
-        .navigationDestination(isPresented: $showsCMBRecharge) {
-            CMBRechargeView(appModel: appModel).androidDetailScreen()
-        }
         .onChange(of: coordinator.phase) { _, phase in
-            guard case .succeeded = phase else { return }
-            Task { await accountModel.load() }
+            if case .succeeded = phase {
+                amount = ""
+                Task { await accountModel.load() }
+            }
+        }
+        .alert("确认支付", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { choice in
+            Button("取消", role: .cancel) {}
+            Button(method == .alipay ? "打开支付宝" : "确认支付") { submit(choice) }
+        } message: { choice in
+            switch choice {
+            case .alipay:
+                Text("将打开支付宝校园卡小程序。请在小程序中核对账户和金额并确认支付。")
+            case let .recharge(request):
+                Text("充值账户　\(request.accountLabel)（学号尾号 \(ownerID.suffix(4))）\n充值方式　\(request.method.displayName)\n充值金额　¥\(request.amount.text)\n确认后将从绑定的银行卡扣款。")
+            case let .resume(pending):
+                Text("继续使用\(pending.method.displayName)支付原订单 \(pending.orderID ?? "")。请先核对原订单金额，确认尚未扣款。")
+            }
         }
         .alert("无法继续", isPresented: Binding(
             get: { validationMessage != nil },
@@ -202,64 +208,67 @@ struct CardRechargeView: View {
         .accessibilityIdentifier("payment.card.account")
     }
 
-    private var user: User {
-        if case let .authenticated(user) = appModel.sessionState { return user }
-        return User(name: "未登录", studentID: "--")
+    private var method: PaymentMethod {
+        selectedMethod ?? (prefersCMB ? .chinaMerchantsBank : .bankCard)
     }
 
-    private func validateAndShowMethods() {
+    private var sameAccount: Bool {
+        if demo { return true }
+        guard case let .authenticated(user) = appModel.sessionState else { return false }
+        return user.studentID == ownerID
+    }
+
+    private func review() {
+        guard coordinator.phase == .idle, !submitting else { return }
+        guard sameAccount else {
+            validationMessage = "登录账号已切换，请重新打开校园卡充值。"
+            return
+        }
+        if method == .alipay {
+            confirmation = .alipay
+            return
+        }
         do {
-            _ = try accountModel.requireReadyAccount()
-            _ = try PaymentAmount(amount)
-            showsMethodDialog = true
+            let account = try accountModel.requireReadyAccount()
+            confirmation = .recharge(try PaymentRequest(
+                feature: .cardRecharge, method: method, amount: PaymentAmount(amount),
+                accountID: account.id, accountLabel: account.displayName,
+                context: demo ? .demo : .card(cardType: account.type)
+            ))
         } catch {
             validationMessage = error.localizedDescription
         }
     }
 
-    private func submit(method: PaymentMethod) {
-        showsMethodDialog = false
-        if !demo, method == .alipay {
-            openAlipayCampusCard()
+    private func submit(_ choice: Confirmation) {
+        guard !submitting, !coordinator.phase.isBusy else { return }
+        guard sameAccount else {
+            validationMessage = "登录账号已切换，请重新打开校园卡充值。"
             return
         }
-        Task {
-            do {
-                let account = try accountModel.requireReadyAccount()
-                let request = try PaymentRequest(
-                    feature: .cardRecharge,
-                    method: method,
-                    amount: PaymentAmount(amount),
-                    accountID: account.id,
-                    accountLabel: account.displayName,
-                    context: demo ? .demo : .card(cardType: account.type)
-                )
-                if let url = await coordinator.submit(request) {
-                    if demo {
-                        await coordinator.resumeExternalReturn()
-                    } else {
-                        if UIApplication.shared.canOpenURL(url) {
-                            openURL(url)
-                        } else if AlipayCampusCardHandoff.isAllowed(
-                            AlipayCampusCardHandoff.fallbackURL
-                        ) {
-                            openURL(AlipayCampusCardHandoff.fallbackURL)
-                        } else {
-                            await coordinator.cancel()
-                        }
-                    }
+        submitting = true
+        Task { @MainActor in
+            defer { submitting = false }
+            guard sameAccount else { return }
+            switch choice {
+            case .alipay:
+                guard coordinator.phase == .idle else { return }
+                if demo { validationMessage = "演示模式不会打开支付宝。" }
+                else { openAlipayCampusCard() }
+            case let .recharge(request):
+                guard coordinator.phase == .idle,
+                      request.method == method,
+                      let account = try? accountModel.requireReadyAccount(),
+                      account.id == request.accountID,
+                      (demo || request.context == .card(cardType: account.type)) else {
+                    validationMessage = "充值信息已变化，请重新确认。"
+                    return
                 }
-            } catch {
-                validationMessage = error.localizedDescription
+                await coordinator.submit(request)
+            case let .resume(pending):
+                await coordinator.continuePendingOrder(expected: pending)
             }
         }
-    }
-
-    private var methodDescription: String {
-        if demo {
-            return "请选择支付方式。银行卡支付将从绑定的银行卡扣除￥\(amount)元；支付宝支付会跳转校园卡小程序。"
-        }
-        return "请选择支付方式。银行卡支付将按校园卡协议提交￥\(amount)元；支付宝支付只打开校园卡小程序，App 不传递姓名、学号、金额或支付凭据。"
     }
 
     private func openAlipayCampusCard() {
@@ -1018,9 +1027,7 @@ struct PaymentStateButton: View {
     let fullWidth: Bool
     let phase: PaymentPhase
     let identifier: String
-    let leadingTitle: String?
-    let leadingIdentifier: String?
-    let leadingAction: (() -> Void)?
+    let confirmTitle: String
     let confirm: () -> Void
     let continueConfirmation: () -> Void
     let reconcile: () -> Void
@@ -1030,20 +1037,16 @@ struct PaymentStateButton: View {
         phase: PaymentPhase,
         identifier: String,
         fullWidth: Bool = false,
-        leadingTitle: String? = nil,
-        leadingIdentifier: String? = nil,
+        confirmTitle: String = "确认",
         confirm: @escaping () -> Void,
         continueConfirmation: (() -> Void)? = nil,
         reconcile: @escaping () -> Void,
-        reset: @escaping () -> Void,
-        leadingAction: (() -> Void)? = nil
+        reset: @escaping () -> Void
     ) {
         self.phase = phase
         self.identifier = identifier
         self.fullWidth = fullWidth
-        self.leadingTitle = leadingTitle
-        self.leadingIdentifier = leadingIdentifier
-        self.leadingAction = leadingAction
+        self.confirmTitle = confirmTitle
         self.confirm = confirm
         self.continueConfirmation = continueConfirmation ?? confirm
         self.reconcile = reconcile
@@ -1052,13 +1055,6 @@ struct PaymentStateButton: View {
 
     var body: some View {
         HStack {
-            if let leadingTitle, let leadingAction {
-                Button(leadingTitle, action: leadingAction)
-                    .componentButton()
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .accessibilityIdentifier(leadingIdentifier ?? "")
-            }
             if !fullWidth { Spacer() }
             action
                 .componentButton(prominent: true)
@@ -1075,7 +1071,7 @@ struct PaymentStateButton: View {
         switch phase {
         case .idle:
             Button(action: confirm) {
-                Text("确认").frame(maxWidth: fullWidth ? .infinity : nil)
+                Text(confirmTitle).frame(maxWidth: fullWidth ? .infinity : nil)
             }
         case .creating, .confirming, .reconciling:
             HStack(spacing: 12) { ProgressView(); Text("支付中...").fontWeight(.bold) }

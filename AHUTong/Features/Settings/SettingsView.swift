@@ -422,7 +422,7 @@ private struct AndroidPreferencesView: View {
 
             if !appModel.isExperienceMode {
                 Section("充值") {
-                    preferenceToggle(title: "总是使用招商银行充值", detail: "首页充值直接打开招商银行",
+                    preferenceToggle(title: "默认使用招商银行", detail: "进入校园卡充值时预选招商银行，付款前可以更改",
                                      isOn: $prefersCMB, identifier: "preferences.cmb-card-recharge")
                 }
                 Section("通知") {

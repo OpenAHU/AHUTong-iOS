@@ -22,7 +22,7 @@ enum NetworkRechargeSafetyError: LocalizedError, Equatable {
 }
 
 enum NetworkRechargeRequestPolicy {
-    static let credentialPersistence: CMBRechargeCredentialPersistence = .memoryOnly
+    static let credentialPersistence: PaymentCredentialPersistence = .memoryOnly
 
     private static let allowedRequests: Set<String> = [
         "GET /charge/feeitem/singleFeeitem",
@@ -54,7 +54,7 @@ enum NetworkRechargeSessionCredentials {
         for url: URL
     ) -> String? {
         let value = cookies
-            .filter(CampusCookieWebBridge.isTrustedSchoolCookie)
+            .filter(CampusCookie.isTrustedSchoolCookie)
             .filter { $0.matches(url) }
             .map { "\($0.name)=\($0.value)" }
             .joined(separator: "; ")
@@ -504,7 +504,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
             [CampusCookie].self,
             from: Data(rawCookies.utf8)
         )) ?? []
-        sessionCookies = decodedCookies.filter(CampusCookieWebBridge.isTrustedSchoolCookie)
+        sessionCookies = decodedCookies.filter(CampusCookie.isTrustedSchoolCookie)
         defer {
             accessToken = nil
             sessionCookies = []
@@ -695,7 +695,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
                 secure: cookie.isSecure,
                 httpOnly: cookie.properties?[HTTPCookiePropertyKey(rawValue: "HttpOnly")] != nil
             )
-            guard CampusCookieWebBridge.isTrustedSchoolCookie(value) else { continue }
+            guard CampusCookie.isTrustedSchoolCookie(value) else { continue }
             sessionCookies.removeAll {
                 $0.name == value.name
                     && $0.domain.caseInsensitiveCompare(value.domain) == .orderedSame
