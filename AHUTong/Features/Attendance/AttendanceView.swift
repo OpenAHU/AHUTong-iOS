@@ -10,12 +10,30 @@ final class AttendanceViewModel: ObservableObject {
     private let remote: any AttendanceRemote
     private var nextPage = 1
     private var generation = 0
+    private var activeStatus: Int?
+    private var failedPage: Int?
+    private(set) var retryFirstPage = true
+    @Published private(set) var retryAt: Date?
     init(remote: any AttendanceRemote) { self.remote = remote }
 
-    func load(status: Int, refresh: Bool, demo: Bool) async {
-        if refresh { generation += 1; nextPage = 1; records = []; total = 0; hasMore = false }
-        else if isLoading || !hasMore { return }
-        let revision = generation, page = nextPage
+    func recover(status: Int) async {
+        guard let failedPage, !isLoading, activeStatus == status else { return }
+        await load(status: status, refresh: failedPage == 1, demo: false, automatic: true)
+    }
+
+    func load(status: Int, refresh: Bool, demo: Bool, automatic: Bool = false) async {
+        if refresh {
+            generation += 1
+            if activeStatus != status {
+                activeStatus = status
+                records = []
+                total = 0
+                hasMore = false
+            }
+        } else if isLoading || !hasMore { return }
+        let revision = generation, page = refresh ? 1 : nextPage
+        failedPage = nil
+        if !automatic { retryAt = nil }
         isLoading = true; error = nil
         defer { if revision == generation, !(demo && DemoDataState.current == .loading) { isLoading = false } }
         do {
@@ -32,12 +50,19 @@ final class AttendanceViewModel: ObservableObject {
             } else { result = try await remote.page(status: status, page: page) }
             try Task.checkCancellation()
             guard revision == generation else { return }
-            records += result.records; total = result.totalCount
+            records = refresh ? result.records : records + result.records
+            total = result.totalCount
+            retryAt = nil
             hasMore = !result.records.isEmpty && records.count < result.totalCount
             nextPage = page + 1
         } catch is CancellationError {} catch {
             guard revision == generation else { return }
-            self.error = error.localizedDescription
+            retryFirstPage = page == 1
+            self.error = records.isEmpty ? error.localizedDescription : "刷新未完成，保留已加载的记录"
+            let recoverable = error as? CampusWebError == .unauthorized ||
+                [.network, .timedOut, .deferred, .notForeground, .sessionExpired].contains(DiagnosticFailure.classify(error))
+            if !demo && recoverable { failedPage = page }
+            retryAt = failedPage != nil && !automatic ? Date().addingTimeInterval(15) : nil
         }
     }
 
@@ -84,7 +109,7 @@ struct AttendanceView: View {
                 }
                 if let error = model.error {
                     Text(error).foregroundStyle(.secondary)
-                    Button("重试") { Task { await load(refresh: model.records.isEmpty) } }.accessibilityIdentifier("attendance.retry")
+                    Button("重试") { Task { await load(refresh: model.retryFirstPage) } }.accessibilityIdentifier("attendance.retry")
                 } else if model.hasMore, !model.isLoading {
                     Button("加载更多") { Task { await load(refresh: false) } }.accessibilityIdentifier("attendance.more")
                 }
@@ -95,6 +120,7 @@ struct AttendanceView: View {
         .navigationTitle("教务考勤")
         .accessibilityIdentifier("attendance.screen")
         .task(id: status) { await load(refresh: true) }
+        .recoverRead(at: model.retryAt) { await model.recover(status: status) }
         .refreshable { await load(refresh: true) }
         .toolbar {
             RefreshToolbar("刷新", disabled: model.isLoading) {

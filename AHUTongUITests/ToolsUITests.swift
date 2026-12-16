@@ -239,6 +239,31 @@ final class ToolsUITests: XCTestCase {
         app.buttons["home.widget-edit.done"].tap()
     }
 
+    func testHomeLibraryAcceptsDropsNearBothSlotEdges() {
+        let app = launch(arguments: ["--demo-background", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        openHomeEditor(app)
+        let add = app.buttons["home.widget-add.network_recharge"]
+        let remove = app.buttons["home.widget-remove.network_recharge"]
+        if remove.exists && remove.isHittable { remove.tap() }
+        let panel = app.descendants(matching: .any)["home.widget-library"].firstMatch
+        for (index, dx) in [(2, 0.08), (7, 0.92)] {
+            let slot = app.descendants(matching: .any)["home.widget-slot.\(index)"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 4))
+            XCTAssertTrue(add.isHittable && slot.isHittable)
+            XCTAssertLessThan(slot.frame.maxY, panel.frame.minY)
+            let point = slot.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.68))
+            add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.8, thenDragTo: point, withVelocity: .slow, thenHoldForDuration: 0.4)
+            XCTAssertTrue(remove.waitForExistence(timeout: 4))
+            XCTAssertFalse(slot.exists)
+            capture(app, name: "home-slot-edge-\(index)")
+            remove.tap()
+            XCTAssertTrue(add.waitForExistence(timeout: 3))
+        }
+        app.buttons["home.widget-edit.done"].tap()
+    }
+
     func testHomeLibraryCancelledDragDoesNotAddTool() {
         let app = launch()
         defer { app.terminate() }

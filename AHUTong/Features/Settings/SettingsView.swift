@@ -387,7 +387,7 @@ private struct AndroidPreferencesView: View {
         } else {
             "guest"
         }
-        _model = StateObject(wrappedValue: PreferencesModel(api: appModel.campusAPI, userID: userID))
+        _model = StateObject(wrappedValue: PreferencesModel(api: appModel.campusAPI, userID: userID, store: appModel.scheduleStore))
         _prefersCMB = AppStorage(
             wrappedValue: false,
             AccountPreferenceKey.make("payment.cmb-card-recharge-preferred", userID: userID)

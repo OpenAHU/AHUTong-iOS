@@ -19,19 +19,34 @@ private final class ConnectionStatus: ObservableObject {
 private struct ConnectionRecovery: ViewModifier {
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var connection = ConnectionStatus.shared
+    let deadline: Date?
     let retry: @MainActor () async -> Void
 
     func body(content: Content) -> some View {
+        let ready = phase == .active && connection.online && !AppRuntime.usesIsolatedUITestStorage
         content
-            .onChange(of: phase == .active && connection.online) { _, ready in
-                guard ready, !AppRuntime.usesIsolatedUITestStorage else { return }
-                Task { await retry() }
+            .task(id: ready ? deadline : nil) {
+                guard ready, let deadline else { return }
+                do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+                catch { return }
+                await retry()
+            }
+            .onChange(of: ready) { _, online in
+                if online { Task { await retry() } }
             }
     }
 }
 
 extension View {
     func retryOnReconnect(_ retry: @escaping @MainActor () async -> Void) -> some View {
-        modifier(ConnectionRecovery(retry: retry))
+        modifier(ConnectionRecovery(deadline: nil, retry: retry))
+    }
+
+    // One delayed retry per explicit read, also eligible after reconnecting.
+    // Only use for queries, never for order creation or payment submission.
+    func recoverRead(at deadline: Date?, retry: @escaping @MainActor () async -> Void) -> some View {
+        modifier(ConnectionRecovery(deadline: deadline) {
+            await SessionRefreshCoordinator.$isPassive.withValue(true) { await retry() }
+        })
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import WidgetKit
@@ -15,10 +16,12 @@ final class ScheduleViewModel: ObservableObject {
     @Published private(set) var currentWeekIsKnown = false
     @Published private(set) var source: ScheduleSnapshotSource?
     @Published private(set) var showingPreviousSemester = false
+    @Published private(set) var retryAt: Date?
 
     private let currentRepository: ScheduleRepository
     private let nextRepository: ScheduleRepository
     private let api: any CampusCoreAPI
+    private var observations = Set<AnyCancellable>()
     private let cache: UserScopedStore
     private let now: @Sendable () -> Date
     private var isPreviewingNext = false
@@ -54,6 +57,29 @@ final class ScheduleViewModel: ObservableObject {
         )
         self.api = api
         cache = scopedStore
+        guard accessMode == .authenticated else { return }
+        ScheduleSync.courses.updates.sink { [weak self] update in
+            guard let self, !isPreviewingNext, update.key == ScheduleKey(scopedStore, semester) else { return }
+            showingPreviousSemester = false
+            retryAt = nil
+            source = .remote
+            state = .loaded(update.value)
+        }.store(in: &observations)
+        ScheduleSync.weeks.updates.sink { [weak self] update in
+            guard let self, !isPreviewingNext, !showingPreviousSemester,
+                  update.key == ScheduleKey(scopedStore, semester) else { return }
+            apply(update.value.resolved(at: now()))
+            if state.value != nil { retryAt = nil }
+        }.store(in: &observations)
+    }
+
+    func recoverIfNeeded(reconnected: Bool) async {
+        guard accessMode == .authenticated, !AppRuntime.isDemoSession, !isPreviewingNext,
+              retryAt != nil, !state.isLoading else { return }
+        await SessionRefreshCoordinator.$isPassive.withValue(!reconnected) {
+            requestID = UUID()
+            await loadAuthenticated(previewNext: false, policy: .cacheFirst)
+        }
     }
 
     func load(demo: Bool = false, previewNext: Bool = false) async {
@@ -109,9 +135,16 @@ final class ScheduleViewModel: ObservableObject {
         let id = requestID
         let semester = self.semester
         let weekRepository = ScheduleWeekRepository(api: api, cache: cache, semester: semester, now: now)
-        if policy == .cacheFirst || state.value == nil || showingPreviousSemester { state = .loading }
-        showingPreviousSemester = false
+        defer {
+            if id == requestID, Task.isCancelled, !previewNext {
+                if state.isLoading { state = .failed(AppErrorState(message: "课表加载中断，请重试")) }
+                if !currentWeekIsKnown || state.value == nil { retryAt = now().addingTimeInterval(15) }
+            }
+        }
+        if state.value == nil || (policy == .cacheFirst && retryAt == nil) { state = .loading }
         if previewNext {
+            retryAt = nil
+            showingPreviousSemester = false
             currentWeekIsKnown = false
             currentWeek = 1
             referenceDate = now()
@@ -126,7 +159,9 @@ final class ScheduleViewModel: ObservableObject {
             )
             guard requestID == id, !Task.isCancelled else { return }
             source = result.source
+            showingPreviousSemester = false
             state = .loaded(result.courses)
+            retryAt = nil
             if !previewNext, currentWeekIsKnown {
                 await publishWidget(.make(courses: result.courses, currentWeek: currentWeek, updatedAt: referenceDate))
             }
@@ -136,7 +171,12 @@ final class ScheduleViewModel: ObservableObject {
                 guard requestID == id, !Task.isCancelled else { return }
                 apply(position)
             }
-            guard requestID == id, !Task.isCancelled else { return }
+            guard requestID == id, !Task.isCancelled, state.value == result.courses else { return }
+            if !previewNext, !currentWeekIsKnown, currentWeek < 20 {
+                let retry = await ScheduleSync(cache: cache, semester: semester, week: true).nextAttempt(hasCache: false)
+                guard requestID == id, !currentWeekIsKnown, state.value == result.courses else { return }
+                retryAt = retry ?? now().addingTimeInterval(15)
+            }
             // Without a valid week anchor, keep the courses visible but do not
             // publish a made-up week to experience mode, widgets or reminders.
             guard previewNext || currentWeekIsKnown else { return }
@@ -147,19 +187,26 @@ final class ScheduleViewModel: ObservableObject {
                 updatesCurrentWeek: !previewNext
             )
             if !previewNext {
+                guard requestID == id, !Task.isCancelled, state.value == result.courses else { return }
                 try? await shortcutStore.record(
                     courses: result.courses, semester: semester,
                     currentWeek: currentWeekIsKnown ? currentWeek : nil,
                     source: result.source, at: referenceDate
                 )
+                guard requestID == id, !Task.isCancelled, state.value == result.courses else { return }
                 await updateSystemIntegrations(courses: result.courses, referenceDate: referenceDate)
             }
         } catch is CancellationError {
-            return
+            if requestID == id, state.isLoading {
+                state = .failed(AppErrorState(message: "课表加载中断，请重试"))
+                if !previewNext { retryAt = now().addingTimeInterval(15) }
+            }
         } catch {
             // Keep the previous term readable without publishing it as today's schedule.
             let previous = previewNext ? nil : await currentRepository.cachedCourses(for: semester.previous)
+            let retry = previewNext ? nil : await ScheduleSync(cache: cache, semester: semester).nextAttempt(hasCache: false)
             guard requestID == id, !Task.isCancelled else { return }
+            retryAt = retry
             if let previous {
                 showingPreviousSemester = true
                 currentWeekIsKnown = false
@@ -168,7 +215,11 @@ final class ScheduleViewModel: ObservableObject {
                 state = .loaded(previous)
                 return
             }
-            state = .failed(AppErrorState(error: error, route: "scheduleview"))
+            if error as? ScheduleRepositoryError == .waitingToRetry {
+                state = .failed(AppErrorState(message: "联网后将自动重试，也可手动刷新"))
+            } else {
+                state = .failed(AppErrorState(error: error, route: "scheduleview"))
+            }
         }
     }
 
@@ -322,7 +373,8 @@ struct ScheduleView: View {
         _model = StateObject(wrappedValue: ScheduleViewModel(
             api: appModel.campusAPI,
             userID: userID,
-            accessMode: accessMode
+            accessMode: accessMode,
+            store: appModel.scheduleStore
         ))
         _isExperienceMode = State(initialValue: accessMode == .experience)
     }
@@ -366,6 +418,14 @@ struct ScheduleView: View {
             }
             await model.load(demo: AppRuntime.isDemoSession, previewNext: previewNextSemester)
         }
+        .task(id: scenePhase == .active ? model.retryAt : nil) {
+            guard scenePhase == .active, let date = model.retryAt else { return }
+            do { try await Task.sleep(for: .seconds(max(1, date.timeIntervalSinceNow))) }
+            catch { return }
+            // A successful save clears retryAt. Don't cancel the following week read with this timer.
+            Task { await model.recoverIfNeeded(reconnected: false) }
+        }
+        .retryOnReconnect { await model.recoverIfNeeded(reconnected: true) }
         .onChange(of: currentDisplayWeek) { oldWeek, newWeek in
             if selectedWeek == oldWeek { selectedWeek = newWeek }
         }

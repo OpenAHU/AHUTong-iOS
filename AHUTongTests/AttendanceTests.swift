@@ -2,11 +2,6 @@ import XCTest
 @testable import AHUTong
 
 final class AttendanceTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        AttendanceFixtureProtocol.reset()
-    }
-
     func testAbsenceUsesActualAccountDateAndSectionsRatherThanSemesterTemplate() throws {
         let page = try AttendanceContract.parsePage(Data(#"{"code":200,"data":{"totalCount":1,"list":[{"subjectBean":{"sName":"高等数学","sCode":"M001"},"accountBean":{"checkdate":"2026-10-23","startJc":3,"endJc":4},"accountDetailEntity":{"timingdate_startdate":"2026-01-01"},"classWaterBean":{"status":3,"operdate":""},"buildBean":{"name":"博学楼"},"isSupportAppeal":"1"}]}}"#.utf8))
         let record = try XCTUnwrap(page.records.first)
@@ -27,16 +22,19 @@ final class AttendanceTests: XCTestCase {
     }
 
     func testSchoolSSOParsesScriptCallbackAndRenewsRejectedAttendanceTokenOnce() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AttendanceFixtureProtocol.self]
-        let api = AttendanceAPIStub()
-        let remote = OfficialAttendanceRemote(api: api, session: URLSession(configuration: configuration))
-        let page = try await remote.page(status: 3, page: 2)
-        XCTAssertEqual(page.totalCount, 0)
-        let calls = await api.appsCount()
-        XCTAssertEqual(calls, 4)
-        XCTAssertEqual(AttendanceFixtureProtocol.pageRequests, 2)
-        XCTAssertTrue(AttendanceFixtureProtocol.validRequest)
+        for rejection in [401, 403, 200] {
+            AttendanceFixtureProtocol.reset(rejection: rejection)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [AttendanceFixtureProtocol.self]
+            let api = AttendanceAPIStub()
+            let remote = OfficialAttendanceRemote(api: api, session: URLSession(configuration: configuration))
+            let page = try await remote.page(status: 3, page: 2)
+            XCTAssertEqual(page.totalCount, 0)
+            let calls = await api.appsCount()
+            XCTAssertEqual(calls, 4)
+            XCTAssertEqual(AttendanceFixtureProtocol.pageRequests, 2)
+            XCTAssertTrue(AttendanceFixtureProtocol.validRequest)
+        }
     }
 }
 
@@ -59,7 +57,10 @@ private final class AttendanceFixtureProtocol: URLProtocol, @unchecked Sendable 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var count = 0
     nonisolated(unsafe) private static var valid = true
-    static func reset() { lock.withLock { count = 0; valid = true } }
+    nonisolated(unsafe) private static var rejectionStatus = 401
+    static func reset(rejection: Int) {
+        lock.withLock { count = 0; valid = true; rejectionStatus = rejection }
+    }
     static var pageRequests: Int { lock.withLock { count } }
     static var validRequest: Bool { lock.withLock { valid } }
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -83,8 +84,8 @@ private final class AttendanceFixtureProtocol: URLProtocol, @unchecked Sendable 
                     && (object?["classWaterBean"] as? [String: Int])?["status"] == 3
                 return Self.count
             }
-            status = index == 1 ? 401 : 200
-            body = #"{"code":200,"data":{"totalCount":0,"list":[]}}"#
+            status = index == 1 ? Self.lock.withLock { Self.rejectionStatus } : 200
+            body = index == 1 ? #"{"code":"401"}"# : #"{"code":200,"data":{"totalCount":0,"list":[]}}"#
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)

@@ -159,7 +159,11 @@ actor OfficialAttendanceRemote: AttendanceRemote {
             let (data, response) = try await session.diagnosticData(for: request)
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse else { throw CampusWebError.invalidResponse }
-            if response.statusCode == 401, attempt == 0 { cachedToken = nil; continue }
+            if YCardSessionExpiry.isExpired(response, data: data) {
+                cachedToken = nil
+                if attempt == 0 { continue }
+                throw CampusCoreError.sessionRefreshDeferred
+            }
             guard response.statusCode == 200, response.url == AttendanceContract.pageURL else { throw CampusWebError.server("考勤查询失败，请稍后重试") }
             return try AttendanceContract.parsePage(data)
         }
@@ -184,9 +188,11 @@ actor OfficialAttendanceRemote: AttendanceRemote {
     private func token() async throws -> String {
         if let token = cachedToken, token.expiry.timeIntervalSinceNow > 60 { return token.value }
         for attempt in 0...1 {
-            let revision = await SessionRefreshCoordinator.shared.revision()
+            // A rejected card portal entry must not trigger an unrelated academic login.
+            var url = try await entryURL()
+            let academic = await SessionRefreshCoordinator.shared.revision(scope: .academic)
+            let card = await SessionRefreshCoordinator.shared.revision(scope: .campusCard)
             do {
-                var url = try await entryURL()
                 var cookies = try JSONDecoder().decode([CampusCookie].self, from: Data(try await api.cookiesFlat().utf8))
                 for _ in 0..<10 {
                     if let token = AttendanceContract.token(in: url) {
@@ -202,6 +208,10 @@ actor OfficialAttendanceRemote: AttendanceRemote {
                     let fields = response.allHeaderFields.reduce(into: [String: String]()) { $0[String(describing: $1.key)] = String(describing: $1.value) }
                     CampusCookieResponsePolicy.merge(HTTPCookie.cookies(withResponseHeaderFields: fields, for: url), into: &cookies,
                         identityIsAllowed: { $0.matches(url) })
+                    // A CAS login URL can be a legitimate intermediate redirect in SSO.
+                    if response.statusCode == 401 || response.statusCode == 403 {
+                        throw CampusWebError.unauthorized
+                    }
                     guard (200..<400).contains(response.statusCode) else { throw CampusWebError.server("教务考勤登录服务暂不可用") }
                     guard let target = response.value(forHTTPHeaderField: "Location") ?? AttendanceContract.scriptRedirect(data) else {
                         throw CampusWebError.unauthorized
@@ -210,7 +220,10 @@ actor OfficialAttendanceRemote: AttendanceRemote {
                 }
                 throw CampusWebError.server("教务考勤跳转次数过多")
             } catch CampusWebError.unauthorized where attempt == 0 {
-                try await SessionRefreshCoordinator.shared.refresh(scope: .academic, observedRevision: revision) { [api] in try await api.refreshSession(scope: .academic) }
+                let scope: CampusSessionScope = url.host?.lowercased() == "adwmh.ahu.edu.cn" ? .campusCard : .academic
+                try await SessionRefreshCoordinator.shared.refresh(
+                    scope: scope, observedRevision: scope == .campusCard ? card : academic
+                ) { [api] in try await api.refreshSession(scope: scope) }
             }
         }
         throw CampusWebError.unauthorized

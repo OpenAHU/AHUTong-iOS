@@ -49,15 +49,24 @@ struct ScheduleWeekRepository: Sendable {
     }
 
     func refresh(courseSource: ScheduleSnapshotSource = .remote) async throws -> ScheduleWeekSnapshot {
-        // A remote course fetch already reserved this sync, including its week request.
-        if courseSource == .cache, !(await ScheduleSync(cache: cache, semester: semester).begin(at: now())) {
-            throw ScheduleRepositoryError.noValidCourses
+        let date = now()
+        let sync = ScheduleSync(cache: cache, semester: semester, week: true)
+        let key = ScheduleKey(cache, semester)
+        return try await ScheduleSync.weeks.fetch(key, at: date, manual: !SessionRefreshCoordinator.isPassive) {
+            if courseSource == .cache { try await sync.check(at: date, hasCache: false) }
+            do {
+                let week = try await api.currentWeek()
+                try Task.checkCancellation()
+                guard (1...20).contains(week) else { throw CampusCoreError.invalidResponse }
+                return ScheduleWeekSnapshot(week: week, referenceDate: date)
+            } catch {
+                try Task.checkCancellation()
+                if !(error is CancellationError) { await sync.record(at: date, hasCache: false) }
+                throw error
+            }
+        } save: { snapshot in
+            try await store.save(snapshot)
+            await sync.record(at: date, hasCache: true)
         }
-        let week = try await api.currentWeek()
-        try Task.checkCancellation()
-        guard (1...20).contains(week) else { throw CampusCoreError.invalidResponse }
-        let snapshot = ScheduleWeekSnapshot(week: week, referenceDate: now())
-        try await store.save(snapshot)
-        return snapshot
     }
 }

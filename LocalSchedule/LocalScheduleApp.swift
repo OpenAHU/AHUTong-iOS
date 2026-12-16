@@ -171,7 +171,7 @@ private struct LocalHome: View {
     }
 
     private func tile(_ name: String) -> some View {
-        HomeTextWidgetCard(title: name, isEditing: false).frame(height: 94)
+        HomeTextWidgetCard(title: name).frame(height: 94)
     }
 }
 
