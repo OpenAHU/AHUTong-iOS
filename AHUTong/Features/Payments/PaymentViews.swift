@@ -94,7 +94,22 @@ struct CardRechargeView: View {
                     }
                     .padding(.horizontal, 16)
                     .disabled(coordinator.phase != .idle || submitting)
-                    if method != .alipay {
+                    if canReviewBill, sameAccount, let pending = coordinator.pendingPayment {
+                        AndroidCard(radius: 16) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("请先核对这笔充值，暂勿重复支付。")
+                                if let orderID = pending.orderID {
+                                    LabeledContent("订单号", value: orderID)
+                                        .textSelection(.enabled)
+                                        .foregroundStyle(.secondary)
+                                }
+                                NavigationLink("查看校园卡账单") { CardBillingView(appModel: appModel) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
+                        .padding(.horizontal, 16)
+                    } else if method != .alipay {
                         PaymentAmountCard(title: "充值金额", amount: $amount, identifier: "payment.card.amount")
                             .disabled(coordinator.phase != .idle || submitting)
                     }
@@ -115,7 +130,7 @@ struct CardRechargeView: View {
                             coordinator.reset()
                         }
                     } reconcile: {
-                        Task { await coordinator.resumeExternalReturn() }
+                        Task { if sameAccount { await coordinator.resumeExternalReturn() } }
                     } reset: {
                         coordinator.reset()
                     }
@@ -127,12 +142,14 @@ struct CardRechargeView: View {
         }
         .paymentKeyboardDismissal()
         .task {
+            guard sameAccount else { return }
             if let pending = coordinator.pendingPayment { selectedMethod = pending.method }
             await coordinator.resumePendingOrder()
+            if case .succeeded = coordinator.phase { return }
             await accountModel.load()
         }
         .onOpenURL { url in
-            guard url.scheme == "ahutong", url.host == "payment-return" else { return }
+            guard sameAccount, url.scheme == "ahutong", url.host == "payment-return" else { return }
             Task { await coordinator.resumeExternalReturn() }
         }
         .onChange(of: coordinator.phase) { _, phase in
@@ -210,6 +227,13 @@ struct CardRechargeView: View {
 
     private var method: PaymentMethod {
         selectedMethod ?? (prefersCMB ? .chinaMerchantsBank : .bankCard)
+    }
+
+    private var canReviewBill: Bool {
+        switch coordinator.phase {
+        case .creationUnknown, .unknown: true
+        default: false
+        }
     }
 
     private var sameAccount: Bool {
@@ -1143,22 +1167,33 @@ struct AndroidPaymentDialog<Content: View, Actions: View>: View {
     }
 }
 
-extension View {
-    /// Number and phone pads have no Return key. Keep confirmation controls
-    /// reachable without requiring a successful interactive scroll gesture.
-    func paymentKeyboardDismissal() -> some View {
-        toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil, from: nil, for: nil
-                    )
+private struct PaymentKeyboardDismissal: ViewModifier {
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+                if visible {
+                    Button("完成") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                        )
+                    }
+                    .componentButton()
+                    .accessibilityIdentifier("payment.keyboard.done")
+                    .padding(.trailing, 16)
+                    .padding(.vertical, 4)
                 }
-                .accessibilityIdentifier("payment.keyboard.done")
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in visible = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in visible = false }
+            .onDisappear { visible = false }
+    }
+}
+
+extension View {
+    func paymentKeyboardDismissal() -> some View {
+        modifier(PaymentKeyboardDismissal())
     }
 }
 

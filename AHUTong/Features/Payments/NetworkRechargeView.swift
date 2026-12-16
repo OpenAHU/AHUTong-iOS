@@ -478,7 +478,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
     private func performLoad(
         mayRefreshSession: Bool
     ) async throws -> NetworkRechargeSnapshot {
-        let revision = await refreshCoordinator.revision()
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         do {
             return try await performLoadOnce()
         } catch NetworkRechargeSafetyError.credentialsUnavailable
@@ -486,8 +486,8 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
             accessToken = nil
             sessionCookies = []
             do {
-                try await refreshCoordinator.refresh(observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .academic)
+                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .campusCard)
                 }
             } catch {
                 throw NetworkRechargeSafetyError.credentialsUnavailable
@@ -667,7 +667,7 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
         guard let response = response as? HTTPURLResponse else {
             throw NetworkRechargeSafetyError.invalidResponse
         }
-        if CampusSessionExpiryDetector.isExpired(response: response, data: data) {
+        if YCardSessionExpiry.isExpired(response, data: data) {
             throw NetworkRechargeSafetyError.credentialsUnavailable
         }
         captureResponseCookies(response, requestURL: url)
