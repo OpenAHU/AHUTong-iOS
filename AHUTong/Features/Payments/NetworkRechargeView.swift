@@ -485,14 +485,12 @@ actor OfficialNetworkRechargeDataSource: NetworkRechargeDataSource {
             where mayRefreshSession {
             accessToken = nil
             sessionCookies = []
-            do {
-                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .campusCard)
-                }
-            } catch {
-                throw NetworkRechargeSafetyError.credentialsUnavailable
+            try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
+                try await campusAPI.refreshSession(scope: .campusCard)
             }
             return try await performLoad(mayRefreshSession: false)
+        } catch NetworkRechargeSafetyError.credentialsUnavailable {
+            throw CampusCoreError.sessionRefreshDeferred
         }
     }
 
@@ -738,12 +736,21 @@ final class NetworkRechargeViewModel: ObservableObject {
     @Published private(set) var state: State = .loading
     private let dataSource: any NetworkRechargeDataSource
     private var loadRevision = 0
+    private var canRecover = false
+    @Published private(set) var retryAt: Date?
 
     init(dataSource: any NetworkRechargeDataSource) {
         self.dataSource = dataSource
     }
 
-    func load() async {
+    func recoverIfNeeded() async {
+        guard canRecover, case .failed = state else { return }
+        await load(automatic: true)
+    }
+
+    func load(automatic: Bool = false) async {
+        canRecover = false
+        if !automatic { retryAt = nil }
         loadRevision += 1
         let revision = loadRevision
         state = .loading
@@ -751,17 +758,22 @@ final class NetworkRechargeViewModel: ObservableObject {
             let snapshot = try await dataSource.load()
             guard revision == loadRevision else { return }
             state = .ready(snapshot)
-        } catch is CancellationError {
-            return
-        } catch let error as NetworkRechargeSafetyError {
-            guard revision == loadRevision else { return }
-            state = .failed(error.localizedDescription)
-        } catch let error as CampusCoreError where error == .unauthorized {
-            guard revision == loadRevision else { return }
-            state = .failed("校园卡登录状态已失效，请重新登录后重试")
+            retryAt = nil
         } catch {
-            guard revision == loadRevision else { return }
-            state = .failed(NetworkRechargeSafetyError.unavailable.localizedDescription)
+            guard revision == loadRevision, !Task.isCancelled else { return }
+            let failure = DiagnosticFailure.classify(error)
+            canRecover = [.network, .timedOut, .deferred, .notForeground, .sessionExpired].contains(failure)
+                || error as? NetworkRechargeSafetyError == .unavailable
+            if let known = error as? NetworkRechargeSafetyError {
+                state = .failed(known.localizedDescription)
+            } else if [.credentialsUnavailable, .credentialsRejected].contains(failure) {
+                state = .failed(NetworkRechargeSafetyError.credentialsUnavailable.localizedDescription)
+            } else if [.sessionExpired, .deferred, .notForeground].contains(failure) {
+                state = .failed("校园卡会话暂未恢复，请稍后重试")
+            } else {
+                state = .failed(NetworkRechargeSafetyError.unavailable.localizedDescription)
+            }
+            retryAt = canRecover && !automatic ? Date().addingTimeInterval(15) : nil
         }
     }
 }
@@ -856,6 +868,10 @@ struct NetworkRechargeView: View {
         }
         .paymentKeyboardDismissal()
         .navigationTitle("网费充值")
+        .recoverRead(at: model.retryAt) {
+            guard !demo, coordinator.phase == .idle, coordinator.pendingPayment == nil, !showsPasswordDialog else { return }
+            await model.recoverIfNeeded()
+        }
         .toolbar(.visible, for: .navigationBar)
         .task {
             await coordinator.resumePendingOrder()
