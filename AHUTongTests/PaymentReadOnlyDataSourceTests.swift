@@ -1107,9 +1107,12 @@ final class ElectricityAccountViewModelTests: XCTestCase {
     }
 
     func testRoomPaymentContextFollowsSelectionAndClearsOnAncestorChange() async throws {
-        let model = ElectricityAccountViewModel(
-            dataSource: ContextElectricityAccountDataSource()
-        )
+        let suite = "test.electricity.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ElectricityRoomPresetStore(userID: "A", defaults: defaults)
+        let source = ContextElectricityAccountDataSource()
+        let model = ElectricityAccountViewModel(dataSource: source, presetStore: store)
         await model.load()
 
         await model.selectCampus(named: "校区 A")?.value
@@ -1128,6 +1131,19 @@ final class ElectricityAccountViewModelTests: XCTestCase {
         await model.selectCampus(named: "校区 A")?.value
         XCTAssertNil(model.selectedRoom)
         XCTAssertNil(model.selectedRoomThirdPartyJSON)
+
+        let preset = try XCTUnwrap(store.load().first)
+        XCTAssertEqual(preset.room.value, "room-305")
+        XCTAssertTrue(ElectricityRoomPresetStore(userID: "B", defaults: defaults).load().isEmpty)
+        let restored = ElectricityAccountViewModel(dataSource: source, presetStore: store)
+        XCTAssertNil(restored.selectedRoomThirdPartyJSON)
+        await restored.load()
+        XCTAssertEqual(restored.currentPreset, preset)
+        XCTAssertNotNil(restored.selectedRoomThirdPartyJSON)
+        XCTAssertEqual(store.load(), [preset])
+        restored.removePreset(preset)
+        XCTAssertNil(restored.selectedRoomThirdPartyJSON)
+        XCTAssertTrue(store.load().isEmpty)
     }
 
     private func waitUntil(
