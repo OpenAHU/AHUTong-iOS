@@ -253,7 +253,6 @@ struct HomeView: View {
     @AppStorage("weather.home.show-temperature") private var weatherHomeShowsTemperature = true
     @AppStorage("weather.home.show-condition") private var weatherHomeShowsCondition = true
     @AppStorage("weather.home.show-air-quality") private var weatherHomeShowsAirQuality = true
-    @AppStorage private var prefersCMBCardRecharge: Bool
     @State private var showsCardRecharge = false
     private let appModel: AppModel
     private let layoutStore: JSONStore<HomeWidgetLayout>
@@ -276,10 +275,6 @@ struct HomeView: View {
         self.onOpenSchedule = onOpenSchedule
         let userID: String
         if case let .authenticated(user) = appModel.sessionState { userID = user.studentID } else { userID = "guest" }
-        _prefersCMBCardRecharge = AppStorage(
-            wrappedValue: false,
-            AccountPreferenceKey.make("payment.cmb-card-recharge-preferred", userID: userID)
-        )
         _model = StateObject(wrappedValue: HomeViewModel(api: appModel.campusAPI, userID: userID))
         layoutStore = JSONStore(
             store: UserScopedStore(store: AppPersistence.migratingDefaults(), userID: userID),
@@ -329,11 +324,7 @@ struct HomeView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $showsCardRecharge) {
-            if prefersCMBCardRecharge {
-                CMBRechargeView(appModel: appModel).androidDetailScreen()
-            } else {
-                CardRechargeView(appModel: appModel).androidDetailScreen()
-            }
+            CardRechargeView(appModel: appModel).androidDetailScreen()
         }
         .task {
             await loadLayout()

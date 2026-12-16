@@ -80,6 +80,20 @@ final class PaymentCoordinatorTests: XCTestCase {
         XCTAssertTrue(orderID.hasPrefix("MOCK-CARD"))
     }
 
+    func testUnknownCMBResultSurvivesRelaunchAndBlocksAnotherBank() async throws {
+        let store = makePendingStore()
+        let first = PaymentCoordinator(feature: .cardRecharge, gateway: DemoPaymentGateway(mode: .unknown), pendingStore: store)
+        await first.submit(try request(feature: .cardRecharge, method: .chinaMerchantsBank))
+        let pending = try XCTUnwrap(store.load())
+        XCTAssertEqual(pending.method, .chinaMerchantsBank)
+        XCTAssertEqual(pending.stage, .resultUnknown)
+
+        let reopened = PaymentCoordinator(feature: .cardRecharge, gateway: DemoPaymentGateway(), pendingStore: store)
+        await reopened.submit(try request(feature: .cardRecharge, method: .bankCard))
+        XCTAssertEqual(store.load(), pending)
+        guard case .unknown = reopened.phase else { return XCTFail("待核验订单不能重新扣款") }
+    }
+
     func testRejectedServerResultNeverPresentsSuccess() async throws {
         let coordinator = makeCoordinator(
             feature: .bathroom,

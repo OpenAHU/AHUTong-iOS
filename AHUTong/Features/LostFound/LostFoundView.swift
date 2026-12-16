@@ -22,6 +22,8 @@ final class LostFoundViewModel: ObservableObject {
     @Published private(set) var needsCampusLogin = false
     @Published private(set) var isLoggingIntoCampus = false
     @Published private(set) var myPostsState: LoadableState<[LostFoundItem]> = .idle
+    @Published private(set) var myPostsWarning: String?
+    private var postsRevision = 0
     @Published private(set) var currentState = 1
     @Published private(set) var hasMore = false
     @Published private(set) var isLoadingMore = false
@@ -138,13 +140,20 @@ final class LostFoundViewModel: ObservableObject {
     }
 
     func loadMyPosts() async {
-        myPostsState = .loading
+        postsRevision += 1
+        let revision = postsRevision
+        myPostsWarning = nil
+        if myPostsState.value == nil { myPostsState = .loading }
         do {
             let items = try await remote.ownedPosts(userID: currentUserID)
+            guard revision == postsRevision, !Task.isCancelled else { return }
             myPostsState = items.isEmpty ? .empty : .loaded(items)
         } catch {
+            guard revision == postsRevision, !Task.isCancelled else { return }
             recordAuthorizationFailure(error)
-            myPostsState = .failed(AppErrorState(error: error, route: "lostfoundview"))
+            let failure = AppErrorState(error: error, route: "lostfoundview")
+            if myPostsState.value == nil { myPostsState = .failed(failure) }
+            else { myPostsWarning = "未能刷新，正在显示上次读取的帖子。" }
         }
     }
 
@@ -168,13 +177,17 @@ final class LostFoundViewModel: ObservableObject {
     }
 
     func delete(_ item: LostFoundItem) async -> Bool {
-        guard item.pubuser?.idNumber == currentUserID else {
+        guard item.belongs(to: currentUserID) else {
             mutation = .failed("只能删除自己发布的帖子")
             return false
         }
         mutation = .working
         do {
             try await remote.delete(id: item.id)
+            if let previous = myPostsState.value {
+                let remaining = previous.filter { $0.id != item.id }
+                myPostsState = remaining.isEmpty ? .empty : .loaded(remaining)
+            }
             async let list: Void = load()
             async let owned: Void = loadMyPosts()
             _ = await (list, owned)
@@ -328,7 +341,7 @@ struct LostFoundView: View {
                 .accessibilityIdentifier("lost-found.empty")
         case let .failed(error):
             ContentUnavailableView {
-                Label("加载失败", systemImage: "wifi.exclamationmark")
+                Label("加载失败", systemImage: "exclamationmark.triangle")
             } description: { Text(error.message) } actions: {
                 Button("重试") { Task { await model.load() } }.componentButton()
             }
@@ -548,6 +561,9 @@ private struct LostFoundMyPostsView: View {
 
     var body: some View {
         ComponentList {
+            if let warning = model.myPostsWarning {
+                Text(warning).font(.footnote).foregroundStyle(.secondary)
+            }
             switch model.myPostsState {
             case .idle, .loading:
                 ProgressView("加载我的帖子…")
@@ -555,7 +571,7 @@ private struct LostFoundMyPostsView: View {
                 ContentUnavailableView("暂无帖子", systemImage: "tray")
             case let .failed(error):
                 ContentUnavailableView {
-                    Label("加载失败", systemImage: "wifi.exclamationmark")
+                    Label("加载失败", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error.message)
                 } actions: {

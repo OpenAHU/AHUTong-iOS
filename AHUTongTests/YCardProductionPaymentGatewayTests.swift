@@ -69,7 +69,7 @@ final class YCardProductionPaymentSigningTests: XCTestCase {
     }
 
     func testCardBankBodyKeepsSynAccessSourceOutsideAndroidSignature() throws {
-        let form = try signer().cardBankSubmit(orderID: "ORDER-FIXED-01")
+        let form = try signer().cardBankSubmit(orderID: "ORDER-FIXED-01", channel: .agricultural)
         XCTAssertEqual(form.fields.map(\.name), [
             "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
             "userAgent", "APP_ID", "TIMESTAMP", "SIGN_TYPE", "NONCE", "SIGN",
@@ -296,15 +296,28 @@ final class YCardProductionPaymentRequestPolicyTests: XCTestCase {
         }
     }
 
+    func testCMBFormIsRejectedForTheAgriculturalBankChannel() throws {
+        let signer = YCardProductionPaymentSigner()
+        let form = try signer.cardBankSubmit(orderID: "MOCK-CMB", channel: .chinaMerchants)
+        let request = try YCardProductionPaymentClient.makeRequest(
+            .cardBankSubmit(.chinaMerchants), formFields: form.fields, accessToken: "fixture-token", cookies: []
+        )
+        XCTAssertThrowsError(try YCardProductionPaymentRequestPolicy.authorize(
+            request, operation: .cardBankSubmit(.agricultural)
+        ))
+        XCTAssertNil(YCardBankChannel(method: .alipay))
+        XCTAssertNil(YCardBankChannel(method: .campusAccount))
+    }
+
     func testUnregisteredHostPathMethodAndQueryFailClosed() throws {
         let signer = YCardProductionPaymentSigner(
             clock: { Date(timeIntervalSince1970: 1_767_326_645) },
             nonce: { "abc123def45" },
             timeZone: TimeZone(secondsFromGMT: 0)!
         )
-        let form = try signer.cardBankSubmit(orderID: "ORDER-FIXTURE")
+        let form = try signer.cardBankSubmit(orderID: "ORDER-FIXTURE", channel: .agricultural)
         let valid = try YCardProductionPaymentClient.makeRequest(
-            .cardBankSubmit,
+            .cardBankSubmit(.agricultural),
             formFields: form.fields,
             accessToken: "fixture-token",
             cookies: []
@@ -321,7 +334,7 @@ final class YCardProductionPaymentRequestPolicyTests: XCTestCase {
             XCTAssertThrowsError(
                 try YCardProductionPaymentRequestPolicy.authorize(
                     request,
-                    operation: .cardBankSubmit
+                    operation: .cardBankSubmit(.agricultural)
                 )
             )
         }
@@ -421,7 +434,39 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         XCTAssertEqual(refreshCount, 1)
     }
 
+    func testCMBResumesOnlyTheSavedChannelAndNeverRepeatsFinalSubmission() async throws {
+        YCardProductionTestURLProtocol.handler = { request, index in
+            if index == 1 {
+                XCTAssertEqual(request.url?.path, "/blade-pay/pay")
+                let values = try StrictServerFormTestDecoder.values(request)
+                XCTAssertEqual(values["orderid"], "CMB-ORDER")
+                XCTAssertEqual(values["paytype"], "PAYMENTCASHIER")
+                XCTAssertEqual(values["paytypeid"], "81")
+                XCTAssertTrue(YCardProductionPaymentSigner.verifiesCardBankSubmit(values))
+                return try response(request, json: #"{"code":200,"data":"accepted"}"#)
+            }
+            throw YCardProductionMockError.unexpectedRequest
+        }
+        let gateway = makeGateway()
+        let first = try await gateway.prepareConfirmation(orderID: "CMB-ORDER", feature: .cardRecharge,
+                                                           method: .chinaMerchantsBank, authorization: nil)
+        let duplicate = try await gateway.prepareConfirmation(orderID: "CMB-ORDER", feature: .cardRecharge,
+                                                               method: .chinaMerchantsBank, authorization: nil)
+        let result = try await gateway.submitPreparedConfirmation(first)
+        assertConfirmed(result)
+        _ = try await gateway.submitPreparedConfirmation(duplicate)
+        XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 1)
+    }
+
     func testCardBankCreateSubmitAndBalanceRefresh() async throws {
+        try await checkCardFlow(method: .bankCard, channel: .agricultural)
+    }
+
+    func testCMBCreateSubmitAndBalanceRefresh() async throws {
+        try await checkCardFlow(method: .chinaMerchantsBank, channel: .chinaMerchants)
+    }
+
+    private func checkCardFlow(method: PaymentMethod, channel: YCardBankChannel) async throws {
         let paths = YCardProductionLockedBox<[String]>([])
         YCardProductionTestURLProtocol.handler = { request, index in
             paths.withValue { $0.append(request.url?.path ?? "") }
@@ -435,6 +480,9 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
                     ]
                 )
             case 2:
+                let values = try StrictServerFormTestDecoder.values(request)
+                XCTAssertEqual(values["paytypeid"], channel.rawValue)
+                XCTAssertEqual(values["paytype"], channel.payType)
                 return try response(
                     request,
                     json: #"{"code":200,"success":true,"data":"accepted","msg":"ok"}"#
@@ -452,7 +500,7 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         let order = try await gateway.createOrder(
             request: try paymentRequest(
                 feature: .cardRecharge,
-                method: .bankCard,
+                method: method,
                 context: .card(cardType: "01")
             ),
             idempotencyKey: "card-key"
@@ -461,7 +509,7 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
         let prepared = try await gateway.prepareConfirmation(
             orderID: order.id,
             feature: .cardRecharge,
-            method: .bankCard,
+            method: method,
             authorization: nil
         )
         let status = try await gateway.submitPreparedConfirmation(prepared)

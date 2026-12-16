@@ -271,6 +271,10 @@ final class SettingsExperienceUITests: XCTestCase {
         for _ in 0..<3 where !notes.isHittable { app.swipeUp() }
         notes.tap()
         XCTAssertTrue(app.alerts["更新说明"].waitForExistence(timeout: 3))
+        let message = app.alerts["更新说明"].staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '考试预测' AND label CONTAINS '招商银行' AND label CONTAINS '失物招领'")
+        )
+        XCTAssertEqual(message.count, 1)
         capture("update-notes", app)
         app.alerts.buttons["确定"].tap()
         XCTAssertTrue(app.alerts["更新说明"].waitForNonExistence(timeout: 3))

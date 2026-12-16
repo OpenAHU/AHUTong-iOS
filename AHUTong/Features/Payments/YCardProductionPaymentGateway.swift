@@ -104,14 +104,14 @@ struct YCardProductionPaymentSigner: Sendable {
         return YCardSignedForm(fields: business + metadata.bodyFields(signature: signature))
     }
 
-    func cardBankSubmit(orderID: String) throws -> YCardSignedForm {
+    func cardBankSubmit(orderID: String, channel: YCardBankChannel) throws -> YCardSignedForm {
         try validateOrderID(orderID)
         let metadata = try makeMetadata()
         let signedBusiness = [
             YCardPaymentFormField("orderid", orderID),
             YCardPaymentFormField("paystep", "2"),
-            YCardPaymentFormField("paytype", "BANKCARD"),
-            YCardPaymentFormField("paytypeid", "63"),
+            YCardPaymentFormField("paytype", channel.payType),
+            YCardPaymentFormField("paytypeid", channel.rawValue),
             YCardPaymentFormField("redirect_url", YCardClientProtocolMaterial.cardRedirectURL),
             YCardPaymentFormField("userAgent", "h5")
         ]
@@ -123,8 +123,8 @@ struct YCardProductionPaymentSigner: Sendable {
         ] + signedBusiness
         let signature = Self.signature(for: signingFields)
         let body = [
-            YCardPaymentFormField("paytypeid", "63"),
-            YCardPaymentFormField("paytype", "BANKCARD"),
+            YCardPaymentFormField("paytypeid", channel.rawValue),
+            YCardPaymentFormField("paytype", channel.payType),
             YCardPaymentFormField("paystep", "2"),
             YCardPaymentFormField("orderid", orderID),
             YCardPaymentFormField("redirect_url", YCardClientProtocolMaterial.cardRedirectURL),
@@ -496,10 +496,30 @@ enum YCardSecureKeyboardMapper {
     }
 }
 
+enum YCardBankChannel: String, Sendable {
+    case agricultural = "63"
+    case chinaMerchants = "81"
+
+    init?(method: PaymentMethod) {
+        switch method {
+        case .bankCard: self = .agricultural
+        case .chinaMerchantsBank: self = .chinaMerchants
+        case .alipay, .campusAccount: return nil
+        }
+    }
+
+    var payType: String {
+        switch self {
+        case .agricultural: "BANKCARD"
+        case .chinaMerchants: "PAYMENTCASHIER"
+        }
+    }
+}
+
 enum YCardProductionPaymentOperation: Equatable, Sendable {
     case cardBalance
     case cardCreate
-    case cardBankSubmit
+    case cardBankSubmit(YCardBankChannel)
     case bathroomBalance(feeItemID: String)
     case bathroomCreate(feeItemID: String)
     case bathroomSubmit
@@ -580,7 +600,7 @@ enum YCardProductionPaymentOperation: Equatable, Sendable {
 }
 
 enum YCardProductionPaymentRequestPolicy {
-    static let credentialPersistence: CMBRechargeCredentialPersistence = .memoryOnly
+    static let credentialPersistence: PaymentCredentialPersistence = .memoryOnly
 
     static func authorize(
         _ request: URLRequest,
@@ -645,14 +665,14 @@ enum YCardProductionPaymentRequestPolicy {
                   form["synAccessSource"] == "h5",
                   YCardProductionPaymentSigner.verifiesCardCreate(form) else { throw disallowed }
             try requireSignedMetadata(form)
-        case .cardBankSubmit:
+        case let .cardBankSubmit(channel):
             try require(form, keys: [
                 "paytypeid", "paytype", "paystep", "orderid", "redirect_url",
                 "userAgent", "APP_ID", "TIMESTAMP", "SIGN_TYPE", "NONCE", "SIGN",
                 "synAccessSource"
             ])
-            guard form["paytypeid"] == "63",
-                  form["paytype"] == "BANKCARD",
+            guard form["paytypeid"] == channel.rawValue,
+                  form["paytype"] == channel.payType,
                   form["paystep"] == "2",
                   form["userAgent"] == "h5",
                   form["synAccessSource"] == "h5",
@@ -1190,7 +1210,7 @@ actor YCardProductionPaymentClient {
             [CampusCookie].self,
             from: Data(rawCookies.utf8)
         )) ?? []
-        sessionCookies = decoded.filter(CampusCookieWebBridge.isTrustedSchoolCookie)
+        sessionCookies = decoded.filter(CampusCookie.isTrustedSchoolCookie)
     }
 
     private func captureResponseCookies(
@@ -1210,8 +1230,8 @@ actor YCardProductionPaymentClient {
         CampusCookieResponsePolicy.merge(
             received,
             into: &sessionCookies,
-            identityIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie,
-            storedCookieIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie
+            identityIsAllowed: CampusCookie.isTrustedSchoolCookie,
+            storedCookieIsAllowed: CampusCookie.isTrustedSchoolCookie
         )
     }
 
@@ -1461,7 +1481,10 @@ actor YCardProductionPaymentGateway: PaymentGateway {
             throw PaymentGatewayError.featureMismatch
         }
         if let existing = orderByIdempotencyKey[idempotencyKey],
-           orders[existing] != nil {
+           let record = orders[existing] {
+            guard record.feature == request.feature, record.method == request.method else {
+                throw PaymentGatewayError.featureMismatch
+            }
             return PaymentOrder(id: existing, externalURL: nil)
         }
         guard !uncertainCreationKeys.contains(idempotencyKey) else {
@@ -1493,7 +1516,7 @@ actor YCardProductionPaymentGateway: PaymentGateway {
         let result: YCardProductionHTTPResult
         do {
             switch (request.feature, request.method, request.context) {
-            case let (.cardRecharge, .bankCard, .card(cardType)):
+            case let (.cardRecharge, method, .card(cardType)) where YCardBankChannel(method: method) != nil:
                 result = try await client.execute(
                     .cardCreate,
                     formFields: try signer.cardCreate(
@@ -1607,12 +1630,12 @@ actor YCardProductionPaymentGateway: PaymentGateway {
             authorization?.clear()
             throw PaymentGatewayError.invalidResponse
         }
-        if feature == .cardRecharge && method == .bankCard {
+        if feature == .cardRecharge, let channel = YCardBankChannel(method: method) {
             authorization?.clear()
             return Prepared(
                 orderID: orderID,
                 feature: feature,
-                operation: .cardBankSubmit
+                operation: .cardBankSubmit(channel)
             )
         }
         guard method == .campusAccount,
@@ -1705,12 +1728,21 @@ actor YCardProductionPaymentGateway: PaymentGateway {
               record.feature == payload.feature else {
             throw PaymentGatewayError.invalidResponse
         }
+        if record.feature == .cardRecharge {
+            if let status = record.terminalStatus { return status }
+            // Reserve before the first suspension, even for two independently prepared confirmations.
+            record.terminalStatus = .unknown("充值结果待核验，请勿重复提交")
+            orders[payload.orderID] = record
+        }
 
         let fields: [YCardPaymentFormField]
         do {
             switch payload.operation {
-            case .cardBankSubmit:
-                fields = try signer.cardBankSubmit(orderID: payload.orderID).fields
+            case let .cardBankSubmit(channel):
+                guard record.feature == .cardRecharge, YCardBankChannel(method: record.method) == channel else {
+                    throw YCardProductionPaymentError.invalidRequest
+                }
+                fields = try signer.cardBankSubmit(orderID: payload.orderID, channel: channel).fields
             case .bathroomSubmit:
                 guard let uuid = payload.uuid,
                       let mapped = payload.mappedPassword else {
@@ -1961,6 +1993,7 @@ actor YCardProductionPaymentGateway: PaymentGateway {
     ) -> Bool {
         switch (feature, method) {
         case (.cardRecharge, .bankCard),
+             (.cardRecharge, .chinaMerchantsBank),
              (.bathroom, .campusAccount),
              (.electricity, .campusAccount),
              (.networkRecharge, .campusAccount):
