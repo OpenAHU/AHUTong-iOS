@@ -80,6 +80,20 @@ final class PaymentCoordinatorTests: XCTestCase {
         XCTAssertTrue(orderID.hasPrefix("MOCK-CARD"))
     }
 
+    func testUnknownCMBResultSurvivesRelaunchAndBlocksAnotherBank() async throws {
+        let store = makePendingStore()
+        let first = PaymentCoordinator(feature: .cardRecharge, gateway: DemoPaymentGateway(mode: .unknown), pendingStore: store)
+        await first.submit(try request(feature: .cardRecharge, method: .chinaMerchantsBank))
+        let pending = try XCTUnwrap(store.load())
+        XCTAssertEqual(pending.method, .chinaMerchantsBank)
+        XCTAssertEqual(pending.stage, .resultUnknown)
+
+        let reopened = PaymentCoordinator(feature: .cardRecharge, gateway: DemoPaymentGateway(), pendingStore: store)
+        await reopened.submit(try request(feature: .cardRecharge, method: .bankCard))
+        XCTAssertEqual(store.load(), pending)
+        guard case .unknown = reopened.phase else { return XCTFail("待核验订单不能重新扣款") }
+    }
+
     func testRejectedServerResultNeverPresentsSuccess() async throws {
         let coordinator = makeCoordinator(
             feature: .bathroom,
@@ -967,28 +981,6 @@ final class PendingPaymentStoreTests: XCTestCase {
 }
 
 final class PaymentCatalogTests: XCTestCase {
-    func testCardRechargeFixtureUsesNonProductionAccountAndBalance() {
-        XCTAssertTrue(PaymentDemoCatalog.cardAccountID.hasPrefix("mock-"))
-        XCTAssertEqual(PaymentDemoCatalog.cardBalance, Decimal(string: "126.35"))
-    }
-
-    func testBathroomFixtureKeepsPhoneLookupAndDistinctAccounts() {
-        XCTAssertEqual(PaymentDemoCatalog.phone.count, 11)
-        XCTAssertEqual(
-            Set(PaymentDemoCatalog.bathrooms.map(\.id)).count,
-            PaymentDemoCatalog.bathrooms.count
-        )
-    }
-
-    func testElectricityFixtureProvidesCompleteSelectionPath() {
-        XCTAssertFalse(PaymentDemoCatalog.electricityRooms.isEmpty)
-        XCTAssertTrue(PaymentDemoCatalog.electricityRooms.allSatisfy {
-            !$0.campus.isEmpty
-                && !$0.building.isEmpty
-                && !$0.floor.isEmpty
-                && !$0.room.isEmpty
-        })
-    }
 }
 
 private struct PaymentStoreFixture {

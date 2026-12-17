@@ -5,18 +5,6 @@ import XCTest
 
 @MainActor
 final class ScheduleShortcutTests: XCTestCase {
-    func testTeachingWeekParsingNeverDefaultsMissingOrUnrelatedDataToWeekOne() {
-        for body in ["null", "{}", "true", "1.5", #"{"code":1}"#, #"{"data":null,"status":200}"#, "broken"] {
-            XCTAssertThrowsError(try TeachingWeekParser.parse(Data(body.utf8)), body)
-        }
-    }
-
-    func testTeachingWeekParserSupportsKnownResponseShapes() throws {
-        for (body, expected) in [("6", 6), (#"{"currentWeek":"3"}"#, 3), (#"{"data":{"teachWeek":4},"code":200}"#, 4)] {
-            XCTAssertEqual(try TeachingWeekParser.parse(Data(body.utf8)), expected)
-        }
-    }
-
     func testSpecifiedDateUsesExactWeekIndexesAndSundayMondayBoundary() {
         let snapshot = snapshot(courses: [course(weeks: [1, 3]), course(day: 7, id: "sunday")])
         XCTAssertEqual(query(snapshot, "2026-09-13").status, .courses)
@@ -213,6 +201,26 @@ final class ScheduleShortcutTests: XCTestCase {
         XCTAssertEqual(ShortcutDestination(url: URL(string: "ahutong://payment-code")!), .paymentCode)
         for url in ["https://payment-code", "ahutong://schedule", "ahutong://payment-code/other", "ahutong://payment-code?token=value"] {
             XCTAssertNil(ShortcutDestination(url: URL(string: url)!))
+        }
+    }
+
+    func testScannerIntentReplacesAnOlderPendingPaymentRequest() async throws {
+        let navigation = ShortcutNavigation.shared
+        defer { if let request = navigation.pendingRequest { navigation.consume(request) } }
+        _ = try await OpenPaymentCodeIntent().perform()
+        let payment = try XCTUnwrap(navigation.pendingRequest)
+        _ = try await OpenScannerIntent().perform()
+        let scanner = try XCTUnwrap(navigation.pendingRequest)
+        XCTAssertEqual(scanner.destination, .scanner)
+        navigation.consume(payment)
+        XCTAssertEqual(navigation.pendingRequest, scanner)
+    }
+
+    func testScannerURLRejectsPayloadsAndUnexpectedPaths() {
+        XCTAssertEqual(ShortcutDestination(url: URL(string: "ahutong://scan")!), .scanner)
+        for value in ["ahutong://scan/other", "ahutong://scan?code=private", "ahutong://scan#code", "https://scan",
+                      "ahutong://user:password@scan", "ahutong://scan:443"] {
+            XCTAssertNil(ShortcutDestination(url: URL(string: value)!))
         }
     }
 

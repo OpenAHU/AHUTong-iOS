@@ -23,11 +23,13 @@ struct CardBillingView: View {
         }
     }
     var body: some View {
-        List {
+        ComponentList {
             Section {
                 if let summary = model.summary {
                     LabeledContent("支出", value: summary.expenses.map(CardBill.money) ?? "—")
+                        .nativeNumericTransition(value: summary.expenses)
                     LabeledContent("收入", value: summary.income.map(CardBill.money) ?? "—")
+                        .nativeNumericTransition(value: summary.income)
                 }
                 if let summaryError = model.summaryError { Text(summaryError).font(.footnote).foregroundStyle(.secondary) }
                 NavigationLink("消费统计") { CardBillingStatsView(api: api, range: range) }
@@ -51,13 +53,13 @@ struct CardBillingView: View {
                 }
                 if model.records.isEmpty, !model.isLoading, model.error == nil { Text("该时间范围暂无账单").foregroundStyle(.secondary) }
                 if filtered.isEmpty, !model.records.isEmpty { Text("已加载账单中暂无符合金额的记录").foregroundStyle(.secondary) }
-                if model.isLoading { ProgressView("正在查询账单") }
+                if model.isLoading { ProgressView("正在查询账单").frame(maxWidth: .infinity) }
                 if let error = model.error { Text(error).foregroundStyle(.secondary) }
                 if model.hasMore, !model.isLoading {
                     Button(model.error == nil ? "加载更多" : "重试") { Task { await model.loadMore(range: range, type: type == "all" ? nil : type) } }
                         .accessibilityIdentifier("billing.load-more")
                 }
-            } footer: { Text("金额筛选仅作用于已加载记录；收支汇总涵盖所选时间范围全部类型。") }
+            } footer: { Text("") }
         }
         .navigationTitle("校园卡账单")
         .accessibilityIdentifier("billing.screen")
@@ -70,7 +72,7 @@ struct CardBillingView: View {
         }
         .sheet(isPresented: $showsFilters) {
             NavigationStack {
-                Form {
+                ComponentForm {
                     Toggle("全部时间", isOn: $allTime)
                     if !allTime { DatePicker("月份内任一天", selection: $month, in: ...Date(), displayedComponents: .date) }
                     Section("金额（元）") {
@@ -80,7 +82,7 @@ struct CardBillingView: View {
                 }
                 .navigationTitle("筛选账单")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showsFilters = false } } }
-            }.presentationDetents([.medium, .large])
+            }.componentSheet()
         }
     }
     private func refresh() async { await model.refresh(range: range, type: type == "all" ? nil : type, demo: AppRuntime.isDemoSession) }
@@ -89,7 +91,7 @@ struct CardBillingView: View {
 private struct CardBillDetailView: View {
     let bill: CardBill
     var body: some View {
-        Form {
+        ComponentForm {
             LabeledContent("金额", value: CardBill.money(bill.tranamt))
             LabeledContent("方向", value: bill.isExpense ? "支出" : "收入")
             LabeledContent("商户", value: bill.merchant)
@@ -112,12 +114,15 @@ private struct CardBillingStatsView: View {
         _model = StateObject(wrappedValue: CardBillingViewModel(remote: OfficialCardBillingRemote(api: api)))
     }
     var body: some View {
-        List {
+        ComponentList(loading: model.isLoading && model.analytics == nil ? "正在汇总全部账单" : nil) {
             if let report = model.analytics {
                 Section(range.map { "\($0.from) 至 \($0.to)" } ?? "服务器当月") {
                     LabeledContent("总支出", value: CardBill.money(report.expense))
+                        .nativeNumericTransition(value: report.expense)
                     LabeledContent("总收入", value: CardBill.money(report.income))
+                        .nativeNumericTransition(value: report.income)
                     LabeledContent("消费笔数", value: String(report.expenseCount))
+                        .nativeNumericTransition(value: report.expenseCount)
                 }
                 if report.expenseCount == 0 { Text("该时间范围暂无消费记录") }
                 else {
@@ -135,7 +140,7 @@ private struct CardBillingStatsView: View {
                         }
                     }
                 }
-            } else if model.isLoading { ProgressView("正在汇总全部账单") }
+            }
             if let error = model.error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await load() } }

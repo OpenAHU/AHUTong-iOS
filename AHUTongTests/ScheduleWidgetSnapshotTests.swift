@@ -2,6 +2,38 @@ import XCTest
 @testable import AHUTong
 
 final class ScheduleWidgetSnapshotTests: XCTestCase {
+    func testWidgetUsesTheSameFallbackWeekRangeAsMainSchedule() {
+        let course = Course(weekday: 1, startWeek: 3, endWeek: 8, location: "A301", name: "周次范围课程",
+            teacher: "", duration: 2, startPeriod: 1, courseID: "range-only", weekIndexes: [])
+        XCTAssertTrue(course.occurs(inWeek: 7))
+        let snapshot = ScheduleWidgetSnapshot.make(courses: [course], currentWeek: 7)
+        XCTAssertEqual(snapshot.status, .ready)
+        XCTAssertEqual(snapshot.courses.map(\.name), [course.name])
+        XCTAssertEqual(snapshot.courses.first?.weekIndexes, Array(3...8))
+        let next = snapshot.resolved(at: snapshot.updatedAt.addingTimeInterval(7 * 86_400))
+        XCTAssertEqual(next.status, .ready)
+        XCTAssertEqual(next.currentWeek, 8)
+        let expired = snapshot.resolved(at: snapshot.updatedAt.addingTimeInterval(14 * 86_400))
+        XCTAssertEqual(expired.status, .empty)
+        XCTAssertTrue(expired.courses.isEmpty)
+    }
+
+    func testExpiredSemesterDoesNotRepeatWeekTwentyOffline() throws {
+        let last = Course(weekday: 1, startWeek: 20, endWeek: 20, location: "A", name: "期末课",
+                          teacher: "", duration: 2, startPeriod: 1, courseID: "last", weekIndexes: [20])
+        let monday = ScheduleCalendar.monday(containing: DemoDataState.referenceDate)
+        let widget = ScheduleWidgetSnapshot.make(courses: [last], currentWeek: 20, updatedAt: monday)
+        let cache = ScheduleWeekSnapshot(week: 20, referenceDate: monday)
+        XCTAssertEqual(widget.resolved(at: monday.addingTimeInterval(6 * 86400)).status, .ready)
+        for days in [7, 35] {
+            let date = monday.addingTimeInterval(TimeInterval(days * 86400))
+            let expired = widget.resolved(at: date)
+            XCTAssertEqual(expired.status, .expired)
+            XCTAssertTrue(expired.courses.isEmpty)
+            XCTAssertTrue(cache.resolved(at: date).isFallback)
+        }
+    }
+
     func testTemporaryContainerFailureCanRecoverWithoutRestartingTheStore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

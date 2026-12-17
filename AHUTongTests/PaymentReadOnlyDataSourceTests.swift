@@ -356,10 +356,10 @@ final class PaymentReadOnlyRequestPolicyTests: XCTestCase {
             )
 
             let tokenRequestCount = await api.tokenRequestCount()
-            let refreshCount = await api.refreshCount()
+            let refreshes = await api.refreshes
             XCTAssertEqual(String(decoding: result, as: UTF8.self), "ok")
             XCTAssertEqual(tokenRequestCount, 2)
-            XCTAssertEqual(refreshCount, 1)
+            XCTAssertEqual(refreshes, [.campusCard])
             XCTAssertEqual(sentCookies.value.count, 2)
             XCTAssertEqual(sentCookies.value[0], "SESSION=old-cookie")
             XCTAssertNil(sentCookies.value[1])
@@ -816,6 +816,67 @@ final class PaymentReadOnlyDecoderTests: XCTestCase {
 }
 
 final class OfficialPaymentReadOnlyDataSourceTests: XCTestCase {
+    func testYCardLoginHTMLRefreshesOnceAndSecondRejectionStops() async throws {
+        for secondStatus in [200, 401] {
+            let api = YCardReadOnlyAPIStub(cookies: "[]")
+            let configuration = YCardReadOnlyClient.makeConfiguration()
+            configuration.protocolClasses = [YCardReadOnlyTestURLProtocol.self]
+            let client = YCardReadOnlyClient(
+                campusAPI: api,
+                configuration: configuration,
+                refreshCoordinator: SessionRefreshCoordinator()
+            )
+            let requestCount = YCardReadOnlyLockedBox(0)
+            YCardReadOnlyTestURLProtocol.handler = { request in
+                let count = requestCount.withValue {
+                    $0 += 1
+                    return $0
+                }
+                if count == 1 {
+                    return (
+                        HTTPURLResponse(
+                            url: request.url!,
+                            statusCode: 200,
+                            httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "text/html"]
+                        )!,
+                        Data(#"<html><form id="loginForm"><input name="username"><input name="password"></form></html>"#.utf8)
+                    )
+                }
+                return (
+                    HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: secondStatus,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!,
+                    Data("ok".utf8)
+                )
+            }
+
+            if secondStatus == 200 {
+                let data = try await client.request(
+                    .cardAccount,
+                    queryItems: YCardReadOnlyContract.cardAccountQuery
+                )
+                XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok")
+            } else {
+                do {
+                    _ = try await client.request(
+                        .cardAccount,
+                        queryItems: YCardReadOnlyContract.cardAccountQuery
+                    )
+                    XCTFail("Expected second token rejection to stop")
+                } catch {
+                    XCTAssertEqual(error as? YCardReadOnlyError, .credentialsUnavailable)
+                }
+            }
+            XCTAssertEqual(requestCount.value, 2)
+            let refreshes = await api.refreshes
+            XCTAssertEqual(refreshes, [.campusCard])
+        }
+    }
+
     override func tearDown() {
         YCardReadOnlyTestURLProtocol.handler = nil
         super.tearDown()
@@ -1046,9 +1107,12 @@ final class ElectricityAccountViewModelTests: XCTestCase {
     }
 
     func testRoomPaymentContextFollowsSelectionAndClearsOnAncestorChange() async throws {
-        let model = ElectricityAccountViewModel(
-            dataSource: ContextElectricityAccountDataSource()
-        )
+        let suite = "test.electricity.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ElectricityRoomPresetStore(userID: "A", defaults: defaults)
+        let source = ContextElectricityAccountDataSource()
+        let model = ElectricityAccountViewModel(dataSource: source, presetStore: store)
         await model.load()
 
         await model.selectCampus(named: "校区 A")?.value
@@ -1067,6 +1131,19 @@ final class ElectricityAccountViewModelTests: XCTestCase {
         await model.selectCampus(named: "校区 A")?.value
         XCTAssertNil(model.selectedRoom)
         XCTAssertNil(model.selectedRoomThirdPartyJSON)
+
+        let preset = try XCTUnwrap(store.load().first)
+        XCTAssertEqual(preset.room.value, "room-305")
+        XCTAssertTrue(ElectricityRoomPresetStore(userID: "B", defaults: defaults).load().isEmpty)
+        let restored = ElectricityAccountViewModel(dataSource: source, presetStore: store)
+        XCTAssertNil(restored.selectedRoomThirdPartyJSON)
+        await restored.load()
+        XCTAssertEqual(restored.currentPreset, preset)
+        XCTAssertNotNil(restored.selectedRoomThirdPartyJSON)
+        XCTAssertEqual(store.load(), [preset])
+        restored.removePreset(preset)
+        XCTAssertNil(restored.selectedRoomThirdPartyJSON)
+        XCTAssertTrue(store.load().isEmpty)
     }
 
     private func waitUntil(
@@ -1451,7 +1528,7 @@ private final class YCardReadOnlyLockedBox<Value>: @unchecked Sendable {
 private actor YCardReadOnlyAPIStub: CampusCoreAPI {
     private var cookies: String
     private var tokenRequests = 0
-    private var refreshes = 0
+    private(set) var refreshes: [CampusSessionScope] = []
 
     init(cookies: String) {
         self.cookies = cookies
@@ -1481,69 +1558,10 @@ private actor YCardReadOnlyAPIStub: CampusCoreAPI {
         return "temporary-token-\(tokenRequests)"
     }
 
-    func testYCardLoginHTMLRefreshesOnceAndSecondRejectionStops() async throws {
-        for secondStatus in [200, 401] {
-            let api = YCardReadOnlyAPIStub(cookies: "[]")
-            let configuration = YCardReadOnlyClient.makeConfiguration()
-            configuration.protocolClasses = [YCardReadOnlyTestURLProtocol.self]
-            let client = YCardReadOnlyClient(
-                campusAPI: api,
-                configuration: configuration,
-                refreshCoordinator: SessionRefreshCoordinator()
-            )
-            let requestCount = YCardReadOnlyLockedBox(0)
-            YCardReadOnlyTestURLProtocol.handler = { request in
-                let count = requestCount.withValue {
-                    $0 += 1
-                    return $0
-                }
-                if count == 1 {
-                    return (
-                        HTTPURLResponse(
-                            url: request.url!,
-                            statusCode: 200,
-                            httpVersion: "HTTP/1.1",
-                            headerFields: ["Content-Type": "text/html"]
-                        )!,
-                        Data(#"<html><form id="loginForm"><input name="username"><input name="password"></form></html>"#.utf8)
-                    )
-                }
-                return (
-                    HTTPURLResponse(
-                        url: request.url!,
-                        statusCode: secondStatus,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: nil
-                    )!,
-                    Data("ok".utf8)
-                )
-            }
 
-            if secondStatus == 200 {
-                let data = try await client.request(
-                    .cardAccount,
-                    queryItems: YCardReadOnlyContract.cardAccountQuery
-                )
-                XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok")
-            } else {
-                do {
-                    _ = try await client.request(
-                        .cardAccount,
-                        queryItems: YCardReadOnlyContract.cardAccountQuery
-                    )
-                    XCTFail("Expected second token rejection to stop")
-                } catch {
-                    XCTAssertEqual(error as? YCardReadOnlyError, .credentialsUnavailable)
-                }
-            }
-            XCTAssertEqual(requestCount.value, 2)
-            let refreshCount = await api.refreshCount()
-            XCTAssertEqual(refreshCount, 1)
-        }
-    }
 
     func refreshSession(scope: CampusSessionScope) {
-        refreshes += 1
+        refreshes.append(scope)
         cookies = "[]"
     }
 
@@ -1552,5 +1570,4 @@ private actor YCardReadOnlyAPIStub: CampusCoreAPI {
     }
 
     func tokenRequestCount() -> Int { tokenRequests }
-    func refreshCount() -> Int { refreshes }
 }

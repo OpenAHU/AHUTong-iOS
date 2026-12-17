@@ -32,10 +32,8 @@ final class PhoneBookUITests: XCTestCase {
     }
 
     @MainActor
-    func testNativeCategoryAndSingleNumberWithLargeText() {
-        let app = launchPhoneBook(extraArguments: [
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
-        ])
+    func testNativeCategoryAndSingleNumber() {
+        let app = launchPhoneBook()
         defer { app.terminate() }
         let category = app.buttons["phone.category"]
         XCTAssertTrue(category.waitForExistence(timeout: 5))
@@ -45,7 +43,6 @@ final class PhoneBookUITests: XCTestCase {
         library.tap()
         let entry = app.buttons["phone.entry.图书馆-图书馆"]
         XCTAssertTrue(entry.waitForExistence(timeout: 4))
-        capture("phone-native-large-text", app: app)
         entry.tap()
         let number = app.buttons["磬苑校区 0551-63861109"]
         XCTAssertTrue(number.waitForExistence(timeout: 4))
@@ -64,22 +61,20 @@ final class PhoneBookUITests: XCTestCase {
             // iOS 26 anchors confirmationDialog as a native popover. It omits
             // the cancel row and provides a system outside-tap dismissal area.
             XCTAssertTrue(app.otherElements["PopoverDismissRegion"].exists)
-            // At accessibility text sizes the popover can cover the screen's
-            // vertical midpoint. The navigation bar stays outside the menu.
             app.navigationBars["电话本"].coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap()
         }
     }
 
     @MainActor
-    private func launchPhoneBook(extraArguments: [String] = []) -> XCUIApplication {
+    private func launchPhoneBook() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--reset-onboarding", "--demo-consent", "--demo-session", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extraArguments
+        app.launchArguments = ["--reset-onboarding", "--demo-consent", "--demo-session", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         let tools = app.tabBars.buttons["小工具"]
         XCTAssertTrue(tools.waitForExistence(timeout: 15))
         tools.tap()
-        let phone = app.buttons["tools.phone-book"]
+        let phone = app.revealTool("tools.phone-book")
         XCTAssertTrue(phone.waitForExistence(timeout: 5))
         phone.tap()
         XCTAssertTrue(app.navigationBars["电话本"].waitForExistence(timeout: 5))

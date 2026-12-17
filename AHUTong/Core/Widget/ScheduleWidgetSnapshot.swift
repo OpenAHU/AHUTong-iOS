@@ -6,6 +6,7 @@ enum ScheduleWidgetStatus: String, Codable, Equatable, Sendable {
     case signedOut
     case expired
     case sharingUnavailable
+    case invalidImport
 }
 
 struct ScheduleWidgetCourse: Codable, Identifiable, Equatable, Sendable {
@@ -34,7 +35,7 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
                     endPeriod: $0.endPeriod,
                     name: $0.name,
                     location: $0.location,
-                    weekIndexes: $0.weekIndexes
+                    weekIndexes: $0.activeWeeks
                 )
             }
             .sorted { ($0.weekday, $0.startPeriod, $0.name) < ($1.weekday, $1.startPeriod, $1.name) }
@@ -52,10 +53,32 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
         Self(status: status, currentWeek: 1, updatedAt: updatedAt, courses: [], allCourses: [])
     }
 
+    var synchronizationSummary: String {
+        switch status {
+        case .ready: "已同步第 \(currentWeek) 周，共 \(courses.count) 门课程"
+        case .empty: "已同步，第 \(currentWeek) 周暂无课程"
+        case .signedOut: "尚未同步课表，请打开课表同步"
+        case .expired: "请打开课表，重新同步本学期的课程。"
+        case .sharingUnavailable: "无法自动同步，可以手动导入课表。"
+        case .invalidImport: "课表码无效，请重新复制。"
+        }
+    }
+
+    /// Counts and state only: never include course titles, locations or IDs.
+    var diagnosticSummary: String {
+        """
+        Snapshot status: \(status.rawValue)
+        Snapshot week: \(currentWeek)
+        Snapshot active courses: \(courses.count)
+        Snapshot total courses: \((allCourses ?? courses).count)
+        """
+    }
+
     func resolved(at date: Date, calendar: Calendar = ScheduleCalendar.campus) -> Self {
         guard status == .ready || status == .empty else { return self }
         let offset = ScheduleCalendar.weekOffset(from: updatedAt, to: date, calendar: calendar)
-        let week = max(1, min(20, currentWeek + offset))
+        let week = currentWeek + offset
+        guard (1...20).contains(week) else { return .unavailable(.expired, updatedAt: updatedAt) }
         let source = allCourses ?? courses
         let active = source.filter { ($0.weekIndexes ?? [currentWeek]).contains(week) }
         return Self(

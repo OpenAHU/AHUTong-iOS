@@ -70,7 +70,7 @@ struct LoginView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .frame(height: 64)
-                    .background(AndroidParityPalette.brand, in: Capsule())
+                    .componentSurface(32, fill: AndroidParityPalette.brand, tint: AndroidParityPalette.brand)
                 }
                 .buttonStyle(.plain)
                 .disabled(state == .working)
@@ -90,6 +90,7 @@ struct LoginView: View {
                 }
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(isPresented: $showsWebLogin) {
             CampusWebLoginScreen(mode: .visibleAcademic, title: "校园账号登录") { result in
                 handle(result)

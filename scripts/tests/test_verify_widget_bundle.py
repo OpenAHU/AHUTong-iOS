@@ -28,8 +28,15 @@ class WidgetBundleTests(unittest.TestCase):
             (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
             (bundle / "binary").write_text("synthetic fixture")
             (bundle / "Metadata.appintents").mkdir()
-        self.write_metadata(self.app, {"actions": {"OpenPaymentCodeIntent": {}, "QueryScheduleIntent": {}}})
-        self.widget_metadata = {"actions": {"ScheduleWidgetConfiguration": {"systemProtocols": ["com.apple.link.systemProtocol.WidgetConfiguration"]}}, "enums": [{"identifier": "ScheduleWidgetAppearance", "cases": [{"identifier": name} for name in ("system", "light", "dark")]}]}
+        self.write_metadata(self.app, {"actions": {"OpenPaymentCodeIntent": {}, "OpenScannerIntent": {}, "QueryScheduleIntent": {}}})
+        self.widget_metadata = {
+            "actions": {"ScheduleWidgetConfiguration": {
+                "systemProtocols": ["com.apple.link.systemProtocol.WidgetConfiguration"],
+                "parameters": [{"name": "scheduleCode", "isOptional": True}],
+            }},
+            "enums": [{"identifier": "ScheduleWidgetAppearance", "cases": [
+                {"identifier": name} for name in ("system", "light", "dark")]}],
+        }
         self.write_metadata(self.widget, self.widget_metadata)
 
     def write_metadata(self, bundle, value):
@@ -37,6 +44,20 @@ class WidgetBundleTests(unittest.TestCase):
 
     def test_complete_unsigned_structure_passes(self):
         verifier.verify(self.app, False)
+
+    def test_local_schedule_does_not_ship_full_app_actions(self):
+        info = verifier.read_plist(self.app / "Info.plist")
+        info["CFBundleExecutable"] = "LocalSchedule"
+        (self.app / "Info.plist").write_bytes(plistlib.dumps(info))
+        (self.app / "binary").rename(self.app / "LocalSchedule")
+        for bundle in (self.app, self.widget):
+            (bundle / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps({
+                "NSPrivacyTracking": False, "NSPrivacyCollectedDataTypes": []
+            }))
+        with self.assertRaisesRegex(ValueError, "Unexpected app shortcuts"):
+            verifier.verify(self.app, False, local_schedule=True)
+        (self.app / "Metadata.appintents/extract.actionsdata").unlink()
+        verifier.verify(self.app, False, local_schedule=True)
 
     def test_appledouble_metadata_is_not_treated_as_an_extension(self):
         (self.widget.parent / "._AHUTongWidget.appex").write_bytes(b"AppleDouble metadata")
@@ -61,10 +82,22 @@ class WidgetBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "both preserve"):
                 verifier.verify(self.app, False, True)
 
-    def test_stripped_shortcut_actions_fail(self):
-        self.write_metadata(self.app, {"actions": {}})
-        with self.assertRaisesRegex(ValueError, "Siri/Shortcuts"):
-            verifier.verify(self.app, False)
+    def test_each_shortcut_is_required(self):
+        actions = {"OpenPaymentCodeIntent", "OpenScannerIntent", "QueryScheduleIntent"}
+        for missing in actions:
+            with self.subTest(missing=missing):
+                self.write_metadata(self.app, {"actions": {name: {} for name in actions - {missing}}})
+                with self.assertRaisesRegex(ValueError, "Siri/Shortcuts"):
+                    verifier.verify(self.app, False)
+
+    def test_manual_import_must_be_optional(self):
+        config = self.widget_metadata["actions"]["ScheduleWidgetConfiguration"]
+        for parameters in ([], [{"name": "scheduleCode", "isOptional": False}]):
+            with self.subTest(parameters=parameters):
+                config["parameters"] = parameters
+                self.write_metadata(self.widget, self.widget_metadata)
+                with self.assertRaisesRegex(ValueError, "optional schedule code"):
+                    verifier.verify(self.app, False)
 
     def test_stripped_widget_configuration_fails(self):
         self.widget_metadata["actions"] = {}

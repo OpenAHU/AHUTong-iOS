@@ -1,277 +1,166 @@
 import SwiftUI
 
 struct ToolsView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 4)
-    let appModel: AppModel
-    let homeEditEnabled: Bool
-    let onEditHome: () -> Void
+    @ObservedObject var appModel: AppModel
+    @Binding var searchText: String
+    @Binding var searchPresented: Bool
+    var onOpenSchedule: () -> Void = {}
     @State private var showsWidgetGuide = false
-    @State private var homeLayout = HomeWidgetLayout()
-    private let layoutStore: JSONStore<HomeWidgetLayout>
+    @State private var widgetSnapshot: ScheduleWidgetSnapshot?
 
-    init(
-        appModel: AppModel,
-        homeEditEnabled: Bool = true,
-        onEditHome: @escaping () -> Void = {}
-    ) {
-        self.appModel = appModel
-        self.homeEditEnabled = homeEditEnabled
-        self.onEditHome = onEditHome
-        let userID = if case let .authenticated(user) = appModel.sessionState { user.studentID } else { "guest" }
-        layoutStore = JSONStore(
-            store: UserScopedStore(store: AppPersistence.migratingDefaults(), userID: userID),
-            key: "home.widget-layout.v2"
-        )
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matchingTools: [ToolItem] {
+        ToolItem.allCases.filter { query.isEmpty || $0.title.localizedStandardContains(query) }
     }
 
     var body: some View {
-        AndroidScreen {
-            ScrollView {
-                VStack(spacing: 24) {
-                    AndroidHeader(title: "小工具") {
-                        if homeEditEnabled {
-                            NativeHeaderIconButton(systemName: "pencil", accessibilityLabel: "编辑首页", action: onEditHome)
-                                .accessibilityIdentifier("tools.edit-home")
-                        }
-                    }
-
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(visibleTools) { tool in
-                            destination(for: tool)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-
-                    if visibleTools.isEmpty {
-                        AndroidEmptyState(text: "所有工具都已放到首页")
-                            .padding(.horizontal, 16)
-                    }
-
-                    desktopWidgetCard
-                        .padding(.horizontal, 16)
-                }
-                .padding(.bottom, 16)
-            }
-            .scrollIndicators(.hidden)
-        }
-        .sheet(isPresented: $showsWidgetGuide) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text("添加课表小组件").font(.title2.bold())
-                        Label("长按 iPhone 主屏幕空白处", systemImage: "hand.tap")
-                        Label("点击左上角“编辑”或“+”", systemImage: "plus.circle")
-                        Label("搜索“安大通课表”，选择尺寸并添加", systemImage: "rectangle.grid.2x2")
-                        Label("长按已添加的课表，选“编辑小组件”调整深浅色", systemImage: "circle.lefthalf.filled")
-                        if let issue = ScheduleWidgetSnapshotStore.sharing.issue {
-                            Label(issue.guidance, systemImage: "exclamationmark.triangle")
-                                .font(.footnote)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ForEach(ToolCategory.allCases, id: \.self) { category in
+                    let tools = matchingTools.filter { $0.category == category }
+                    if !tools.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(category.rawValue)
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("tools.widget-guide.sharing-issue")
+                                .padding(.horizontal, 4)
+                                .accessibilityAddTraits(.isHeader)
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 10) {
+                                ForEach(tools) { tool in
+                                    NavigationLink(value: tool) { ToolCard(title: tool.title) { ToolIcon(tool: tool) } }
+                                        .buttonStyle(PressFeedbackStyle(cornerRadius: 18))
+                                        .accessibilityLabel(tool.title)
+                                        .accessibilityIdentifier("tools.\(tool.id)")
+                                        .accessibilityHint(category.rawValue)
+                                }
+                            }
                         }
-                        ShareLink(item: ScheduleWidgetSnapshotStore.sharing.diagnosticSummary) {
-                            Label("分享安装检查", systemImage: "square.and.arrow.up")
-                        }
-                        .accessibilityIdentifier("tools.widget-guide.share-check")
-                        Text("检查不含账号、课表或设备标识。Sideloadly 重签时，保留小组件扩展，并让 App 和扩展使用同一团队及同一 App Group。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Text("未找到安大通？重签时保留小组件扩展，安装后先打开 App。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(24)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { showsWidgetGuide = false }
-                            .accessibilityIdentifier("tools.widget-guide.done")
                     }
                 }
-            }
-            .presentationDetents([.medium, .large])
-            .accessibilityIdentifier("tools.widget-guide")
-        }
-        .task { homeLayout = (try? await layoutStore.load()) ?? HomeWidgetLayout() }
-    }
-
-    private var visibleTools: [AndroidToolItem] {
-        AndroidToolItem.visible(in: homeLayout)
-    }
-
-    @ViewBuilder
-    private func destination(for tool: AndroidToolItem) -> some View {
-        NavigationLink {
-            switch tool.id {
-            case "bathroom": BathroomPaymentView(appModel: appModel).androidDetailScreen()
-            case "electricity": ElectricityPaymentView(appModel: appModel).androidDetailScreen()
-            case "program-completion": ProgramCompletionView(appModel: appModel).modifier(NativeServiceDetailModifier())
-            case "card-billing": CardBillingView(appModel: appModel).modifier(NativeServiceDetailModifier())
-            case "grade": GradeView(appModel: appModel).androidDetailScreen()
-            case "exam": ExamView(appModel: appModel).androidDetailScreen()
-            case "network-recharge": NetworkRechargeView(appModel: appModel).androidDetailScreen()
-            case "phone-book": PhoneBookView()
-            case "student-mail": StudentMailView(appModel: appModel)
-            case "school-calendar": SchoolCalendarView().androidDetailScreen()
-            case "weather": WeatherView().androidDetailScreen()
-            case "study-repository": StudyRepositoryView().androidDetailScreen()
-            case "free-classroom": FreeClassroomView(appModel: appModel).androidDetailScreen()
-            case "lost-found": LostFoundView(appModel: appModel).androidDetailScreen()
-            default: AndroidToolPlaceholder(title: tool.title).androidDetailScreen()
-            }
-        } label: {
-            AndroidToolCell(tool: tool)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("tools.\(tool.id)")
-    }
-
-    private var desktopWidgetCard: some View {
-        AndroidCard(radius: 32) {
-            VStack(spacing: 16) {
-                Text("添加桌面课表微件")
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(24)
-
-                ScheduleWidgetPreview()
-                    .padding(.horizontal, 24)
-
-                Button("添加") { showsWidgetGuide = true }
+                if query.isEmpty {
+                    Button {
+                        showsWidgetGuide = true
+                    } label: {
+                        Label("添加课表小组件", systemImage: "rectangle.grid.2x2")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                    .componentButton()
+                    .buttonBorderShape(.roundedRectangle(radius: 16))
                     .accessibilityIdentifier("tools.widget-add")
-                    .buttonStyle(.plain)
-                    .font(.headline)
-                    .foregroundStyle(Color.primary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(AndroidParityPalette.primaryContainer(colorScheme), in: Capsule())
-                    .padding(16)
-            }
-        }
-    }
-}
-
-struct AndroidToolItem: Identifiable {
-    let id: String
-    let title: String
-    let systemImage: String
-    let tint: Color
-
-    var homeWidgetID: String {
-        switch id {
-        case "phone-book": "phone_book"
-        case "school-calendar": "school_calendar"
-        case "free-classroom": "free_classroom"
-        case "lost-found": "lost_found"
-        case "study-repository": "repository"
-        default: id
-        }
-    }
-
-    static let all = [
-        AndroidToolItem(id: "bathroom", title: "浴室缴费", systemImage: "shower.fill", tint: Color(red: 38 / 255, green: 166 / 255, blue: 154 / 255)),
-        AndroidToolItem(id: "electricity", title: "电控缴费", systemImage: "bolt.fill", tint: Color(red: 1, green: 179 / 255, blue: 0)),
-        AndroidToolItem(id: "grade", title: "成绩单", systemImage: "chart.bar.doc.horizontal", tint: .yellow),
-        AndroidToolItem(id: "phone-book", title: "电话本", systemImage: "person.crop.rectangle.stack", tint: Color(red: 0, green: 150 / 255, blue: 136 / 255)),
-        AndroidToolItem(id: "exam", title: "考场查询", systemImage: "mappin.and.ellipse", tint: AndroidParityPalette.success),
-        AndroidToolItem(id: "school-calendar", title: "校历", systemImage: "square.grid.2x2", tint: .purple),
-        AndroidToolItem(id: "free-classroom", title: "空闲教室", systemImage: "building.2", tint: Color(red: 3 / 255, green: 169 / 255, blue: 244 / 255)),
-        AndroidToolItem(id: "lost-found", title: "失物招领", systemImage: AndroidParitySymbol.lostAndFoundBag, tint: Color(red: 25 / 255, green: 118 / 255, blue: 210 / 255)),
-        AndroidToolItem(id: "weather", title: "天气", systemImage: "sun.max.fill", tint: AndroidParityPalette.warning),
-        AndroidToolItem(id: "study-repository", title: "学习资料", systemImage: "doc.on.doc", tint: Color(red: 141 / 255, green: 110 / 255, blue: 99 / 255)),
-        AndroidToolItem(id: "program-completion", title: "培养方案", systemImage: "graduationcap", tint: .indigo),
-        AndroidToolItem(id: "card-billing", title: "校园卡账单", systemImage: "list.bullet.rectangle", tint: .teal),
-        AndroidToolItem(id: "student-mail", title: "校园邮箱", systemImage: "envelope", tint: .blue),
-        AndroidToolItem(id: "network-recharge", title: "网费充值", systemImage: "network", tint: Color(red: 30 / 255, green: 136 / 255, blue: 229 / 255))
-    ]
-
-    static func visible(in layout: HomeWidgetLayout) -> [Self] {
-        let placed = Set(layout.slots.compactMap { $0 })
-        return all.filter { !placed.contains($0.homeWidgetID) }
-    }
-}
-
-private struct AndroidToolCell: View {
-    let tool: AndroidToolItem
-
-    var body: some View {
-        VStack(spacing: 8) {
-            toolIcon
-                .foregroundStyle(tool.tint)
-                .frame(width: 40, height: 40)
-            Text(tool.title)
-                .font(.caption)
-                .fontWeight(.bold)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 16)
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var toolIcon: some View {
-        if tool.id == "lost-found" {
-            ZStack {
-                Image(systemName: AndroidParitySymbol.lostAndFoundBag)
-                    .font(.system(size: 36, weight: .regular))
-                Image(systemName: AndroidParitySymbol.lostAndFoundQuestion)
-                    .font(.system(size: 13, weight: .semibold))
-                    .offset(y: 2)
-            }
-        } else {
-            Image(systemName: tool.systemImage)
-                .font(.system(size: 36, weight: .regular))
-        }
-    }
-}
-
-private struct ScheduleWidgetPreview: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 5) {
-            HStack {
-                Text("本周课表").font(.caption).fontWeight(.bold)
-                Spacer()
-                Text("第 1 周").font(.caption2).foregroundStyle(.secondary)
-            }
-            ForEach(0..<3, id: \.self) { row in
-                HStack(spacing: 5) {
-                    ForEach(0..<5, id: \.self) { column in
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill((row + column).isMultiple(of: 3) ? AndroidParityPalette.primaryContainer(colorScheme) : AndroidParityPalette.background(colorScheme))
-                            .frame(height: 24)
-                    }
                 }
             }
+            .padding(16)
         }
-        .padding(14)
-        .background(AndroidParityPalette.raisedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .appBackground()
+        .accessibilityIdentifier("tools.grid")
+        .overlay {
+            if matchingTools.isEmpty { ContentUnavailableView.search(text: query) }
+        }
+        .searchable(text: $searchText, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索小工具")
+        .navigationTitle("小工具")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .sheet(isPresented: $showsWidgetGuide) { widgetGuide }
     }
-}
 
-private struct AndroidToolPlaceholder: View {
-    let title: String
-
-    var body: some View {
-        AndroidScreen {
-            VStack(spacing: 24) {
-                AndroidHeader(title: title)
-                AndroidEmptyState(text: "该功能正在按 Android 版本迁移")
-                Spacer()
+    private var widgetGuide: some View {
+        NavigationStack {
+            ComponentForm {
+                Section {
+                    Label("长按主屏幕空白处", systemImage: "hand.tap")
+                    Label("点击“编辑”或“+”", systemImage: "plus.circle")
+                    Label("搜索“安大通课表”并添加", systemImage: "rectangle.grid.2x2")
+                } header: {
+                    Text("添加课表小组件")
+                } footer: {
+                    Text("长按已添加的小组件，选择“编辑小组件”可调整深浅色。")
+                }
+                Section("自动同步") {
+                    if let issue = ScheduleWidgetSnapshotStore.sharing.issue {
+                        Label(issue.guidance, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("tools.widget-guide.sharing-issue")
+                    } else {
+                        Text(widgetSnapshot?.synchronizationSummary ?? "正在读取课表…")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("tools.widget-guide.sync-status")
+                    }
+                    Button("打开课表") {
+                        showsWidgetGuide = false
+                        onOpenSchedule()
+                    }
+                    .accessibilityIdentifier("tools.widget-guide.sync")
+                }
+                Section("手动导入") {
+                    WidgetScheduleCopyView(appModel: appModel)
+                }
+                Section {
+                    ShareLink(item: ScheduleWidgetSnapshotStore.sharing.diagnosticSummary
+                        + (widgetSnapshot.map { "\n" + $0.diagnosticSummary } ?? "")) {
+                        Label("分享安装检查", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("tools.widget-guide.share-check")
+                } footer: {
+                    Text("检查结果不含账号或课程。重签后要自动同步，App 和小组件须获准使用同一个 App Group。")
+                }
+            }
+            .navigationTitle("课表小组件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showsWidgetGuide = false }
+                        .accessibilityIdentifier("tools.widget-guide.done")
+                }
+            }
+            .task {
+                widgetSnapshot = await AppRuntime.widgetSnapshotStore.load().resolved(at: Date())
             }
         }
+        .componentSheet()
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("tools.widget-guide")
     }
+
 }
 
-private struct NativeServiceDetailModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content.navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
-            .background(NativeNavigationGestureBridge())
+struct WidgetScheduleCopyView: View {
+    @ObservedObject var appModel: AppModel
+    @State private var copyMessage: String?
+    @State private var isCopying = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("复制后长按桌面上的安大通课表，选择「编辑小组件」，粘贴到「课表码」。")
+            Button("复制课表码") { isCopying = true }
+                .componentButton()
+                .disabled(isCopying)
+                .accessibilityIdentifier("tools.widget-guide.copy")
+            if let copyMessage {
+                Text(copyMessage).accessibilityIdentifier("tools.widget-guide.copy-result")
+            }
+            Text("课表码包含课程名、时间和地点，请勿转发。调课后需重新导入，退出账号也会保留这份课表。清空课表码可恢复自动同步。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .task(id: isCopying) {
+            if isCopying { await copySchedule() }
+        }
+    }
+
+    @MainActor
+    private func copySchedule() async {
+        defer { isCopying = false }
+        let session = appModel.sessionState
+        let now = Date()
+        do {
+            let code = try await appModel.widgetScheduleCode(at: now)
+            guard !Task.isCancelled, appModel.sessionState == session else { return }
+            UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
+                                         options: [.localOnly: true, .expirationDate: now.addingTimeInterval(300)])
+            copyMessage = "已复制，请在 5 分钟内粘贴。"
+        } catch {
+            copyMessage = (error as? WidgetScheduleCode.ImportError)?.errorDescription ?? "读取失败，请先刷新课表。"
+        }
     }
 }

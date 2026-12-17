@@ -39,9 +39,20 @@ enum RustCampusServiceErrorMapper {
 actor RustLocalServer {
     static let shared = RustLocalServer()
 
+    typealias Endpoint = (baseURL: URL, token: String)
     private var descriptor: RustServerDescriptor?
 
-    func start() throws -> (baseURL: URL, token: String) {
+    // Rust keeps the cookie jar independently of the loopback listener.
+    // Only the first failure for this listener may replace it.
+    func restartIfCurrent(_ endpoint: Endpoint) throws -> Endpoint {
+        if descriptor?.token == endpoint.token {
+            ahutong_stop_server()
+            descriptor = nil
+        }
+        return try start()
+    }
+
+    func start() throws -> Endpoint {
         if let descriptor,
            let port = descriptor.port,
            let token = descriptor.token,
@@ -219,27 +230,43 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func cardBalance(allowsInteractiveLogin _: Bool) async throws -> Double {
-        let balance = try cardParser.balance(from: try await authenticatedRequest(
-            path: "/ycard/balance",
-            scope: .campusCard
-        ))
-        try? await persistSessionCookies()
-        return balance
+        let observed = await refreshCoordinator.revision(scope: .campusCard)
+        if let snapshot = try await sessionStore.load(), CampusCookieSnapshotPolicy.isFlat(snapshot.cookiesJSON) {
+            // A working first-party session can still serve the balance while the local SDK is unavailable.
+            do {
+                let value = try await qrClient.balance(cookiesJSON: snapshot.cookiesJSON)
+                try Task.checkCancellation()
+                try await refreshCoordinator.checkAccount(observed)
+                return value
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+            }
+        }
+        try await refreshCoordinator.checkAccount(observed)
+        return try await withSession(scope: .campusCard, retryPolicy: .safeRead) {
+            let data = try await request(path: "/ycard/balance", timeout: 12)
+            return try cardParser.balance(from: data)
+        }
     }
 
     func cardQRCode() async throws -> String {
         guard let snapshot = try await sessionStore.load() else { throw CampusCoreError.credentialsUnavailable }
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         let payload = try await CampusCardQRRecovery.payload {
             try await self.firstPartyQRCode(expectedUser: snapshot.user)
         } fallback: {
             guard (try await self.sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
+            let observed = await self.refreshCoordinator.revision(scope: .campusCard)
             let payload = try self.cardParser.qrPayload(from: await self.request(path: "/ycard/qrcode", timeout: 12))
-            try? await self.persistSessionCookies()
+            // A valid code can be shown while the shared cookie writer is busy.
+            // Account and revision are checked again inside the queued write.
+            Task { try? await self.persistCookies(scope: .campusCard, observed: observed) }
             return payload
         } refresh: {
             try Task.checkCancellation()
             guard (try await self.sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
-            try await self.refreshCoordinator.refresh(scope: .campusCard) { [self] in
+            try await self.refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [self] in
                 try await self.refreshSession(scope: .campusCard)
             }
         }
@@ -267,7 +294,8 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         let data = try await authenticatedRequest(
             path: "/ycard/refresh_token",
             method: "POST",
-            retryPolicy: .safeRead
+            retryPolicy: .safeRead,
+            scope: .campusCard
         )
         let response = try JSONDecoder().decode(CampusCardTokenResponse.self, from: data)
         guard !response.accessToken.isEmpty else { throw CampusCoreError.invalidResponse }
@@ -279,103 +307,53 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func refreshSession(scope: CampusSessionScope, allowsInteractiveLogin _: Bool) async throws {
-        if scope == .campusCard {
-            let snapshot = try? await sessionStore.load()
-            let credentials: LoginCredentials?
-            if let snapshot {
-                credentials = try? await credentialStore.credentials(for: snapshot.user.studentID)
-            } else {
-                credentials = nil
-            }
-            let isActive = if snapshot != nil, credentials != nil {
-                try await CampusForegroundReadiness.wait()
-            } else { false }
-            guard CampusCardAutomaticLoginPolicy.canAttempt(
-                snapshot: snapshot, credentials: credentials, isActive: isActive
-            ), let snapshot, let credentials else {
-                let reason = if snapshot == nil {
-                    "本机没有已保存的校园会话，请先登录 App"
-                } else if credentials == nil {
-                    "本机没有该账号的登录凭据，请先登录 App"
-                } else {
-                    "请回到 App 前台后重试校园服务"
-                }
-                if snapshot != nil, credentials != nil { throw CampusCoreError.sessionRefreshDeferred }
-                await postCampusCardDiagnostic(reason)
-                throw CampusCoreError.credentialsUnavailable
-            }
-            guard (try await sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
-            do {
-                let result = try await authenticate(.campusCard, credentials)
-                guard let current = try await sessionStore.load(), current.user == snapshot.user else {
-                    throw CancellationError()
-                }
-                let existing = (try? JSONDecoder().decode(
-                    [CampusCookie].self,
-                    from: Data(current.cookiesJSON.utf8)
-                )) ?? []
-                let merged = CampusCookieMerger.merge(existing: existing, incoming: result.cookies)
-                let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
-                try await initialize(cookiesJSON: cookies)
-                try await validateSession(scope: .campusCard)
-                let validatedCookies = try await dumpCookies()
-                guard let current = try await sessionStore.load(), current.user == snapshot.user else {
-                    throw CancellationError()
-                }
-                try await sessionStore.save(CampusSessionSnapshot(
-                    user: current.user, cookiesJSON: validatedCookies
-                ))
-                return
-            } catch {
-                await restoreCurrentCookies()
-                let reason: String
-                if let webError = error as? CampusWebAuthenticationError {
-                    reason = webError.localizedDescription
-                } else if error is CampusCoreError {
-                    reason = "自动登录后校方会话校验失败"
-                } else {
-                    reason = "自动登录后 Cookie 保存或校验失败"
-                }
-                await postCampusCardDiagnostic(reason)
-                throw error
-            }
-        }
+        let revision = await refreshCoordinator.revision(scope: scope)
         guard let snapshot = try await sessionStore.load(),
               let credentials = try await credentialStore.credentials(for: snapshot.user.studentID) else {
-            await postNotification(.campusReauthenticationRequired)
+            try await refreshCoordinator.checkAccount(revision)
+            if scope == .academic { await postNotification(.campusReauthenticationRequired) }
             throw CampusCoreError.credentialsUnavailable
         }
+        if scope == .campusCard {
+            let active = try await CampusForegroundReadiness.wait()
+            guard CampusCardAutomaticLoginPolicy.canAttempt(
+                snapshot: snapshot, credentials: credentials, isActive: active
+            ) else { throw CampusWebAuthenticationError.inactive }
+        }
+        try await refreshCoordinator.checkAccount(revision)
+        let result: CampusWebAuthenticationResult
         do {
-            let result = try await authenticate(.academic, credentials)
-            guard let current = try await sessionStore.load(), current.user == snapshot.user else {
-                throw CancellationError()
-            }
-            let existing = (try? JSONDecoder().decode(
-                [CampusCookie].self,
-                from: Data(current.cookiesJSON.utf8)
-            )) ?? []
-            let merged = CampusCookieMerger.merge(existing: existing, incoming: result.cookies)
-            let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
-            try await initialize(cookiesJSON: cookies)
-            try await validateSession(scope: .academic)
-            let validatedCookies = try await dumpCookies()
-            guard let current = try await sessionStore.load(), current.user == snapshot.user else {
-                throw CancellationError()
-            }
-            try await sessionStore.save(CampusSessionSnapshot(user: current.user, cookiesJSON: validatedCookies))
-        } catch CampusWebAuthenticationError.credentialsRejected {
+            result = try await authenticate(scope, credentials)
+        } catch CampusWebAuthenticationError.credentialsRejected where scope == .academic {
+            try await refreshCoordinator.checkAccount(revision)
             guard (try await sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
             await invalidateStoredSession()
             throw CampusCoreError.credentialsRejected
-        } catch CampusWebAuthenticationError.interactionRequired,
-                CampusWebAuthenticationError.credentialsUnavailable,
-                CampusWebAuthenticationError.inactive,
-                CampusWebAuthenticationError.timedOut {
-            await restoreCurrentCookies()
-            throw CampusCoreError.sessionRefreshDeferred
-        } catch CampusCoreError.unauthorized {
-            await restoreCurrentCookies()
-            throw CampusCoreError.sessionRefreshDeferred
+        }
+
+        // A failed web login has not modified the Rust jar. Never roll back a
+        // concurrent successful login just because the other web view failed.
+        try Task.checkCancellation()
+        try await refreshCoordinator.serializeCookieWrite(observed: revision, scope: scope) { [self] in
+            try await installRenewedSession(result, scope: scope, expectedUser: snapshot.user)
+        }
+    }
+
+    private func installRenewedSession(
+        _ result: CampusWebAuthenticationResult, scope: CampusSessionScope, expectedUser: User
+    ) async throws {
+        guard let current = try await sessionStore.load(), current.user == expectedUser else {
+            throw CancellationError()
+        }
+        let existing = try JSONDecoder().decode([CampusCookie].self, from: Data(current.cookiesJSON.utf8))
+        let merged = CampusCookieMerger.merge(existing: existing, incoming: result.cookies)
+        let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
+        do {
+            try await initialize(cookiesJSON: cookies)
+            try await validateSession(scope: scope)
+            let validatedCookies = try await dumpCookies()
+            guard (try await sessionStore.load())?.user == expectedUser else { throw CancellationError() }
+            try await sessionStore.save(CampusSessionSnapshot(user: expectedUser, cookiesJSON: validatedCookies))
         } catch {
             await restoreCurrentCookies()
             throw error
@@ -409,6 +387,14 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         try await sessionStore.save(CampusSessionSnapshot(user: snapshot.user, cookiesJSON: cookies))
     }
 
+    private func persistCookies(
+        scope: CampusSessionScope, observed: SessionRefreshCoordinator.Revision
+    ) async throws {
+        try await refreshCoordinator.updateCookies(scope: scope, observed: observed) { [self] in
+            try await persistSessionCookies()
+        }
+    }
+
     private func restoreCurrentCookies() async {
         let snapshot = try? await sessionStore.load()
         try? await initialize(cookiesJSON: snapshot?.cookiesJSON ?? "")
@@ -422,23 +408,38 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         scope: CampusSessionScope = .academic,
         timeout: TimeInterval = 60
     ) async throws -> Data {
-        let retryPolicy = retryPolicy ?? .automatic(forHTTPMethod: method)
+        try await withSession(scope: scope, retryPolicy: retryPolicy ?? .automatic(forHTTPMethod: method)) {
+            try await request(path: path, method: method, body: body, timeout: timeout)
+        }
+    }
+
+    // Validate business responses before persisting cookies. An HTTP 200 may still mean login expired.
+    private func withSession<Value: Sendable>(
+        scope: CampusSessionScope, retryPolicy: CampusRequestRetryPolicy,
+        read: () async throws -> Value
+    ) async throws -> Value {
+        let revision = await refreshCoordinator.revision(scope: scope)
         do {
-            let data = try await request(path: path, method: method, body: body, timeout: timeout)
-            try? await persistSessionCookies()
+            let data = try await read()
+            try await refreshCoordinator.checkAccount(revision)
+            try? await persistCookies(scope: scope, observed: revision)
             return data
         } catch CampusCoreError.unauthorized {
-            try await refreshCoordinator.refresh(scope: scope) { [self] in
+            try await refreshCoordinator.refresh(scope: scope, observedRevision: revision) { [self] in
                 try await self.refreshSession(scope: scope)
             }
             guard retryPolicy.allowsAutomaticRetry else {
                 throw CampusCoreError.unauthorized
             }
+            let renewed = await refreshCoordinator.revision(scope: scope)
+            try await refreshCoordinator.checkAccount(revision)
             do {
-                let data = try await request(path: path, method: method, body: body, timeout: timeout)
-                try? await persistSessionCookies()
+                let data = try await read()
+                try await refreshCoordinator.checkAccount(revision)
+                try? await persistCookies(scope: scope, observed: renewed)
                 return data
             } catch CampusCoreError.unauthorized {
+                AppDiagnostics.shared.report(.sessionRefreshFailed, stage: .refresh, error: CampusCoreError.unauthorized, scope: scope)
                 // A second expired response is still not evidence of a wrong
                 // password (CAS and downstream services can expire separately).
                 throw CampusCoreError.sessionRefreshDeferred
@@ -448,6 +449,24 @@ actor RustCampusCoreAPI: CampusCoreAPI {
 
     private func request(path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 60) async throws -> Data {
         let service = try await server.start()
+        let revision = await refreshCoordinator.revision()
+        do {
+            return try await send(to: service, path: path, method: method, body: body, timeout: timeout)
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .networkConnectionLost {
+            try Task.checkCancellation()
+            let endpoint = error.code == .cannotConnectToHost
+                ? try await server.restartIfCurrent(service) : try await server.start()
+            // Only replay reads, once. No campus HTTP response, timeout or payment write enters this retry.
+            guard method == "GET" else { throw error }
+            try await refreshCoordinator.checkAccount(revision)
+            try Task.checkCancellation()
+            return try await send(to: endpoint, path: path, method: method, body: body, timeout: timeout)
+        }
+    }
+
+    private func send(
+        to service: RustLocalServer.Endpoint, path: String, method: String, body: Data?, timeout: TimeInterval
+    ) async throws -> Data {
         let pieces = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         var components = URLComponents(
             url: service.baseURL.appendingPathComponent(String(pieces[0])),
@@ -462,7 +481,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         request.setValue(service.token, forHTTPHeaderField: "X-AHUTONG-TOKEN")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.diagnosticData(for: request)
         guard let response = response as? HTTPURLResponse else {
             throw CampusCoreError.invalidResponse
         }
@@ -487,16 +506,6 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             NotificationCenter.default.post(name: name, object: nil)
         }
     }
-
-    private func postCampusCardDiagnostic(_ reason: String) async {
-        await MainActor.run {
-            NotificationCenter.default.post(
-                name: .campusCardAutomaticLoginFailed,
-                object: reason
-            )
-        }
-    }
-
 }
 
 struct RustScheduleRemoteDataSource: ScheduleRemoteDataSource {

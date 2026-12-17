@@ -1,19 +1,55 @@
 import SwiftUI
 
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 struct RootView: View {
+    @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
+    @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("theme.color", store: AppRuntime.sessionDefaults) private var themeColor = AndroidThemeColor.defaultValue
+    @AppStorage("appearance.componentOptimization", store: AppRuntime.sessionDefaults) private var componentOptimization = true
     @State private var selectedTab: AppTab = .home
     @StateObject private var onboardingModel: OnboardingViewModel
     @StateObject private var appModel: AppModel
-    @StateObject private var grayGate = GrayFeatureGateModel()
     @StateObject private var toastCenter = AppToastCenter()
     @State private var restoredConsentKey = ""
     @StateObject private var shortcutNavigation = ShortcutNavigation.shared
-    @State private var homeNavigationID = UUID()
-    @State private var settingsNavigationID = UUID()
-    @State private var toolsNavigationID = UUID()
+    @State private var homePath = NavigationPath()
+    @State private var schedulePath = NavigationPath()
+    @State private var settingsPath = NavigationPath()
+    @State private var toolsPath = NavigationPath()
+    @State private var toolsSearchText = ""
+    @State private var toolsSearchPresented = false
+    @State private var showsScanner = false
+    @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
+    #if AHUTONG_TESTFLIGHT
+    @StateObject private var updateMonitor = TestFlightUpdateMonitor()
+    @State private var updatePrompt: TestFlightUpdate?
+    #else
+    @StateObject private var updateMonitor = AppUpdateMonitor()
+    @State private var updatePrompt: ActionsUpdate?
+    #endif
 
     init(
         consentStore: any AgreementConsentStoring = AgreementConsentStore(
@@ -32,6 +68,7 @@ struct RootView: View {
                 sessionStore: CampusSessionStore(secureStore: secureStore),
                 credentialStore: CredentialStore(secureStore: secureStore),
                 experienceScheduleStore: ExperienceScheduleStore(store: testStore),
+                scheduleStore: testStore,
                 defaults: AppRuntime.sessionDefaults,
                 accountCacheCleaner: {}
             ))
@@ -55,10 +92,17 @@ struct RootView: View {
             } else {
                 TabView(selection: tabSelection) {
                     ForEach(availableTabs) { tab in
-                        NavigationStack {
+                        NavigationStack(path: navigationPath(for: tab)) {
                             destination(for: tab)
+                                .navigationDestination(for: ToolItem.self) { tool in
+                                    ToolDestination(tool: tool, appModel: appModel)
+                                }
+                                .toolbar { rootToolbar(for: tab) }
+                                .task(id: selectedTab == tab && canPresentUpdate) {
+                                    guard selectedTab == tab, canPresentUpdate else { return }
+                                    await checkForUpdate()
+                                }
                         }
-                        .id(navigationID(for: tab))
                         .tabItem {
                             Label {
                                 Text(tab.title)
@@ -75,19 +119,38 @@ struct RootView: View {
             }
         }
         .environmentObject(toastCenter)
+        .fullScreenCover(isPresented: $showsScanner, onDismiss: handleShortcutRequest) { ScanView() }
         .defaultAppStorage(AppRuntime.sessionDefaults)
+        .environment(\.componentGlass, componentOptimization)
+        .scrollIndicators(.hidden, axes: .vertical)
+        .preferredColorScheme(appearance.colorScheme)
         .overlay { AppToastOverlay(center: toastCenter) }
         .task {
-            if ProcessInfo.processInfo.arguments.contains("--reset-onboarding") {
+            let isolated = AppRuntime.usesIsolatedUITestStorage
+            if isolated && ProcessInfo.processInfo.arguments.contains("--reset-onboarding") {
                 AppRuntime.sessionDefaults.removeObject(forKey: AppModel.experienceEnabledKey)
             }
             await onboardingModel.load(
-                resetForUITesting: ProcessInfo.processInfo.arguments.contains("--reset-onboarding"),
-                acceptForUITesting: ProcessInfo.processInfo.arguments.contains("--demo-consent")
+                resetForUITesting: isolated && ProcessInfo.processInfo.arguments.contains("--reset-onboarding"),
+                acceptForUITesting: isolated && ProcessInfo.processInfo.arguments.contains("--demo-consent")
             )
             await restoreForCurrentConsent()
         }
-        .onChange(of: onboardingModel.consent) { _, _ in
+        .alert("有可用更新", isPresented: Binding(
+            get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }
+        )) {
+            if let update = updatePrompt {
+                #if AHUTONG_TESTFLIGHT
+                Button("前往 TestFlight") { openURL(update.destination) }
+                #else
+                Button("查看下载") { openURL(update.destination) }
+                #endif
+            }
+            Button("暂不更新", role: .cancel) { updatePrompt = nil }
+        } message: { Text(updatePrompt?.message ?? "") }
+        .onChange(of: onboardingModel.consent) { _, consent in
+            if !consent.isComplete { restoredConsentKey = "" }
+            AppDiagnostics.shared.updateConsent(consent)
             Task {
                 await restoreForCurrentConsent()
                 handleShortcutRequest()
@@ -104,7 +167,8 @@ struct RootView: View {
             }
         }
         .tint(themeTint)
-        .onChange(of: selectedTab) { previous, _ in
+        .onChange(of: selectedTab) { previous, current in
+            AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection
             // changes through a deep link instead of the system tab binding.
             if previous == .tools || previous == .settings { resetNavigationRoot(previous) }
@@ -112,22 +176,24 @@ struct RootView: View {
         .onChange(of: appModel.sessionState) { _, state in
             switch state {
             case .authenticated: break
-            default: paymentCodeRequestID = nil
+            default:
+                paymentCodeRequestID = nil
+                showsFullQRCode = false
+                homePath = NavigationPath()
+                schedulePath = NavigationPath()
+                resetNavigationRoot(.tools)
+                resetNavigationRoot(.settings)
             }
             if case .experience = state, !availableTabs.contains(selectedTab) {
                 selectedTab = .schedule
             }
             handleShortcutRequest()
             Task {
-                await reloadGrayGate()
                 await rescheduleCourseRemindersIfNeeded()
             }
         }
         .onChange(of: shortcutNavigation.pendingRequest, initial: true) { _, _ in
             handleShortcutRequest()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .grayFeatureOverrideChanged)) { _ in
-            Task { await reloadGrayGate() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .campusCredentialsRejected)) { _ in
             guard !AppRuntime.isDemoSession else { return }
@@ -137,46 +203,88 @@ struct RootView: View {
             guard !AppRuntime.isDemoSession else { return }
             Task { await appModel.requireReauthentication() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .campusCardAutomaticLoginFailed)) { notification in
-            guard let reason = notification.object as? String else { return }
-            toastCenter.show("校园服务自动登录失败：\(reason)")
-        }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             Task { await rescheduleCourseRemindersIfNeeded() }
         }
         .onChange(of: scenePhase) { _, phase in
             Task {
                 if phase == .active {
+                    AppDiagnostics.shared.foreground()
                     await SystemCourseLiveActivityManager.shared.sceneChanged(isActive: true)
                     await rescheduleCourseRemindersIfNeeded()
                 } else if phase == .background {
+                    AppDiagnostics.shared.log(.runtime, "app.background")
                     await SystemCourseLiveActivityManager.shared.sceneChanged(isActive: false)
                 }
             }
         }
     }
 
+    // The tab root's task is cancelled when a destination (including payment) covers it.
+    private func checkForUpdate() async {
+        await updateMonitor.check()
+        guard canPresentUpdate, !Task.isCancelled, updatePrompt == nil,
+              let update = updateMonitor.available else { return }
+        updatePrompt = update
+        updateMonitor.markPresented(update)
+    }
+
+    private var canPresentUpdate: Bool {
+        #if AHUTONG_TESTFLIGHT
+        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
+        #endif
+        guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
+              scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
+              paymentCodeRequestID == nil, homePath.isEmpty, schedulePath.isEmpty,
+              toolsPath.isEmpty, settingsPath.isEmpty else { return false }
+        switch appModel.sessionState {
+        case .authenticated, .experience: return true
+        case .loading, .signedOut: return false
+        }
+    }
+
     private var tabSelection: Binding<AppTab> {
         Binding(get: { selectedTab }, set: { tab in
-            if tab == .tools || tab == .settings { resetNavigationRoot(tab) }
-            selectedTab = tab
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                if tab == .tools || tab == .settings { resetNavigationRoot(tab) }
+                selectedTab = tab
+            }
         })
+    }
+
+    @ToolbarContentBuilder
+    private func rootToolbar(for tab: AppTab) -> some ToolbarContent {
+        if tab == .tools, selectedTab == .tools, toolsPath.isEmpty {
+            ToolActionToolbar {
+                Button("扫一扫", systemImage: "qrcode.viewfinder") { showsScanner = true }
+                    .accessibilityIdentifier("tools.scan")
+                Button("编辑首页", systemImage: "square.grid.2x2") {
+                    AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
+                    selectedTab = .home
+                }
+                .accessibilityIdentifier("tools.edit-home")
+            }
+        }
     }
 
     private func resetNavigationRoot(_ tab: AppTab) {
         switch tab {
-        case .tools: toolsNavigationID = UUID()
-        case .settings: settingsNavigationID = UUID()
+        case .tools:
+            toolsPath = NavigationPath()
+            toolsSearchPresented = false
+            toolsSearchText = ""
+        case .settings: settingsPath = NavigationPath()
+        case .home: homePath = NavigationPath()
         default: break
         }
     }
 
-    private func navigationID(for tab: AppTab) -> String {
+    private func navigationPath(for tab: AppTab) -> Binding<NavigationPath> {
         switch tab {
-        case .home: homeNavigationID.uuidString
-        case .settings: settingsNavigationID.uuidString
-        case .tools: toolsNavigationID.uuidString
-        default: tab.rawValue
+        case .home: $homePath
+        case .schedule: $schedulePath
+        case .settings: $settingsPath
+        case .tools: $toolsPath
         }
     }
 
@@ -186,18 +294,21 @@ struct RootView: View {
         case .home:
             HomeView(
                 appModel: appModel,
-                homeEditEnabled: grayGate.homeEditEnabled,
-                paymentCodeRequestID: paymentCodeRequestID
+                paymentCodeRequestID: paymentCodeRequestID,
+                showsFullQRCode: $showsFullQRCode,
+                onFullQRCodeDismiss: {
+                    paymentCodeRequestID = nil
+                    handleShortcutRequest()
+                }
             ) {
                 selectedTab = .schedule
             }
         case .schedule:
             ScheduleView(appModel: appModel)
         case .tools:
-            ToolsView(appModel: appModel, homeEditEnabled: grayGate.homeEditEnabled) {
-                AppRuntime.sessionDefaults.set(true, forKey: "home.request-edit")
-                selectedTab = .home
-            }
+            ToolsView(appModel: appModel, searchText: $toolsSearchText, searchPresented: $toolsSearchPresented, onOpenSchedule: {
+                selectedTab = .schedule
+            })
         case .settings:
             SettingsView(onboardingModel: onboardingModel, appModel: appModel)
         }
@@ -206,17 +317,37 @@ struct RootView: View {
     private func handleShortcutRequest() {
         guard onboardingModel.consent.isComplete,
               let request = shortcutNavigation.pendingRequest else { return }
+        if request.destination == .scanner {
+            guard appModel.sessionState != .loading else { return }
+            guard onboardingModel.consent.privacyDecision == .accepted else {
+                toastCenter.show("请先在偏好设置中同意隐私政策，再使用扫一扫")
+                shortcutNavigation.consume(request)
+                return
+            }
+            paymentCodeRequestID = nil
+            if showsFullQRCode {
+                showsFullQRCode = false
+                return // Present after the existing cover has finished dismissing.
+            }
+            showsScanner = true
+            shortcutNavigation.consume(request)
+            return
+        }
+        if showsScanner {
+            showsScanner = false
+            return
+        }
         switch appModel.sessionState {
         case .loading, .signedOut:
             // Keep a cold-start request until setup and a real login finish.
             return
         case .experience:
-            settingsNavigationID = UUID()
+            resetNavigationRoot(.settings)
             selectedTab = .settings
             toastCenter.show("付款码需要登录真实校园账号，请先登录")
         case .authenticated:
             paymentCodeRequestID = request.id
-            homeNavigationID = UUID()
+            resetNavigationRoot(.home)
             selectedTab = .home
         }
         shortcutNavigation.consume(request)
@@ -234,6 +365,7 @@ struct RootView: View {
     }
 
     private func restoreForCurrentConsent() async {
+        AppDiagnostics.shared.updateConsent(onboardingModel.consent)
         guard onboardingModel.isLoaded, onboardingModel.consent.isComplete else { return }
         let key = "\(onboardingModel.consent.confirmedVersion ?? 0)-\(onboardingModel.consent.privacyDecision.rawValue)-\(AppRuntime.isDemoSession)"
         guard key != restoredConsentKey else { return }
@@ -244,16 +376,6 @@ struct RootView: View {
         await appModel.restore(
             privacyDecision: onboardingModel.consent.privacyDecision,
             demoSession: AppRuntime.isDemoSession
-        )
-        await reloadGrayGate()
-    }
-
-    private func reloadGrayGate() async {
-        let userID: String?
-        if case let .authenticated(user) = appModel.sessionState { userID = user.studentID } else { userID = nil }
-        await grayGate.load(
-            userID: userID,
-            demo: AppRuntime.isDemoSession
         )
     }
 
@@ -273,31 +395,25 @@ struct RootView: View {
             _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(false, courses: [], currentWeek: 1)
             return
         }
-        do {
-            async let courses = appModel.campusAPI.schedule()
-            async let week = appModel.campusAPI.currentWeek()
-            let (loadedCourses, loadedWeek) = try await (courses, week)
-            guard case let .authenticated(currentUser) = appModel.sessionState,
-                  currentUser.studentID == user.studentID else { return }
-            if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
-                _ = try? await CourseReminderCoordinator().setEnabled(
-                    true,
-                    courses: loadedCourses,
-                    currentWeek: loadedWeek
-                )
-            }
-            _ = try await CourseLiveActivityCoordinator.shared.setEnabled(
-                UserDefaults.standard.bool(forKey: "notifications.live-activity"),
-                courses: loadedCourses,
-                currentWeek: loadedWeek
-            )
-        } catch {
-            // Foreground maintenance is best-effort; existing pending requests remain valid.
-        }
+        guard let schedule = await appModel.cachedSchedule(for: user),
+              case let .authenticated(currentUser) = appModel.sessionState,
+              currentUser.studentID == user.studentID else { return }
+        await CourseReminderMaintenancePolicy.update(courses: schedule.courses, week: schedule.week)
     }
 }
 
 enum CourseReminderMaintenancePolicy {
+    @MainActor
+    static func update(courses: [Course], week: Int) async {
+        guard !AppRuntime.usesIsolatedUITestStorage, !AppRuntime.isDemoSession else { return }
+        if UserDefaults.standard.bool(forKey: "notifications.course-reminders") {
+            _ = try? await CourseReminderCoordinator().setEnabled(true, courses: courses, currentWeek: week)
+        }
+        if UserDefaults.standard.bool(forKey: "notifications.live-activity") {
+            _ = try? await CourseLiveActivityCoordinator.shared.setEnabled(true, courses: courses, currentWeek: week)
+        }
+    }
+
     static func shouldRefresh(
         isDemoSession: Bool,
         remindersEnabled: Bool,

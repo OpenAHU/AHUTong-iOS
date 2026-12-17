@@ -70,7 +70,6 @@ final class SchoolCalendarViewModel: ObservableObject {
 }
 
 struct SchoolCalendarView: View {
-    @Environment(\.dismiss) private var dismiss
     @StateObject private var model: SchoolCalendarViewModel
 
     init(repository: SchoolCalendarRepository = .live()) {
@@ -80,79 +79,75 @@ struct SchoolCalendarView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
             Color.black.ignoresSafeArea()
-            if demo {
+            if demo && DemoDataState.current != .loading {
                 Color.gray
                     .frame(maxWidth: .infinity)
                     .frame(height: 304)
                     .frame(maxHeight: .infinity)
                     .accessibilityIdentifier("school-calendar.demo")
 
-                HStack(spacing: 24) {
-                    Button("保存") { model.saveMessage = "演示模式不会写入系统照片" }
-                    Button("退出") { dismiss() }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .padding(16)
             } else {
                 switch model.state {
-            case .idle, .loading:
-                VStack(spacing: 16) {
-                    ProgressView().tint(.white)
-                    Text("正在获取校历...")
-                        .foregroundStyle(.white)
-                        .accessibilityIdentifier("school-calendar.loading")
-                }
-            case let .loaded(snapshot):
-                SchoolCalendarZoomView(fileURL: snapshot.fileURL)
+                case .idle, .loading:
+                    VStack(spacing: 16) {
+                        ProgressView().tint(.white)
+                        Text("正在获取校历...")
+                            .foregroundStyle(.white)
+                            .accessibilityIdentifier("school-calendar.loading")
+                    }
+                case let .loaded(snapshot):
+                    SchoolCalendarZoomView(fileURL: snapshot.fileURL)
 
-                HStack(spacing: 12) {
-                    Button("保存") {
-                        Task { await model.savePhoto(at: snapshot.fileURL) }
+                    if snapshot.source == .staleCache {
+                        Text("网络不可用，正在显示已缓存校历")
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.black.opacity(0.4), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 8)
+                            .allowsHitTesting(false)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                    Button("退出") { dismiss() }
-                        .buttonStyle(.plain)
+                case .empty:
+                    Text("暂无校历")
                         .foregroundStyle(.white)
-                }
-                .padding(16)
-                .background(Color.black.opacity(0.4))
-
-                if snapshot.source == .staleCache {
-                    Text("网络不可用，正在显示已缓存校历")
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .padding(8)
-                        .background(Color.black.opacity(0.4), in: Capsule())
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 8)
-                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("school-calendar.empty")
+                case let .failed(error):
+                    VStack(spacing: 16) {
+                        Text(error.title)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .accessibilityIdentifier("school-calendar.error")
+                        Text(error.message).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
+                        Button("重试") {
+                            Task { await model.load(policy: .refresh) }
+                        }
+                        .componentButton(prominent: true)
                     }
-            case .empty:
-                Text("暂无校历")
-                    .foregroundStyle(.white)
-                    .accessibilityIdentifier("school-calendar.empty")
-            case let .failed(error):
-                VStack(spacing: 16) {
-                    Text(error.title)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .accessibilityIdentifier("school-calendar.error")
-                    Text(error.message).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
-                    Button("重试") {
-                        Task { await model.load(policy: .refresh) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(32)
+                    .padding(32)
                 }
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("校历")
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("保存校历", systemImage: "square.and.arrow.down") {
+                    if demo { model.saveMessage = "演示模式不会写入系统照片" }
+                    else if case let .loaded(snapshot) = model.state {
+                        Task { await model.savePhoto(at: snapshot.fileURL) }
+                    }
+                }
+                .disabled(demo ? DemoDataState.current == .loading : model.state.value == nil)
+            }
+        }
         .task { if !demo { await model.load() } }
+        .retryOnReconnect {
+            if case .failed = model.state { await model.load() }
+        }
         .alert("校历", isPresented: Binding(
             get: { model.saveMessage != nil },
             set: { if !$0 { model.saveMessage = nil } }

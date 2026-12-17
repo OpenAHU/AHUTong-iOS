@@ -1,6 +1,16 @@
 import Combine
 import Foundation
 
+extension CampusCookie {
+    static func isTrustedSchoolCookie(_ cookie: CampusCookie) -> Bool {
+        let domain = cookie.domain
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        return domain == "ahu.edu.cn" || domain.hasSuffix(".ahu.edu.cn")
+    }
+}
+
 enum YCardReadOnlyError: LocalizedError, Equatable {
     case disallowedEndpoint
     case credentialsUnavailable
@@ -124,7 +134,7 @@ enum YCardReadOnlyContract {
 }
 
 enum YCardReadOnlyRequestPolicy {
-    static let credentialPersistence: CMBRechargeCredentialPersistence = .memoryOnly
+    static let credentialPersistence: PaymentCredentialPersistence = .memoryOnly
 
     static func authorize(_ request: URLRequest) throws {
         guard let url = request.url,
@@ -264,6 +274,16 @@ private final class YCardReadOnlyNoRedirectDelegate:
     }
 }
 
+enum YCardSessionExpiry {
+    static func isExpired(_ response: HTTPURLResponse, data: Data) -> Bool {
+        if CampusSessionExpiryDetector.isExpired(response: response, data: data) { return true }
+        guard (200..<300).contains(response.statusCode),
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        let code = body["code"] as? Int ?? (body["code"] as? String).flatMap(Int.init)
+        return code == 401 || code == 403
+    }
+}
+
 actor YCardReadOnlyClient {
     private static let origin = URL(string: "https://ycard.ahu.edu.cn")!
 
@@ -339,6 +359,7 @@ actor YCardReadOnlyClient {
         mayRefreshSession: Bool
     ) async throws -> Data {
         try await prepareCredentialsIfNeeded()
+        let revision = await refreshCoordinator.revision(scope: .campusCard)
         let request = try Self.makeRequest(
             endpoint,
             queryItems: queryItems,
@@ -357,17 +378,14 @@ actor YCardReadOnlyClient {
         guard let response = rawResponse as? HTTPURLResponse else {
             throw YCardReadOnlyError.invalidResponse
         }
-        let businessCode = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? Int
-        if businessCode == 401 || businessCode == 403
-            || CampusSessionExpiryDetector.isExpired(response: response, data: data)
-            || (300..<400).contains(response.statusCode) {
+        if YCardSessionExpiry.isExpired(response, data: data) || (300..<400).contains(response.statusCode) {
             clearCredentials()
             guard mayRefreshSession else {
                 throw YCardReadOnlyError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .academic)
+                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .campusCard)
                 }
             } catch let error as CampusCoreError
                 where error == .credentialsUnavailable
@@ -387,10 +405,6 @@ actor YCardReadOnlyClient {
         guard response.url == request.url else {
             clearCredentials()
             throw YCardReadOnlyError.invalidResponse
-        }
-        if response.statusCode == 401 || response.statusCode == 403 {
-            clearCredentials()
-            throw YCardReadOnlyError.credentialsUnavailable
         }
         captureResponseCookies(response, requestURL: request.url)
         guard (200..<300).contains(response.statusCode), !data.isEmpty else {
@@ -494,7 +508,7 @@ actor YCardReadOnlyClient {
             [CampusCookie].self,
             from: Data(rawCookies.utf8)
         )) ?? []
-        sessionCookies = cookies.filter(CampusCookieWebBridge.isTrustedSchoolCookie)
+        sessionCookies = cookies.filter(CampusCookie.isTrustedSchoolCookie)
     }
 
     private func captureResponseCookies(
@@ -515,8 +529,8 @@ actor YCardReadOnlyClient {
         CampusCookieResponsePolicy.merge(
             received,
             into: &sessionCookies,
-            identityIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie,
-            storedCookieIsAllowed: CampusCookieWebBridge.isTrustedSchoolCookie
+            identityIsAllowed: CampusCookie.isTrustedSchoolCookie,
+            storedCookieIsAllowed: CampusCookie.isTrustedSchoolCookie
         )
     }
 }
@@ -1469,20 +1483,92 @@ final class ElectricityAccountViewModel: ObservableObject {
     @Published private(set) var emptyMessage: String?
     @Published private(set) var errorMessage: String?
 
+    @Published private(set) var presets: [ElectricityRoomPreset]
+    @Published private(set) var presetNotice: String?
+    private let presetStore: ElectricityRoomPresetStore?
+    private var interruptedPreset: ElectricityRoomPreset?
     private let dataSource: any ElectricityAccountDataSource
     private var task: Task<Void, Never>?
     private var revision = 0
 
-    init(dataSource: any ElectricityAccountDataSource) {
+    init(dataSource: any ElectricityAccountDataSource, presetStore: ElectricityRoomPresetStore? = nil) {
         self.dataSource = dataSource
+        self.presetStore = presetStore
+        presets = presetStore?.load() ?? []
     }
 
-    func load() async {
-        task?.cancel()
-        task = nil
-        revision += 1
-        let requestRevision = revision
-        await loadCampuses(revision: requestRevision)
+    func load(restoreLast: Bool = true) async {
+        let requestRevision = beginRequest()
+        await loadSelection(restoreLast ? presets.first : nil, revision: requestRevision)
+    }
+
+    func usePreset(_ preset: ElectricityRoomPreset) {
+        let requestRevision = beginRequest()
+        task = Task { [weak self] in
+            await self?.loadSelection(preset, revision: requestRevision)
+        }
+    }
+
+    var currentPreset: ElectricityRoomPreset? {
+        guard let selectedCampus, let selectedBuilding, let selectedFloor, let selectedRoomOption else { return nil }
+        return ElectricityRoomPreset(campus: selectedCampus, building: selectedBuilding,
+                                     floor: selectedFloor, room: selectedRoomOption)
+    }
+
+    var displayedPreset: ElectricityRoomPreset? {
+        currentPreset ?? (isLoading ? interruptedPreset : nil)
+    }
+
+    func removePreset(_ preset: ElectricityRoomPreset) {
+        presets.removeAll { $0.id == preset.id }
+        presetStore?.save(presets)
+        if interruptedPreset == preset {
+            _ = beginRequest()
+        } else if currentPreset == preset {
+            _ = beginRequest()
+            selectedRoomOption = nil
+        }
+    }
+
+    private func loadSelection(_ preset: ElectricityRoomPreset?, revision id: Int) async {
+        guard id == revision else { return }
+        selectedCampus = nil
+        selectedBuilding = nil
+        selectedFloor = nil
+        selectedRoomOption = nil
+        campuses = []
+        buildings = []
+        floors = []
+        rooms = []
+        interruptedPreset = preset
+
+        // Restore only exact, live directory entries. Never choose a similarly
+        // named meter if an upstream ID or label changed.
+        func matches(_ option: YCardSelectionOption, in options: [YCardSelectionOption]) -> Bool {
+            guard id == revision, !Task.isCancelled, errorMessage == nil, emptyMessage == nil else { return false }
+            guard options.contains(option) else {
+                interruptedPreset = nil
+                presetNotice = "预设房间已变更，请重新选择"
+                return false
+            }
+            return true
+        }
+
+        await loadCampuses(revision: id)
+        guard let preset, matches(preset.campus, in: campuses) else { return }
+        selectedCampus = preset.campus
+        await loadBuildings(campus: preset.campus, revision: id)
+        guard matches(preset.building, in: buildings) else { return }
+        selectedBuilding = preset.building
+        await loadFloors(campus: preset.campus, building: preset.building, revision: id)
+        guard matches(preset.floor, in: floors) else { return }
+        selectedFloor = preset.floor
+        await loadRooms(campus: preset.campus, building: preset.building, floor: preset.floor, revision: id)
+        guard matches(preset.room, in: rooms) else { return }
+        selectedRoomOption = preset.room
+        interruptedPreset = nil
+        await loadRoom(campus: preset.campus, building: preset.building, floor: preset.floor,
+                       room: preset.room, revision: id)
     }
 
     @discardableResult
@@ -1495,8 +1581,6 @@ final class ElectricityAccountViewModel: ObservableObject {
         selectedBuilding = nil
         selectedFloor = nil
         selectedRoomOption = nil
-        selectedRoom = nil
-        selectedRoomThirdPartyJSON = nil
         buildings = []
         floors = []
         rooms = []
@@ -1520,8 +1604,6 @@ final class ElectricityAccountViewModel: ObservableObject {
         selectedBuilding = option
         selectedFloor = nil
         selectedRoomOption = nil
-        selectedRoom = nil
-        selectedRoomThirdPartyJSON = nil
         floors = []
         rooms = []
         task = Task { [weak self] in
@@ -1542,8 +1624,6 @@ final class ElectricityAccountViewModel: ObservableObject {
         let requestRevision = beginRequest()
         selectedFloor = option
         selectedRoomOption = nil
-        selectedRoom = nil
-        selectedRoomThirdPartyJSON = nil
         rooms = []
         task = Task { [weak self] in
             await self?.loadRooms(
@@ -1555,6 +1635,21 @@ final class ElectricityAccountViewModel: ObservableObject {
         }
     }
 
+    // Only offer meters actually listed by the school for this exact room.
+    // Keep all other characters, including the room number and separators.
+    var meterOptions: [(title: String, option: YCardSelectionOption)] {
+        guard let selected = selectedRoomOption else { return [] }
+        let types = ["照明", "空调", "插座", "动力", "普通用电"]
+        guard let type = types.first(where: selected.name.contains) else { return [] }
+        let options = types.compactMap { title -> (String, YCardSelectionOption)? in
+            let name = selected.name.replacingOccurrences(of: type, with: title)
+            let matches = rooms.filter { $0.name == name }
+            guard matches.count == 1 else { return nil }
+            return (title, matches[0])
+        }
+        return options.count > 1 && options.contains(where: { $0.1 == selected }) ? options : []
+    }
+
     func selectRoom(named name: String) {
         guard let campus = selectedCampus,
               let building = selectedBuilding,
@@ -1564,8 +1659,6 @@ final class ElectricityAccountViewModel: ObservableObject {
         }
         let requestRevision = beginRequest()
         selectedRoomOption = option
-        selectedRoom = nil
-        selectedRoomThirdPartyJSON = nil
         task = Task { [weak self] in
             await self?.loadRoom(
                 campus: campus,
@@ -1593,13 +1686,15 @@ final class ElectricityAccountViewModel: ObservableObject {
     }
 
     func retry() {
+        if let interruptedPreset {
+            usePreset(interruptedPreset)
+            return
+        }
         let requestRevision = beginRequest()
         if let campus = selectedCampus,
            let building = selectedBuilding,
            let floor = selectedFloor,
            let room = selectedRoomOption {
-            selectedRoom = nil
-            selectedRoomThirdPartyJSON = nil
             task = Task { [weak self] in
                 await self?.loadRoom(
                     campus: campus,
@@ -1653,6 +1748,10 @@ final class ElectricityAccountViewModel: ObservableObject {
     }
 
     private func beginRequest() -> Int {
+        interruptedPreset = nil
+        presetNotice = nil
+        selectedRoom = nil
+        selectedRoomThirdPartyJSON = nil
         task?.cancel()
         task = nil
         revision += 1
@@ -1779,6 +1878,16 @@ final class ElectricityAccountViewModel: ObservableObject {
             guard requestRevision == revision else { return }
             selectedRoom = result.room
             selectedRoomThirdPartyJSON = result.thirdPartyJSON
+            if let presetStore, let preset = currentPreset, presets.first != preset {
+                // Switching meters in the same room should only move one preset.
+                let siblings = meterOptions.map(\.option)
+                let others = presets.filter { item in
+                    item.id != preset.id && !(item.campus == campus && item.building == building &&
+                        item.floor == floor && siblings.contains(item.room))
+                }
+                presets = Array(([preset] + others).prefix(12))
+                presetStore.save(presets)
+            }
         } catch is CancellationError {
             return
         } catch {

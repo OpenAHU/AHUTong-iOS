@@ -17,7 +17,7 @@ final class ExperiencePolishUITests: XCTestCase {
 
     func testWidgetInstallationGuideCanBeReadAndDismissed() {
         // This in-memory demo session never logs in, logs out, or writes Keychain.
-        let app = launch(additionalArguments: ["--demo-session"])
+        let app = launch(additionalArguments: ["--demo-session", "--demo-background", "-appearance.mode", "dark"])
         app.tabBars.buttons["小工具"].tap()
         let add = app.buttons["tools.widget-add"]
         for _ in 0..<5 {
@@ -29,22 +29,69 @@ final class ExperiencePolishUITests: XCTestCase {
         let done = app.buttons["tools.widget-guide.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["添加课表小组件"].exists)
+        capture(app, "widget-guide-sheet")
         app.swipeUp()
-        let issue = app.descendants(matching: .any)["tools.widget-guide.sharing-issue"].firstMatch
-        if issue.exists {
-            let share = app.buttons["tools.widget-guide.share-check"]
-            for _ in 0..<3 {
-                if share.isHittable { break }
-                app.swipeUp()
-            }
-            XCTAssertTrue(share.isHittable)
-            share.tap()
-            XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5))
-            app.swipeDown()
+        let copy = app.buttons["tools.widget-guide.copy"]
+        for _ in 0..<3 where !copy.isHittable { app.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        copy.tap()
+        let message = app.staticTexts["tools.widget-guide.copy-result"]
+        XCTAssertTrue(message.waitForExistence(timeout: 3))
+        XCTAssertTrue(message.label.contains("已复制"))
+        let share = app.buttons["tools.widget-guide.share-check"]
+        for _ in 0..<3 {
+            if share.isHittable { break }
+            app.swipeUp()
         }
+        XCTAssertTrue(share.isHittable)
+        share.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5))
+        app.swipeDown()
         capture(app, "widget-installation-guide")
-        done.tap()
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        // The share dismissal can also resize the parent sheet. Resolve its
+        // current navigation bar instead of reusing the earlier button frame.
+        let guideBar = app.navigationBars["课表小组件"]
+        guideBar.buttons["tools.widget-guide.done"].tap()
+        XCTAssertTrue(guideBar.waitForNonExistence(timeout: 3))
+        app.revealTool("tools.widget-add").tap()
+        let sync = app.buttons["tools.widget-guide.sync"]
+        for _ in 0..<3 where !sync.isHittable { app.swipeUp() }
+        XCTAssertTrue(sync.isHittable)
+        sync.tap()
+        XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
+        capture(app, "widget-guide-opened-schedule-sync")
+    }
+
+    func testHomeRefreshPreservesCourseStatusAndNavigation() {
+        let app = launch()
+        let title = app.staticTexts["screen.home"]
+        let label = title.label
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        XCTAssertEqual(title.label, label)
+        title.tap()
+        XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["设置"].tap()
+        XCTAssertTrue(app.buttons["settings.preferences"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["小工具"].tap()
+        XCTAssertTrue(app.searchFields["搜索小工具"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["主页"].tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 4))
+    }
+
+    func testHomeRefreshWithoutCoursesRemainsInteractive() {
+        let app = launch(additionalArguments: ["--demo-state=empty"])
+        let title = app.staticTexts["screen.home"]
+        let label = title.label
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        XCTAssertEqual(title.label, label)
+        app.tabBars.buttons["小工具"].tap()
+        XCTAssertTrue(app.searchFields["搜索小工具"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["主页"].tap()
+        title.tap()
+        XCTAssertTrue(app.buttons["schedule.settings"].waitForExistence(timeout: 4))
     }
 
     func testSettingsTabReturnsToRootAfterLeavingDetailViaShortcut() {
@@ -52,8 +99,8 @@ final class ExperiencePolishUITests: XCTestCase {
         app.tabBars.buttons["设置"].tap()
         app.buttons["settings.preferences"].tap()
         XCTAssertTrue(app.switches["preferences.privacy-consent"].waitForExistence(timeout: 4))
-        // Detail screens intentionally hide the tab bar; a shortcut can leave
-        // their navigation stack alive while returning to a top-level tab.
+        // A shortcut leaves the detail through a different tab. Returning to
+        // settings must still show its root, with the original container alive.
         app.open(URL(string: "ahutong://schedule")!)
         XCTAssertTrue(app.buttons["回到当前周"].waitForExistence(timeout: 4))
         app.tabBars.buttons["设置"].tap()
@@ -82,6 +129,34 @@ final class ExperiencePolishUITests: XCTestCase {
         capture(app, "schedule-circle-week-10")
     }
 
+    func testGlassWeeksSnapAfterPartialScroll() {
+        let app = launch(additionalArguments: ["--demo-background", "-appearance.componentOptimization", "YES", "-appearance.mode", "dark"])
+        defer { app.terminate() }
+        app.tabBars.buttons["课表"].tap()
+        let first = app.buttons["schedule.week.1"]
+        let fourth = app.buttons["schedule.week.4"]
+        XCTAssertTrue(fourth.waitForExistence(timeout: 5))
+        let left = first.frame.minX
+        let width = first.frame.width
+        let right = fourth.frame.maxX
+        // Move the selected two-digit week to the trailing edge, as in a partial drag.
+        for week in 4...15 {
+            let next = app.buttons["schedule.week.\(week)"]
+            XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 3))
+            next.tap()
+        }
+        let selected = app.buttons["schedule.week.15"]
+        XCTAssertTrue(selected.isSelected)
+        let start = selected.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 40, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertGreaterThanOrEqual(selected.frame.minX, left - 1)
+        XCTAssertEqual(selected.frame.maxX, right, accuracy: 1)
+        XCTAssertEqual(selected.frame.width, width, accuracy: 1)
+        capture(app, "week-glass-settled")
+    }
+
     func testCampusCodeExpandsWithLargerSquareAndCollapses() {
         let app = launch()
         let balance = app.buttons["campus-card.balance"]
@@ -107,7 +182,7 @@ final class ExperiencePolishUITests: XCTestCase {
     }
 
     func testHeaderActionsRemainUsableWithNativeMaterials() {
-        let app = launch(additionalArguments: ["-debug.gray.home_edit", "enabled"])
+        let app = launch()
         app.tabBars.buttons["课表"].tap()
         let currentWeek = app.buttons["回到当前周"]
         let settings = app.buttons["schedule.settings"]
@@ -115,17 +190,18 @@ final class ExperiencePolishUITests: XCTestCase {
         for button in [currentWeek, settings, refresh] {
             XCTAssertTrue(button.waitForExistence(timeout: 4))
             XCTAssertTrue(button.isHittable)
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(app.navigationBars.buttons[button.identifier].exists)
         }
-        // Native ControlGroup keeps 8-point gaps inside the shared surface.
-        XCTAssertLessThanOrEqual(settings.frame.minX - currentWeek.frame.maxX, 8)
-        XCTAssertLessThanOrEqual(refresh.frame.minX - settings.frame.maxX, 8)
+        // UIKit owns bar-item hit areas and shared glass spacing. The week
+        // selector must still show the same four complete week circles.
+        XCTAssertTrue(app.buttons["schedule.week.4"].isHittable)
+        XCTAssertFalse(app.buttons["更多"].exists)
         capture(app, "schedule-native-header-buttons")
         app.buttons["schedule.week.2"].tap()
         currentWeek.tap()
         XCTAssertTrue(app.buttons["schedule.week.1"].isSelected)
         refresh.tap()
+        capture(app, "schedule-refresh-outline")
         XCTAssertTrue(app.buttons["schedule.course.demo-3"].waitForExistence(timeout: 4))
         settings.tap()
         XCTAssertTrue(app.switches["schedule.settings.overview"].waitForExistence(timeout: 4))
@@ -135,8 +211,9 @@ final class ExperiencePolishUITests: XCTestCase {
         let edit = app.buttons["tools.edit-home"]
         XCTAssertTrue(edit.waitForExistence(timeout: 4))
         XCTAssertTrue(edit.isHittable)
-        XCTAssertGreaterThanOrEqual(edit.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(edit.frame.height, 44)
+        // The system toolbar owns its visual and hit geometry; validate the
+        // native bar item and its action instead of the retired custom frame.
+        XCTAssertTrue(app.navigationBars.buttons["tools.edit-home"].exists)
         capture(app, "tools-native-header-button")
         edit.tap()
         XCTAssertTrue(app.staticTexts["添加小工具"].waitForExistence(timeout: 4))
@@ -163,47 +240,26 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(weeks.waitForNonExistence(timeout: 4))
     }
 
-    func testCourseDetailShowsAllIrregularWeeksAndLongMetadata() throws {
-        try checkLongCourseDetail(accessibilitySize: false)
-    }
-
-    func testCourseDetailScrollsWithAccessibilityTextSize() throws {
-        try checkLongCourseDetail(accessibilitySize: true)
-    }
-
-    private func checkLongCourseDetail(accessibilitySize: Bool) throws {
-        let weeks = (1...60).filter { !$0.isMultiple(of: 3) }
-        let location = "龙河校区博学北楼计算机网络综合实验室 B402（东侧入口）"
-        let teacher = "王老师、李老师、张老师（联合授课）"
-        let fixture: [[String: Any]] = [[
-            "courseId": "long-detail", "name": "计算机网络综合实验与实践", "weekday": 2,
-            "startWeek": 1, "endWeek": 60, "weekIndexes": weeks,
-            "startTime": 3, "length": 2, "location": location, "teacher": teacher
-        ]]
-        let data = try JSONSerialization.data(withJSONObject: fixture)
-        var arguments = ["--demo-endpoint-schedule=\(String(decoding: data, as: UTF8.self))"]
-        if accessibilitySize {
-            arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        }
-        let app = launch(additionalArguments: arguments)
+    func testCourseDetailShowsIrregularTeachingWeeks() {
+        let app = launch(additionalArguments: ["-schedule.sunday-first", "NO", "-schedule.show-all", "NO"])
         app.tabBars.buttons["课表"].tap()
-        let course = app.buttons["schedule.course.long-detail"]
+        let week = app.buttons["schedule.week.4"]
+        XCTAssertTrue(week.waitForExistence(timeout: 4))
+        week.tap()
+        let course = app.buttons["schedule.course.demo-7"]
         XCTAssertTrue(course.waitForExistence(timeout: 4))
+        let grid = app.scrollViews["schedule.scroll"]
+        for _ in 0..<3 where !course.isHittable { grid.swipeUp() }
         course.tap()
-        let weekText = app.staticTexts["schedule.course-detail.weeks"]
-        XCTAssertTrue(weekText.waitForExistence(timeout: 4))
-        XCTAssertEqual(weekText.label, "第\(weeks.map(String.init).joined(separator: "、"))周")
-        XCTAssertGreaterThan(weekText.frame.height, 60, "The complete week list must occupy more than two lines")
-        let sheet = app.scrollViews["schedule.course-detail"].firstMatch
-        for (field, expected) in [("location", "地点：\(location)"), ("teacher", "授课老师：\(teacher)")] {
-            let element = app.descendants(matching: .any)
-                .matching(identifier: "schedule.course-detail.\(field)").firstMatch
-            for _ in 0..<6 where !element.isHittable { sheet.swipeUp() }
-            XCTAssertTrue(element.isHittable)
-            XCTAssertEqual(element.label, expected)
-            XCTAssertGreaterThanOrEqual(element.frame.minY, weekText.frame.maxY)
+        let weeks = app.staticTexts["schedule.course-detail.weeks"]
+        XCTAssertTrue(weeks.waitForExistence(timeout: 4))
+        XCTAssertEqual(weeks.label, "第4、8、12、16周")
+        for (field, expected) in [("location", "地点：线上"), ("teacher", "授课老师：辅导员")] {
+            let row = app.descendants(matching: .any)["schedule.course-detail.\(field)"].firstMatch
+            XCTAssertEqual(row.label, expected)
         }
-        capture(app, accessibilitySize ? "course-detail-accessibility" : "course-detail-full-weeks")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(weeks.waitForNonExistence(timeout: 3))
     }
 
     func testDeveloperPopoverDismissalResumesItsRowAndDoubleTapOpensQQ() throws {

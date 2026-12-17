@@ -1,4 +1,6 @@
+#if !LOCAL_SCHEDULE
 import ActivityKit
+#endif
 import AppIntents
 import SwiftUI
 import WidgetKit
@@ -10,15 +12,22 @@ enum ScheduleWidgetAppearance: String, AppEnum {
 }
 
 struct ScheduleWidgetConfiguration: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "课表外观"
-    static let description = IntentDescription("选择课表小组件的深浅色。")
+    static let title: LocalizedStringResource = "课表设置"
+    static let description = IntentDescription("课表码留空时自动同步。无法同步时，可粘贴安大通生成的课表码。")
     @Parameter(title: "外观", default: .system) var appearance: ScheduleWidgetAppearance
+    @Parameter(title: "课表码") var scheduleCode: String?
+
+    var isManual: Bool { !(scheduleCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    func source() -> ScheduleWidgetSnapshot {
+        WidgetScheduleCode.snapshot(for: scheduleCode, shared: ScheduleWidgetSnapshotStore.loadSharedSnapshot)
+    }
 }
 
 struct ScheduleWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: ScheduleWidgetSnapshot
     var appearance: ScheduleWidgetAppearance = .system
+    var manual = false
 }
 
 struct ScheduleWidgetProvider: AppIntentTimelineProvider {
@@ -26,15 +35,17 @@ struct ScheduleWidgetProvider: AppIntentTimelineProvider {
         ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1))
     }
     func snapshot(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> ScheduleWidgetEntry {
-        if context.isPreview { return ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1), appearance: configuration.appearance) }
+        if context.isPreview && !configuration.isManual { return ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1), appearance: configuration.appearance) }
         let now = Date()
-        return ScheduleWidgetEntry(date: now, snapshot: ScheduleWidgetSnapshotStore.loadSharedSnapshot().resolved(at: now), appearance: configuration.appearance)
+        return ScheduleWidgetEntry(date: now, snapshot: configuration.source().resolved(at: now),
+                                   appearance: configuration.appearance, manual: configuration.isManual)
     }
     func timeline(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> Timeline<ScheduleWidgetEntry> {
         let now = Date()
-        let source = ScheduleWidgetSnapshotStore.loadSharedSnapshot()
+        let source = configuration.source()
         let entries = (0...48).compactMap { Calendar.current.date(byAdding: .minute, value: $0 * 30, to: now) }.map {
-            ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0), appearance: configuration.appearance)
+            ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0),
+                                appearance: configuration.appearance, manual: configuration.isManual)
         }
         return Timeline(entries: entries, policy: .atEnd)
     }
@@ -49,7 +60,8 @@ struct AHUTongScheduleWidgetView: View {
     let entry: ScheduleWidgetEntry
     var body: some View {
         ScheduleWidgetContent(date: entry.date, snapshot: entry.snapshot, family: family,
-                              dark: entry.appearance == .dark || (entry.appearance == .system && colorScheme == .dark))
+                              dark: entry.appearance == .dark || (entry.appearance == .system && colorScheme == .dark),
+                              manual: entry.manual)
     }
 }
 
@@ -65,6 +77,7 @@ struct AHUTongScheduleWidget: Widget {
     }
 }
 
+#if !LOCAL_SCHEDULE
 struct CourseLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CourseActivityAttributes.self) { context in
@@ -172,10 +185,14 @@ private struct CourseCountdownText: View {
     }
 }
 
+#endif
+
 @main
 struct AHUTongWidgetBundle: WidgetBundle {
     var body: some Widget {
         AHUTongScheduleWidget()
+        #if !LOCAL_SCHEDULE
         CourseLiveActivityWidget()
+        #endif
     }
 }

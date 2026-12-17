@@ -2,17 +2,24 @@ import SwiftUI
 import UIKit
 
 struct CardRechargeView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @AppStorage private var prefersCMB: Bool
     @StateObject private var coordinator: PaymentCoordinator
     @StateObject private var accountModel: CardRechargeAccountViewModel
     @State private var amount = ""
-    @State private var showsMethodDialog = false
-    @State private var showsCMBPreferenceDialog = false
-    @State private var showsCMBRecharge = false
+    @State private var selectedMethod: PaymentMethod?
+    @State private var confirmation: Confirmation?
+    @State private var submitting = false
+
+    private enum Confirmation {
+        case recharge(PaymentRequest)
+        case resume(PendingPayment)
+        case alipay
+    }
+
     @State private var validationMessage: String?
     private let appModel: AppModel
+    private let ownerID: String
     private let demo: Bool
 
     init(
@@ -45,6 +52,7 @@ struct CardRechargeView: View {
         } else {
             "guest"
         }
+        ownerID = userID
         _prefersCMB = AppStorage(
             wrappedValue: false,
             AccountPreferenceKey.make(
@@ -67,88 +75,103 @@ struct CardRechargeView: View {
                     AndroidHeader(title: "校园卡充值", large: true)
                         .accessibilityIdentifier("payment.card.screen")
                     accountCard
-                    PaymentAmountCard(title: "充值金额", amount: $amount, identifier: "payment.card.amount")
+                    AndroidCard(radius: 16) {
+                        HStack {
+                            Text("充值方式").font(.headline)
+                            Spacer()
+                            Picker("充值方式", selection: Binding(
+                                get: { method }, set: { selectedMethod = $0 }
+                            )) {
+                                ForEach([PaymentMethod.bankCard, .chinaMerchantsBank, .alipay], id: \.self) { option in
+                                    Text(option.displayName).tag(option)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("payment.card.method")
+                        }
+                        .padding(16)
+                    }
+                    .padding(.horizontal, 16)
+                    .disabled(coordinator.phase != .idle || submitting)
+                    if canReviewBill, sameAccount, let pending = coordinator.pendingPayment {
+                        AndroidCard(radius: 16) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("请先核对这笔充值，暂勿重复支付。")
+                                if let orderID = pending.orderID {
+                                    LabeledContent("订单号", value: orderID)
+                                        .textSelection(.enabled)
+                                        .foregroundStyle(.secondary)
+                                }
+                                NavigationLink("查看校园卡账单") { CardBillingView(appModel: appModel) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
+                        .padding(.horizontal, 16)
+                    } else if method != .alipay {
+                        PaymentAmountCard(title: "充值金额", amount: $amount, identifier: "payment.card.amount")
+                            .disabled(coordinator.phase != .idle || submitting)
+                    }
+                    if case .succeeded = coordinator.phase, method == .chinaMerchantsBank {
+                        Text("请刷卡将过渡余额转入校园卡。")
+                            .font(.subheadline)
+                            .accessibilityIdentifier("payment.card.cmb-transfer")
+                    }
                     PaymentStateButton(
-                        phase: coordinator.phase,
-                        identifier: "payment.card.state",
-                        leadingTitle: "招商银行充值点这里",
-                        leadingIdentifier: "payment.card.cmb-entry"
+                        phase: coordinator.phase, identifier: "payment.card.state", fullWidth: true,
+                        confirmTitle: method == .alipay ? "前往支付宝" : "确认充值"
                     ) {
-                        validateAndShowMethods()
+                        review()
                     } continueConfirmation: {
-                        Task { await coordinator.continuePendingOrder() }
+                        if let pending = coordinator.pendingPayment, pending.stage == .orderCreated {
+                            confirmation = .resume(pending)
+                        } else {
+                            coordinator.reset()
+                        }
                     } reconcile: {
-                        Task { await coordinator.resumeExternalReturn() }
+                        Task { if sameAccount { await coordinator.resumeExternalReturn() } }
                     } reset: {
                         coordinator.reset()
-                    } leadingAction: {
-                        showsCMBPreferenceDialog = true
                     }
+                    .disabled(submitting)
                 }
                 .padding(.bottom, 48)
             }
             .scrollDismissesKeyboard(.interactively)
-
-            if showsMethodDialog {
-                AndroidPaymentDialog(title: "确认支付", identifier: "payment.card.method-dialog") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(methodDescription)
-                            .foregroundStyle(.secondary)
-                        Text("姓名：\(user.name)\n学号：\(user.studentID)")
-                        Text("iOS 不把姓名、学号或支付凭据复制到剪贴板。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } actions: {
-                    Button("支付宝支付") { submit(method: .alipay) }
-                        .accessibilityIdentifier("payment.card.alipay")
-                    Button("银行卡支付") { submit(method: .bankCard) }
-                        .accessibilityIdentifier("payment.card.bank")
-                    Button("取消", role: .cancel) { showsMethodDialog = false }
-                }
-            }
-
-            if showsCMBPreferenceDialog {
-                AndroidPaymentDialog(
-                    title: "使用招商银行充值",
-                    identifier: "payment.card.cmb-preference-dialog"
-                ) {
-                    Text("是否以后都默认使用招商银行充值？")
-                        .foregroundStyle(.secondary)
-                } actions: {
-                    Button("取消", role: .cancel) {
-                        showsCMBPreferenceDialog = false
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-cancel")
-                    Button("仅本次") {
-                        showsCMBPreferenceDialog = false
-                        showsCMBRecharge = true
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-once")
-                    Button("以后都用") {
-                        prefersCMB = true
-                        showsCMBPreferenceDialog = false
-                        showsCMBRecharge = true
-                    }
-                    .accessibilityIdentifier("payment.card.cmb-always")
-                }
-            }
         }
         .paymentKeyboardDismissal()
         .task {
+            guard sameAccount else { return }
+            if let pending = coordinator.pendingPayment { selectedMethod = pending.method }
             await coordinator.resumePendingOrder()
+            if case .succeeded = coordinator.phase { return }
             await accountModel.load()
         }
         .onOpenURL { url in
-            guard url.scheme == "ahutong", url.host == "payment-return" else { return }
+            guard sameAccount, url.scheme == "ahutong", url.host == "payment-return" else { return }
             Task { await coordinator.resumeExternalReturn() }
         }
-        .navigationDestination(isPresented: $showsCMBRecharge) {
-            CMBRechargeView(appModel: appModel).androidDetailScreen()
-        }
         .onChange(of: coordinator.phase) { _, phase in
-            guard case .succeeded = phase else { return }
-            Task { await accountModel.load() }
+            if case .succeeded = phase {
+                amount = ""
+                Task { await accountModel.load() }
+            }
+        }
+        .alert("确认支付", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { choice in
+            Button("取消", role: .cancel) {}
+            Button(method == .alipay ? "打开支付宝" : "确认支付") { submit(choice) }
+        } message: { choice in
+            switch choice {
+            case .alipay:
+                Text("将打开支付宝校园卡小程序。请在小程序中核对账户和金额并确认支付。")
+            case let .recharge(request):
+                Text("充值账户　\(request.accountLabel)（学号尾号 \(ownerID.suffix(4))）\n充值方式　\(request.method.displayName)\n充值金额　¥\(request.amount.text)\n确认后将从绑定的银行卡扣款。")
+            case let .resume(pending):
+                Text("继续使用\(pending.method.displayName)支付原订单 \(pending.orderID ?? "")。请先核对原订单金额，确认尚未扣款。")
+            }
         }
         .alert("无法继续", isPresented: Binding(
             get: { validationMessage != nil },
@@ -178,7 +201,8 @@ struct CardRechargeView: View {
                     )
                     PaymentValueRow(
                         title: "账户余额",
-                        value: "￥\(account.balance.currencyText)"
+                        value: "￥\(account.balance.currencyText)",
+                        animatesNumbers: true
                     )
                 case .empty:
                     PaymentReadOnlyStateRow(
@@ -201,64 +225,74 @@ struct CardRechargeView: View {
         .accessibilityIdentifier("payment.card.account")
     }
 
-    private var user: User {
-        if case let .authenticated(user) = appModel.sessionState { return user }
-        return User(name: "未登录", studentID: "--")
+    private var method: PaymentMethod {
+        selectedMethod ?? (prefersCMB ? .chinaMerchantsBank : .bankCard)
     }
 
-    private func validateAndShowMethods() {
+    private var canReviewBill: Bool {
+        switch coordinator.phase {
+        case .creationUnknown, .unknown: true
+        default: false
+        }
+    }
+
+    private var sameAccount: Bool {
+        if demo { return true }
+        guard case let .authenticated(user) = appModel.sessionState else { return false }
+        return user.studentID == ownerID
+    }
+
+    private func review() {
+        guard coordinator.phase == .idle, !submitting else { return }
+        guard sameAccount else {
+            validationMessage = "登录账号已切换，请重新打开校园卡充值。"
+            return
+        }
+        if method == .alipay {
+            confirmation = .alipay
+            return
+        }
         do {
-            _ = try accountModel.requireReadyAccount()
-            _ = try PaymentAmount(amount)
-            showsMethodDialog = true
+            let account = try accountModel.requireReadyAccount()
+            confirmation = .recharge(try PaymentRequest(
+                feature: .cardRecharge, method: method, amount: PaymentAmount(amount),
+                accountID: account.id, accountLabel: account.displayName,
+                context: demo ? .demo : .card(cardType: account.type)
+            ))
         } catch {
             validationMessage = error.localizedDescription
         }
     }
 
-    private func submit(method: PaymentMethod) {
-        showsMethodDialog = false
-        if !demo, method == .alipay {
-            openAlipayCampusCard()
+    private func submit(_ choice: Confirmation) {
+        guard !submitting, !coordinator.phase.isBusy else { return }
+        guard sameAccount else {
+            validationMessage = "登录账号已切换，请重新打开校园卡充值。"
             return
         }
-        Task {
-            do {
-                let account = try accountModel.requireReadyAccount()
-                let request = try PaymentRequest(
-                    feature: .cardRecharge,
-                    method: method,
-                    amount: PaymentAmount(amount),
-                    accountID: account.id,
-                    accountLabel: account.displayName,
-                    context: demo ? .demo : .card(cardType: account.type)
-                )
-                if let url = await coordinator.submit(request) {
-                    if demo {
-                        await coordinator.resumeExternalReturn()
-                    } else {
-                        if UIApplication.shared.canOpenURL(url) {
-                            openURL(url)
-                        } else if AlipayCampusCardHandoff.isAllowed(
-                            AlipayCampusCardHandoff.fallbackURL
-                        ) {
-                            openURL(AlipayCampusCardHandoff.fallbackURL)
-                        } else {
-                            await coordinator.cancel()
-                        }
-                    }
+        submitting = true
+        Task { @MainActor in
+            defer { submitting = false }
+            guard sameAccount else { return }
+            switch choice {
+            case .alipay:
+                guard coordinator.phase == .idle else { return }
+                if demo { validationMessage = "演示模式不会打开支付宝。" }
+                else { openAlipayCampusCard() }
+            case let .recharge(request):
+                guard coordinator.phase == .idle,
+                      request.method == method,
+                      let account = try? accountModel.requireReadyAccount(),
+                      account.id == request.accountID,
+                      (demo || request.context == .card(cardType: account.type)) else {
+                    validationMessage = "充值信息已变化，请重新确认。"
+                    return
                 }
-            } catch {
-                validationMessage = error.localizedDescription
+                await coordinator.submit(request)
+            case let .resume(pending):
+                await coordinator.continuePendingOrder(expected: pending)
             }
         }
-    }
-
-    private var methodDescription: String {
-        if demo {
-            return "请选择支付方式。银行卡支付将从绑定的银行卡扣除￥\(amount)元；支付宝支付会跳转校园卡小程序。"
-        }
-        return "请选择支付方式。银行卡支付将按校园卡协议提交￥\(amount)元；支付宝支付只打开校园卡小程序，App 不传递姓名、学号、金额或支付凭据。"
     }
 
     private func openAlipayCampusCard() {
@@ -330,8 +364,6 @@ struct BathroomPaymentView: View {
         AndroidScreen {
             ScrollView {
                 VStack(spacing: 24) {
-                    AndroidHeader(title: "浴室缴费", large: true)
-                        .accessibilityIdentifier("payment.bathroom.screen")
                     lookupCard
                     PaymentAmountCard(title: "缴费金额", amount: $amount, identifier: "payment.bathroom.amount")
                     PaymentStateButton(phase: coordinator.phase, identifier: "payment.bathroom.state") {
@@ -345,6 +377,7 @@ struct BathroomPaymentView: View {
                 .padding(.bottom, 48)
             }
             .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("payment.bathroom.screen")
 
             if showsPasswordDialog {
                 passwordDialog(title: "请输入校园卡密码", identifier: "payment.bathroom.password-dialog") {
@@ -352,6 +385,8 @@ struct BathroomPaymentView: View {
                 }
             }
         }
+        .navigationTitle("浴室缴费")
+        .toolbar(.visible, for: .navigationBar)
         .task {
             await coordinator.resumePendingOrder()
         }
@@ -435,7 +470,7 @@ struct BathroomPaymentView: View {
                     Button("重新查询") {
                         lookup()
                     }
-                    .buttonStyle(.bordered)
+                    .componentButton()
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .accessibilityIdentifier(
@@ -595,6 +630,8 @@ struct ElectricityPaymentView: View {
     @StateObject private var chargeHistory: ElectricityChargeHistoryModel
     @StateObject private var accountModel: ElectricityAccountViewModel
     @State private var amount = ""
+    @State private var showsPresets = false
+    @State private var editingLocation = false
     @State private var passwordEntry = CampusPaymentPasswordEntry()
     @State private var showsPasswordDialog = false
     @State private var showsChargeHistoryReset = false
@@ -635,7 +672,8 @@ struct ElectricityPaymentView: View {
         )
         _accountModel = StateObject(
             wrappedValue: ElectricityAccountViewModel(
-                dataSource: resolvedAccountDataSource
+                dataSource: resolvedAccountDataSource,
+                presetStore: ElectricityRoomPresetStore(userID: userID)
             )
         )
     }
@@ -644,8 +682,6 @@ struct ElectricityPaymentView: View {
         AndroidScreen {
             ScrollView {
                 VStack(spacing: 24) {
-                    AndroidHeader(title: "电控缴费", large: true)
-                        .accessibilityIdentifier("payment.electricity.screen")
                     locationCard
                     if let feedback = chargeHistory.feedback {
                         Text(feedback)
@@ -673,12 +709,19 @@ struct ElectricityPaymentView: View {
                 .padding(.bottom, 48)
             }
             .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("payment.electricity.screen")
 
             if showsPasswordDialog {
                 AndroidPaymentDialog(
                     title: "请输入校园卡密码",
                     identifier: "payment.electricity.password-dialog"
                 ) {
+                    if coordinator.phase == .idle, let room = accountModel.selectedRoom {
+                        Text(room.label)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("缴费金额　¥\(amount)").font(.headline)
+                    }
                     SecureField(
                         "密码（6 位数字）",
                         text: Binding(
@@ -705,9 +748,30 @@ struct ElectricityPaymentView: View {
                 }
             }
         }
+        .navigationTitle("电控缴费")
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            if !accountModel.presets.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("预设房间", systemImage: "clock.arrow.circlepath") { showsPresets = true }
+                        .accessibilityIdentifier("payment.electricity.presets")
+                        .disabled(selectionLocked || accountModel.isLoading)
+                }
+            }
+        }
+        .sheet(isPresented: $showsPresets) { presetSheet }
         .task {
             await coordinator.resumePendingOrder()
-            await accountModel.load()
+            await accountModel.load(restoreLast: coordinator.phase == .idle)
+        }
+        .onChange(of: accountModel.currentPreset) { previous, _ in
+            guard previous != nil else { return }
+            amount = ""
+            passwordEntry.reset()
+            switch coordinator.phase {
+            case .succeeded, .failed, .cancelled: coordinator.reset()
+            default: break
+            }
         }
         .onDisappear {
             passwordEntry.reset()
@@ -732,42 +796,130 @@ struct ElectricityPaymentView: View {
         .paymentKeyboardDismissal()
     }
 
+    private var selectionLocked: Bool {
+        switch coordinator.phase {
+        case .idle, .succeeded, .failed, .cancelled: showsPasswordDialog
+        default: true
+        }
+    }
+
+    private var presetSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(accountModel.presets) { preset in
+                        Button {
+                            showsPresets = false
+                            editingLocation = false
+                            accountModel.usePreset(preset)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(preset.room.name).font(.headline)
+                                    Text(preset.location).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if accountModel.selectedRoom != nil, preset == accountModel.currentPreset {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete { offsets in
+                        let rooms = accountModel.presets
+                        for index in offsets { accountModel.removePreset(rooms[index]) }
+                        if accountModel.presets.isEmpty { showsPresets = false }
+                    }
+                } footer: {
+                    Text("查询成功后自动保存最近使用的 12 个房间，仅保存在本机。")
+                }
+            }
+            .navigationTitle("预设房间")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { EditButton() }
+                ToolbarItem(placement: .confirmationAction) { Button("关闭") { showsPresets = false } }
+            }
+        }
+        .componentSheet()
+    }
+
+    @ViewBuilder private var roomDirectory: some View {
+        PaymentMenuRow(
+            title: "选择校区",
+            value: accountModel.selectedCampus?.name ?? "请选择校区",
+            options: accountModel.campuses.map(\.name),
+            identifier: "payment.electricity.campus"
+        ) { value in
+            editingLocation = true
+            accountModel.selectCampus(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择楼栋",
+            value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
+            options: accountModel.buildings.map(\.name),
+            identifier: "payment.electricity.building"
+        ) { value in
+            accountModel.selectBuilding(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择楼层",
+            value: accountModel.selectedFloor?.name ?? "请选择楼层",
+            options: accountModel.floors.map(\.name),
+            identifier: "payment.electricity.floor"
+        ) { value in
+            accountModel.selectFloor(named: value)
+        }
+        PaymentMenuRow(
+            title: "选择房间",
+            value: accountModel.selectedRoomOption?.name ?? "请选择房间",
+            options: accountModel.rooms.map(\.name),
+            identifier: "payment.electricity.room"
+        ) { value in
+            accountModel.selectRoom(named: value)
+        }
+    }
+
     private var locationCard: some View {
         AndroidCard(radius: 16) {
             VStack(spacing: 0) {
-                PaymentMenuRow(
-                    title: "选择校区",
-                    value: accountModel.selectedCampus?.name ?? "请选择校区",
-                    options: accountModel.campuses.map(\.name),
-                    identifier: "payment.electricity.campus"
-                ) { value in
-                    accountModel.selectCampus(named: value)
+                if let preset = accountModel.displayedPreset, !editingLocation {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(preset.room.name).font(.title2.bold())
+                                .accessibilityIdentifier("payment.electricity.current-room")
+                            Text(preset.location).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("更换") { editingLocation = true }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .foregroundStyle(.primary)
+                            .accessibilityIdentifier("payment.electricity.change")
+                    }
+                    .padding(16)
+                } else {
+                    roomDirectory
                 }
-                PaymentMenuRow(
-                    title: "选择楼栋",
-                    value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
-                    options: accountModel.buildings.map(\.name),
-                    identifier: "payment.electricity.building"
-                ) { value in
-                    accountModel.selectBuilding(named: value)
+                let meters = accountModel.meterOptions
+                if !meters.isEmpty, let room = accountModel.selectedRoomOption {
+                    Picker("用电类型", selection: Binding(
+                        get: { room.name },
+                        set: { accountModel.selectRoom(named: $0) }
+                    )) {
+                        ForEach(meters, id: \.title) { meter in
+                            Text(meter.title).tag(meter.option.name)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("payment.electricity.meters")
                 }
-                PaymentMenuRow(
-                    title: "选择楼层",
-                    value: accountModel.selectedFloor?.name ?? "请选择楼层",
-                    options: accountModel.floors.map(\.name),
-                    identifier: "payment.electricity.floor"
-                ) { value in
-                    accountModel.selectFloor(named: value)
+                if let notice = accountModel.presetNotice {
+                    Text(notice).font(.subheadline).foregroundStyle(.secondary)
                 }
-                PaymentMenuRow(
-                    title: "选择房间",
-                    value: accountModel.selectedRoomOption?.name ?? "请选择房间",
-                    options: accountModel.rooms.map(\.name),
-                    identifier: "payment.electricity.room"
-                ) { value in
-                    accountModel.selectRoom(named: value)
-                }
-                PaymentValueRow(title: "信息", value: electricityInformation)
+                PaymentValueRow(title: showsBalanceOnly ? "当前余量" : "信息", value: electricityInformation)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation { chargeHistory.revealInfo() }
@@ -813,6 +965,11 @@ struct ElectricityPaymentView: View {
             }
         }
         .padding(.horizontal, 16)
+        .disabled(selectionLocked)
+    }
+
+    private var showsBalanceOnly: Bool {
+        !editingLocation && accountModel.selectedRoom != nil && accountModel.selectedRoom?.information == nil
     }
 
     private var electricityInformation: String {
@@ -824,6 +981,7 @@ struct ElectricityPaymentView: View {
         }
         let amount = selectedRoom.balance.map { "￥\($0.currencyText)" }
             ?? "未获取"
+        if showsBalanceOnly { return amount }
         return "房间：\(selectedRoom.campus) \(selectedRoom.building) \(selectedRoom.floor) \(selectedRoom.room)\n当前余量：\(amount)"
     }
 
@@ -931,7 +1089,7 @@ private struct PaymentReadOnlyStateRow: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button("重试", action: retry)
-                .buttonStyle(.bordered)
+                .componentButton()
                 .accessibilityIdentifier(retryIdentifier)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -966,12 +1124,20 @@ private struct PaymentAmountCard: View {
 private struct PaymentValueRow: View {
     let title: String
     let value: String
+    var animatesNumbers = false
 
     var body: some View {
         HStack(alignment: .top) {
             Text(title).font(.headline)
             Spacer(minLength: 16)
-            Text(value).multilineTextAlignment(.trailing)
+            Group {
+                if animatesNumbers {
+                    Text(value).nativeNumericTransition(value: value)
+                } else {
+                    Text(value)
+                }
+            }
+            .multilineTextAlignment(.trailing)
         }
         .padding(16)
     }
@@ -1004,12 +1170,10 @@ private struct PaymentMenuRow: View {
 }
 
 struct PaymentStateButton: View {
-    @Environment(\.colorScheme) private var colorScheme
+    let fullWidth: Bool
     let phase: PaymentPhase
     let identifier: String
-    let leadingTitle: String?
-    let leadingIdentifier: String?
-    let leadingAction: (() -> Void)?
+    let confirmTitle: String
     let confirm: () -> Void
     let continueConfirmation: () -> Void
     let reconcile: () -> Void
@@ -1018,19 +1182,17 @@ struct PaymentStateButton: View {
     init(
         phase: PaymentPhase,
         identifier: String,
-        leadingTitle: String? = nil,
-        leadingIdentifier: String? = nil,
+        fullWidth: Bool = false,
+        confirmTitle: String = "确认",
         confirm: @escaping () -> Void,
         continueConfirmation: (() -> Void)? = nil,
         reconcile: @escaping () -> Void,
-        reset: @escaping () -> Void,
-        leadingAction: (() -> Void)? = nil
+        reset: @escaping () -> Void
     ) {
         self.phase = phase
         self.identifier = identifier
-        self.leadingTitle = leadingTitle
-        self.leadingIdentifier = leadingIdentifier
-        self.leadingAction = leadingAction
+        self.fullWidth = fullWidth
+        self.confirmTitle = confirmTitle
         self.confirm = confirm
         self.continueConfirmation = continueConfirmation ?? confirm
         self.reconcile = reconcile
@@ -1039,60 +1201,48 @@ struct PaymentStateButton: View {
 
     var body: some View {
         HStack {
-            if let leadingTitle, let leadingAction {
-                Button(leadingTitle, action: leadingAction)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AndroidParityPalette.secondaryText(colorScheme))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 16)
-                    .accessibilityIdentifier(leadingIdentifier ?? "")
-            }
-            Spacer()
-            Group {
-                switch phase {
-                case .idle:
-                    Button("确认", action: confirm)
-                case .creating, .confirming, .reconciling:
-                    HStack(spacing: 12) { ProgressView(); Text("支付中...").fontWeight(.bold) }
-                case .awaitingConfirmation:
-                    Button("继续确认支付", action: continueConfirmation)
-                case .awaitingExternal:
-                    Button("核验支付结果", action: reconcile)
-                case let .succeeded(orderID, _):
-                    Button { reset() } label: { Label("支付成功！订单号：\(orderID)", systemImage: "checkmark") }
-                case let .failed(message):
-                    Button { reset() } label: { Label("支付失败！\(message)", systemImage: "xmark") }
-                case .cancelled:
-                    Button { reset() } label: { Label("支付已取消", systemImage: "xmark") }
-                case let .unknown(_, message):
-                    Button(action: reconcile) { Label("结果待确认：\(message)", systemImage: "questionmark") }
-                case let .creationUnknown(message):
-                    Label("建单待确认：\(message)", systemImage: "questionmark")
-                }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(phaseColor)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-            .background(backgroundColor, in: Capsule())
-            .accessibilityIdentifier(identifier)
+            if !fullWidth { Spacer() }
+            action
+                .componentButton(prominent: true)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(phaseTint)
+                .frame(minHeight: 50)
+                .accessibilityIdentifier(identifier)
         }
         .padding(.horizontal, 16)
     }
 
-    private var backgroundColor: Color {
+    @ViewBuilder private var action: some View {
         switch phase {
-        case .failed: .red
-        case .unknown, .creationUnknown: .orange
-        case .idle: AndroidParityPalette.primaryTone90
-        default: AndroidParityPalette.primaryTone80
+        case .idle:
+            Button(action: confirm) {
+                Text(confirmTitle).frame(maxWidth: fullWidth ? .infinity : nil)
+            }
+        case .creating, .confirming, .reconciling:
+            HStack(spacing: 12) { ProgressView(); Text("支付中...").fontWeight(.bold) }
+        case .awaitingConfirmation:
+            Button("继续确认支付", action: continueConfirmation)
+        case .awaitingExternal:
+            Button("核验支付结果", action: reconcile)
+        case let .succeeded(orderID, _):
+            Button { reset() } label: { Label("支付成功！订单号：\(orderID)", systemImage: "checkmark") }
+        case let .failed(message):
+            Button { reset() } label: { Label("支付失败！\(message)", systemImage: "xmark") }
+        case .cancelled:
+            Button { reset() } label: { Label("支付已取消", systemImage: "xmark") }
+        case let .unknown(_, message):
+            Button(action: reconcile) { Label("结果待确认：\(message)", systemImage: "questionmark") }
+        case let .creationUnknown(message):
+            Label("建单待确认：\(message)", systemImage: "questionmark")
         }
     }
 
-    private var phaseColor: Color {
+    private var phaseTint: Color {
         switch phase {
-        case .failed, .unknown, .creationUnknown: .white
-        default: .black
+        case .failed: .red
+        case .unknown, .creationUnknown: .orange
+        default: .accentColor
         }
     }
 }
@@ -1133,28 +1283,39 @@ struct AndroidPaymentDialog<Content: View, Actions: View>: View {
             }
             .padding(24)
             .frame(maxWidth: 350)
-            .background(AndroidParityPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .componentSurface(28, fill: AndroidParityPalette.surface(colorScheme))
             .padding(24)
         }
     }
 }
 
-extension View {
-    /// Number and phone pads have no Return key. Keep confirmation controls
-    /// reachable without requiring a successful interactive scroll gesture.
-    func paymentKeyboardDismissal() -> some View {
-        toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil, from: nil, for: nil
-                    )
+private struct PaymentKeyboardDismissal: ViewModifier {
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+                if visible {
+                    Button("完成") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                        )
+                    }
+                    .componentButton()
+                    .accessibilityIdentifier("payment.keyboard.done")
+                    .padding(.trailing, 16)
+                    .padding(.vertical, 4)
                 }
-                .accessibilityIdentifier("payment.keyboard.done")
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in visible = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in visible = false }
+            .onDisappear { visible = false }
+    }
+}
+
+extension View {
+    func paymentKeyboardDismissal() -> some View {
+        modifier(PaymentKeyboardDismissal())
     }
 }
 

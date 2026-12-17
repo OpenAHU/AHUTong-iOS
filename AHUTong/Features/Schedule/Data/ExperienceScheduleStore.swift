@@ -1,12 +1,5 @@
 import Foundation
 
-struct ExperienceScheduleDocumentV1: Codable, Equatable, Sendable {
-    let version: Int
-    let semester: Semester
-    let currentWeek: Int
-    let courses: [Course]
-}
-
 struct ExperienceScheduleSnapshot: Codable, Equatable, Sendable {
     static let currentVersion = 1
 
@@ -14,6 +7,12 @@ struct ExperienceScheduleSnapshot: Codable, Equatable, Sendable {
     var currentWeek = 1
     var updatedAt = Date.distantPast
     var coursesBySemester: [String: [Course]] = [:]
+
+    func knownWeek(at date: Date) -> Int? {
+        guard updatedAt != .distantPast else { return nil }
+        let week = currentWeek + ScheduleCalendar.weekOffset(from: updatedAt, to: date)
+        return (1...20).contains(week) ? week : nil
+    }
 
     func resolvedCurrentWeek(at date: Date = Date(), calendar: Calendar = ScheduleCalendar.campus) -> Int {
         guard updatedAt != .distantPast else { return min(max(currentWeek, 1), 20) }
@@ -79,9 +78,6 @@ struct ExperienceScheduleStore: Sendable {
         if updatesCurrentWeek {
             value.currentWeek = min(max(currentWeek, 1), 20)
             value.updatedAt = Date()
-        } else if value.updatedAt != .distantPast {
-            value.currentWeek = value.resolvedCurrentWeek()
-            value.updatedAt = Date()
         }
         value.coursesBySemester[semester.rawValue] = normalized
         try await persist(value)
@@ -131,15 +127,20 @@ struct ExperienceScheduleStore: Sendable {
             store: scoped,
             key: "schedule.\(next.rawValue)"
         ).load()
-        let widgetWeek = await ScheduleWidgetSnapshotStore.shared.load().resolved(at: Date()).currentWeek
+        let now = Date()
+        let position = try? await JSONStore<ScheduleWeekSnapshot>(
+            store: scoped, key: "schedule.week.\(current.rawValue)"
+        ).load()?.resolved(at: now)
+        let knownWeek = position.flatMap { $0.isFallback ? nil : $0.week }
         if let currentCourses {
-            try? await save(courses: currentCourses, semester: current, currentWeek: widgetWeek)
+            try? await save(courses: currentCourses, semester: current, currentWeek: knownWeek ?? 1,
+                            updatesCurrentWeek: knownWeek != nil)
         }
         if let nextCourses {
             try? await save(
                 courses: nextCourses,
                 semester: next,
-                currentWeek: widgetWeek,
+                currentWeek: knownWeek ?? 1,
                 updatesCurrentWeek: false
             )
         }

@@ -34,6 +34,48 @@ final class LostFoundTests: XCTestCase {
         XCTAssertEqual(page.list.first?.num1, "博学南楼")
     }
 
+    func testLegacyPostsAcceptMissingImagesAndStringPagination() throws {
+        let data = Data(#"""
+        {"code":"10000","object":{"total":"101","pageSize":"100","list":[
+          {"id":27,"title":"校园卡","createuser":"AB220001","pubuser":{},"imgs":null},
+          {"id":"029","state":"2","typeid":3,"num1":140,"imgs":[{"imgPath":"a.jpg"},null,{}]},
+          {"title":"无有效编号"}
+        ]}}
+        """#.utf8)
+        let page = try CampusLostFoundRemote.decodePage(data, state: 2, page: 1, size: 100)
+        XCTAssertEqual(page.pages, 2)
+        XCTAssertEqual(page.list.map(\.id), ["27", "029"])
+        XCTAssertTrue(page.list[0].belongs(to: "AB220001"))
+        XCTAssertEqual(page.list[0].state, 2)
+        XCTAssertTrue(page.list[0].imgs.isEmpty)
+        XCTAssertEqual(page.list[1].imgs.map(\.imgPath), ["a.jpg"])
+        XCTAssertFalse(page.list[1].belongs(to: ""))
+    }
+
+    func testMyPostsDoesNotIdentifyAnOwnerFromAConflictingCreator() throws {
+        let data = Data(#"{"code":200,"object":{"list":[{"id":"1","createuser":"AB220001","pubuser":{"idNumber":"OTHER"}}]}}"#.utf8)
+        let page = try CampusLostFoundRemote.decodePage(data, state: 1, page: 1, size: 20)
+        XCTAssertFalse(try XCTUnwrap(page.list.first).belongs(to: "AB220001"))
+    }
+
+    func testMissingPostListIsEmptyOnlyWithExplicitZeroTotal() throws {
+        let empty = Data(#"{"code":200,"object":{"total":0,"list":null}}"#.utf8)
+        XCTAssertTrue(try CampusLostFoundRemote.decodePage(empty, state: 1, page: 1, size: 100).list.isEmpty)
+        for payload in [#"{"code":200,"object":{}}"#, #"{"code":401,"object":{"total":0}}"#,
+                        #"{"code":200,"object":{"list":[{"title":"无有效编号"}]}}"#] {
+            XCTAssertThrowsError(try CampusLostFoundRemote.decodePage(Data(payload.utf8), state: 1, page: 1, size: 100))
+        }
+    }
+
+    func testMyPostsReadsBothListsAndDeduplicatesOwnedRowsWithoutImages() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LostFoundFixtureURLProtocol.self]
+        let client = CampusAuthenticatedClient(campusAPI: LostFoundFixtureAPI(), session: URLSession(configuration: config))
+        let items = try await CampusLostFoundRemote(client: client).ownedPosts(userID: "AB220001")
+        XCTAssertEqual(items.map(\.id), ["B", "A"])
+        XCTAssertTrue(items.allSatisfy { $0.belongs(to: "AB220001") })
+    }
+
     func testFiltersAcrossCampusTypeAndSearchableFields() {
         let item = DemoLostFoundRemote.fixtures[0]
         XCTAssertTrue(item.matches(query: "自习区", campusID: "1", typeID: "2"))
@@ -48,14 +90,6 @@ final class LostFoundTests: XCTestCase {
         XCTAssertEqual(draft.validationMessage, "请填写有效联系电话")
         draft.phone = "13800000000"
         XCTAssertNil(draft.validationMessage)
-    }
-
-    func testDemoRemotePaginatesWithoutDuplicates() async throws {
-        let remote = DemoLostFoundRemote()
-        let first = await remote.page(state: 1, page: 1, size: 2)
-        let second = await remote.page(state: 1, page: 2, size: 2)
-        XCTAssertEqual(first.list.count, 2)
-        XCTAssertEqual(Set(first.list.map(\.id)).intersection(Set(second.list.map(\.id))), Set<String>())
     }
 
     func testPublishBecomesVisibleOnlyAfterSuccessfulRemoteResponse() async throws {
@@ -117,6 +151,14 @@ private final class LostFoundFixtureURLProtocol: URLProtocol, @unchecked Sendabl
         switch url.path {
         case "/lostfound/campus/all": object = #"[{"id":"1","campusName":"磬苑校区"}]"#
         case "/lostfound/type/all": object = #"[{"typeId":"1","typeName":"校园卡"}]"#
+        case "/lostfound/all" where url.query?.contains("pageSize=100") == true:
+            if url.query?.contains("state=2") == true {
+                object = #"{"pages":1,"list":[{"id":"B","createuser":"AB220001","createtime":"2026-12-15"},{"id":"A","createuser":"AB220001"}]}"#
+            } else if url.query?.contains("pageNo=2") == true {
+                object = #"{"pages":2,"list":[{"id":"A","pubuser":{"idNumber":"AB220001"},"createtime":"2026-12-14"}]}"#
+            } else {
+                object = #"{"pages":2,"list":[{"id":"C","pubuser":{"idNumber":"OTHER"}}]}"#
+            }
         case "/lostfound/all":
             object = #"{"pageNum":1,"pageSize":20,"total":1,"pages":1,"list":[{"id":"1","title":"捡到校园卡","state":1,"imgs":[]}]}"#
         default: object = "null"

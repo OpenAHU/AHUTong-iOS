@@ -22,7 +22,10 @@ final class StudentMailUITests: XCTestCase {
         mail.tap()
         let unread = app.switches["mail.unread-only"]
         XCTAssertTrue(unread.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["mail.compose"].isHittable)
+        let compose = app.buttons["mail.compose"]
+        let folders = app.buttons["mail.folders"]
+        XCTAssertTrue(compose.isHittable && folders.isHittable)
+        XCTAssertEqual(compose.frame.midX - folders.frame.midX, 44, accuracy: 1)
         app.buttons["mail.message.fixture-unread"].tap()
         XCTAssertTrue(app.staticTexts["mail.detail.body"].waitForExistence(timeout: 5))
         capture(app, "student-mail-native-detail")
@@ -62,6 +65,23 @@ final class StudentMailUITests: XCTestCase {
         capture(app, "student-mail-error-retry")
     }
 
+    func testToolsBackHistoryNamesItsRoot() {
+        let app = launch([#"--demo-endpoint-weather={"city":"合肥市","weather":"晴","temperature":28}"#])
+        app.tabBars.buttons["小工具"].tap()
+        app.revealTool("tools.weather").tap()
+        XCTAssertTrue(app.buttons["天气设置"].waitForExistence(timeout: 5))
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertEqual(back.label, "小工具")
+        back.press(forDuration: 3)
+        let root = app.buttons["小工具"].firstMatch
+        XCTAssertTrue(root.waitForExistence(timeout: 4))
+        XCTAssertTrue(root.isHittable)
+        capture(app, "tools-native-back-history-root")
+        root.tap()
+        XCTAssertTrue(app.scrollViews["tools.grid"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["天气设置"].exists)
+    }
+
     func testToolsAndSettingsReturnToRootAfterExternalNavigationAndForegroundReturn() {
         let app = launch([#"--demo-endpoint-weather={"city":"合肥市","weather":"晴","temperature":28}"#])
         app.tabBars.buttons["小工具"].tap()
@@ -74,14 +94,17 @@ final class StudentMailUITests: XCTestCase {
         app.open(URL(string: "ahutong://schedule")!)
         XCTAssertTrue(app.tabBars.buttons["小工具"].waitForExistence(timeout: 5))
         app.tabBars.buttons["小工具"].tap()
-        XCTAssertTrue(app.buttons["tools.weather"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.scrollViews["tools.grid"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["天气设置"].exists)
         capture(app, "tools-returned-to-root")
         app.tabBars.buttons["设置"].tap()
         app.buttons["settings.preferences"].tap()
         XCTAssertTrue(app.buttons["preferences.shortcuts"].waitForExistence(timeout: 4))
         XCUIDevice.shared.press(.home)
         app.open(URL(string: "ahutong://payment-code")!)
-        XCTAssertTrue(app.buttons["campus-card.qr-collapse"].waitForExistence(timeout: 6))
+        let closeCode = app.buttons["campus-card.qr-fullscreen-close"]
+        XCTAssertTrue(closeCode.waitForExistence(timeout: 6))
+        closeCode.tap()
         app.tabBars.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["settings.preferences"].waitForExistence(timeout: 4))
         app.tabBars.buttons["设置"].tap()

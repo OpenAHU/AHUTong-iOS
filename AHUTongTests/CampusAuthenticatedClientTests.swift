@@ -423,7 +423,6 @@ final class CampusAuthenticatedClientTests: XCTestCase {
             from: Data(initialized.utf8)
         )
         XCTAssertTrue(cookies.isEmpty)
-        XCTAssertFalse(cookies.contains(where: { $0.value.isEmpty }))
     }
 
     func testLoginRedirectIsUnauthorizedWhenRefreshIsDisabled() async throws {
@@ -479,6 +478,44 @@ final class CampusAuthenticatedClientTests: XCTestCase {
         }
         let refreshCount = await api.refreshCount()
         XCTAssertEqual(refreshCount, 1)
+    }
+
+    func testRoomSearchRefreshesOnceAndRepeatsTheReadOnlyPost() async throws {
+        let api = CampusAuthenticatedClientAPIStub(cookies: "[]")
+        let client = CampusAuthenticatedClient(campusAPI: api, session: Self.makeSession(),
+                                               refreshCoordinator: SessionRefreshCoordinator())
+        let requests = CampusTestLockedBox<[URLRequest]>([])
+        CampusTestURLProtocol.handler = { request in
+            let first = requests.withValue { $0.append(request); return $0.count == 1 }
+            let status = first ? 401 : 200
+            let body = first ? "" : #"{"roomList":[]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        let query = FreeClassroomQuery(campusID: 1, buildingIDs: [101], units: [3],
+                                        startDate: DemoDataState.referenceDate, endDate: DemoDataState.referenceDate)
+        let rooms = try await CampusFreeClassroomRemote(client: client).rooms(query: query)
+        let refreshes = await api.refreshCount()
+        XCTAssertTrue(rooms.isEmpty)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(requests.value.map(\.httpMethod), ["POST", "POST"])
+        XCTAssertEqual(requests.value.first?.url?.lastPathComponent, "free-list")
+        XCTAssertEqual(requests.value.first?.url, requests.value.last?.url)
+    }
+
+    func testExpiredResponseCannotInstallItsCookiesBeforeRetry() async throws {
+        let api = CampusAuthenticatedClientAPIStub(cookies: "[]")
+        let client = CampusAuthenticatedClient(campusAPI: api, session: Self.makeSession(),
+                                               refreshCoordinator: SessionRefreshCoordinator())
+        let count = CampusTestLockedBox(0)
+        CampusTestURLProtocol.handler = { request in
+            let first = count.withValue { $0 += 1; return $0 == 1 }
+            return (HTTPURLResponse(url: request.url!, statusCode: first ? 401 : 200, httpVersion: nil,
+                                    headerFields: first ? ["Set-Cookie": "SESSION=old; Secure; Path=/"] : nil)!, Data())
+        }
+        _ = try await client.data(url: XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home")))
+        let writes = await api.persistCount()
+        XCTAssertEqual(count.value, 2)
+        XCTAssertEqual(writes, 0)
     }
 
     private static func makeSession() -> URLSession {

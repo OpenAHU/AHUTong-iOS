@@ -59,6 +59,10 @@ struct CredentialStore: Sendable {
         return credentials
     }
 
+    func removeAllCredentials() async throws {
+        try await secureStore.clearService()
+    }
+
     func removeCredentials(for studentID: String) async throws {
         let normalizedID = StudentIDCanonicalizer.canonical(studentID)
         guard !normalizedID.isEmpty else {

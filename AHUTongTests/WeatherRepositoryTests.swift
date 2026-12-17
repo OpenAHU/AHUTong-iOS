@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import AHUTong
@@ -37,9 +38,7 @@ final class WeatherRepositoryTests: XCTestCase {
                 .queryItems?.map(\.name) ?? []
         )
 
-        XCTAssertFalse(names.contains("city"))
-        XCTAssertFalse(names.contains("adcode"))
-        XCTAssertTrue(names.contains("forecast"))
+        XCTAssertEqual(names, ["extended", "indices", "forecast", "hourly", "lang"])
     }
 
     @MainActor
@@ -79,11 +78,53 @@ final class WeatherRepositoryTests: XCTestCase {
         do {
             _ = try await repository.load(query: .city("北京"))
             XCTFail("Another city's cache must not be reused")
-        } catch is WeatherRemoteStub.Failure {
-            XCTAssertTrue(true)
         } catch {
-            XCTFail("Unexpected error: \(error)")
+            XCTAssertTrue(error is WeatherRemoteStub.Failure)
         }
+    }
+
+    @MainActor
+    func testOfflineWeatherRestoresAndRecoversOnlyForTheRequestedCity() async throws {
+        let remote = WeatherRemoteStub(response: Self.fixture)
+        let cache = InMemoryDataStore()
+        let repository = WeatherRepository(remote: remote, cache: cache)
+        let original = try await repository.load(query: .city("合肥"))
+        await remote.setShouldFail(true)
+        let model = WeatherViewModel(repository: repository, preferencesStore: .init(store: InMemoryDataStore()))
+        await model.search(city: "合肥")
+        XCTAssertEqual(model.state.value, original.asCached)
+        try await cache.removeValue(forKey: "weather.response.city.合肥")
+        await model.refresh()
+        XCTAssertEqual(model.state.value, original.asCached)
+        await model.search(city: "北京")
+        XCTAssertNil(model.state.value)
+        await model.search(city: "合肥")
+        XCTAssertNil(model.state.value)
+        await remote.setShouldFail(false)
+        await model.recoverIfNeeded()
+        XCTAssertEqual(model.state.value?.source, .remote)
+        let requests = await remote.queries
+        await model.recoverIfNeeded()
+        let finalRequests = await remote.queries
+        XCTAssertEqual(requests, finalRequests)
+    }
+
+    @MainActor
+    func testCityNameAloneDoesNotReplaceAValidForecast() async throws {
+        let cache = InMemoryDataStore()
+        let valid = WeatherRepository(remote: WeatherRemoteStub(response: Self.fixture), cache: cache)
+        let original = try await valid.load(query: .ip)
+        let blank = try JSONDecoder().decode(WeatherResponse.self, from: Data(#"{"city":"合肥市","weather":"  "}"#.utf8))
+        let unavailable = WeatherRepository(remote: WeatherRemoteStub(response: blank), cache: cache)
+        let result = try await unavailable.load(query: .ip)
+        XCTAssertEqual(result, original.asCached)
+    }
+
+    func testRainGuidanceUsesProbabilityWithoutInventingADryForecast() throws {
+        let chance = try JSONDecoder().decode(WeatherResponse.self, from: Data(#"{"hourly_forecast":[{"weather":"多云","pop":80}]}"#.utf8))
+        XCTAssertTrue(chance.rainOutlook?.contains("80%") == true)
+        let unknown = try JSONDecoder().decode(WeatherResponse.self, from: Data(#"{"temperature":19}"#.utf8))
+        XCTAssertNil(unknown.rainOutlook)
     }
 
     @MainActor
@@ -126,19 +167,53 @@ final class WeatherRepositoryTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstWeatherScreenEntryRequestsLocationBeforeIPFallback() async {
+    func testLocatedWeatherKeepsSnapshotDuringRefresh() async {
         let remote = WeatherRemoteStub(response: Self.fixture)
+        let clock = MutableTestClock()
         let model = WeatherViewModel(
             repository: WeatherRepository(remote: remote, cache: InMemoryDataStore()),
             preferencesStore: WeatherPreferencesStore(store: InMemoryDataStore()),
-            locationProvider: WeatherLocationStub(city: "芜湖市")
+            locationProvider: WeatherLocationStub(city: "芜湖市"),
+            now: { clock.now() }
         )
 
         await model.start(autoLocate: true)
-        let queries = await remote.queries
-
-        XCTAssertEqual(queries, [.city("芜湖市")])
         XCTAssertTrue(model.notice?.contains("当前位置") == true)
+        var lostSnapshot = false
+        let observation = model.$state.sink { state in
+            if state.value == nil { lostSnapshot = true }
+        }
+        clock.advance(seconds: 599)
+        await model.refreshIfNeeded()
+        let earlyQueries = await remote.queries
+        XCTAssertEqual(earlyQueries, [.city("芜湖市")])
+        clock.advance(seconds: 1)
+        await model.refreshIfNeeded()
+        observation.cancel()
+
+        let queries = await remote.queries
+        XCTAssertEqual(queries, [.city("芜湖市"), .city("芜湖市")])
+        XCTAssertFalse(lostSnapshot, "Refreshing the same location must keep the displayed numbers alive")
+        XCTAssertFalse(model.isRefreshing)
+    }
+
+    @MainActor
+    func testDelayedLocationCannotReplaceManualCitySearch() async {
+        let provider = DelayedWeatherLocation()
+        let remote = WeatherRemoteStub(response: Self.fixture)
+        let model = WeatherViewModel(
+            repository: .init(remote: remote, cache: InMemoryDataStore()),
+            preferencesStore: .init(store: InMemoryDataStore()),
+            locationProvider: provider
+        )
+        let locate = Task { await model.useCurrentLocation() }
+        for await _ in provider.started.stream { break }
+        await model.search(city: "合肥")
+        provider.finish()
+        await locate.value
+        let queries = await remote.queries
+        XCTAssertEqual(queries, [.city("合肥")])
+        XCTAssertFalse(model.isRefreshing)
     }
 
     func testHomeModesRecoverUnknownValuesAndConfigurationRoundTrips() throws {
@@ -160,22 +235,6 @@ final class WeatherRepositoryTests: XCTestCase {
             from: JSONEncoder().encode(expected)
         )
         XCTAssertEqual(decoded, expected)
-    }
-
-    func testCompactHomePresentationUsesWeatherCodeAndMetrics() throws {
-        XCTAssertEqual(HomeWeatherPresentation.glyph(Self.fixture), "≋")
-        XCTAssertEqual(HomeWeatherPresentation.metricLines(Self.fixture), ["雨 --", "UV 6"])
-        XCTAssertEqual(
-            HomeWeatherPresentation.detail(weather: Self.fixture, showsAirQuality: true),
-            "东南风 1级 · 空气26"
-        )
-
-        let rain = try JSONDecoder().decode(
-            WeatherResponse.self,
-            from: Data(#"{"city":"合肥市","weather":"阵雨","weather_code":"305","temperature":28}"#.utf8)
-        )
-        XCTAssertEqual(rain.weatherCode, "305")
-        XCTAssertEqual(HomeWeatherPresentation.glyph(rain), "☔")
     }
 
     private static let fixtureData = Data(
@@ -236,6 +295,22 @@ private actor WeatherRemoteStub: WeatherRemoteDataSource {
     }
 
     func setShouldFail(_ value: Bool) { shouldFail = value }
+}
+
+@MainActor
+private final class DelayedWeatherLocation: WeatherLocationProviding {
+    let started = AsyncStream<Void>.makeStream()
+    private var waiter: CheckedContinuation<String, Never>?
+    func requestCity() async throws -> String {
+        await withCheckedContinuation { continuation in
+            waiter = continuation
+            started.continuation.yield()
+        }
+    }
+    func finish() {
+        waiter?.resume(returning: "芜湖")
+        waiter = nil
+    }
 }
 
 @MainActor

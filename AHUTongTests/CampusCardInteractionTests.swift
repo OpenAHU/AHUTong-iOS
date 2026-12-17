@@ -35,6 +35,26 @@ final class CampusCardInteractionTests: XCTestCase {
         XCTAssertEqual(flags, [false, false])
     }
 
+    func testBalanceFallbackKeepsItsOriginalTimeAndClearsOnRecovery() async {
+        let suite = "campus-card-interaction-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let date = Date(timeIntervalSince1970: 1_784_023_200)
+        let first = CampusCardViewModel(api: CampusCardInteractionAPI(), userID: "first", defaults: defaults, now: { date })
+        await first.load(demo: false)
+        XCTAssertNil(first.balanceNote)
+        let api = CampusCardInteractionAPI(failsFirstBalance: true)
+        let card = CampusCardViewModel(api: api, userID: "first", defaults: defaults, now: { date.addingTimeInterval(90) })
+        await card.load(demo: false)
+        XCTAssertEqual(card.balance, 42)
+        XCTAssertEqual(card.balanceNote, "\(date.formatted(.dateTime.hour().minute())) 更新")
+        let other = CampusCardViewModel(api: api, userID: "second", defaults: defaults)
+        XCTAssertNil(other.balance)
+        XCTAssertNil(other.balanceNote)
+        await card.load(demo: false, refresh: true)
+        XCTAssertNil(card.balanceNote)
+    }
+
     func testFailedAutomaticQRCodeLoadDoesNotRepeatUntilUserRetries() async {
         let api = CampusCardInteractionAPI(failsQRCode: true)
         let suite = "campus-card-interaction-\(UUID().uuidString)"
@@ -55,21 +75,6 @@ final class CampusCardInteractionTests: XCTestCase {
         XCTAssertEqual(refreshCount, 2)
         let refreshFlags = await api.refreshInteractionFlags()
         XCTAssertEqual(refreshFlags, [false, false])
-    }
-
-    func testFirstQRCodeLoadCanRestoreCampusCardSessionSilently() async {
-        let api = CampusCardInteractionAPI(failsQRCode: true, recoversAfterRefresh: true)
-        let suite = "campus-card-interaction-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let model = CampusCardViewModel(api: api, userID: "test-user", defaults: defaults)
-
-        await model.loadQRCode(demo: false)
-        let automaticRefreshCount = await api.refreshCount()
-        XCTAssertEqual(model.qrState, .loaded("TEST-QR"))
-        XCTAssertEqual(automaticRefreshCount, 1)
-        let refreshFlags = await api.refreshInteractionFlags()
-        XCTAssertEqual(refreshFlags, [false])
     }
 
     func testExpandedQRCodeCanRenewSilentlyWithoutPresentingLogin() async {

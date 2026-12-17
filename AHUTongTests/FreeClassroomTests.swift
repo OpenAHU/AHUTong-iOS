@@ -16,46 +16,9 @@ final class FreeClassroomTests: XCTestCase {
         XCTAssertEqual(room.seats, 80)
     }
 
-    func testDemoRemoteUsesAllBuildingsWhenNoFilterIsSelected() {
-        let query = FreeClassroomQuery(
-            campusID: 1,
-            buildingIDs: [],
-            units: [],
-            startDate: DemoDataState.referenceDate,
-            endDate: DemoDataState.referenceDate
-        )
-        let rooms = DemoFreeClassroomRemote().rooms(query: query)
-        XCTAssertEqual(rooms.count, 12)
-        XCTAssertEqual(rooms.prefix(3).map(\.nameZh), ["201 教室", "305 教室", "512 教室"])
-    }
-
-    func testDemoRemoteFiltersSelectedBuildings() {
-        let query = FreeClassroomQuery(
-            campusID: 1,
-            buildingIDs: [102],
-            units: [1, 2, 3],
-            startDate: DemoDataState.referenceDate,
-            endDate: DemoDataState.referenceDate
-        )
-        let rooms = DemoFreeClassroomRemote().rooms(query: query)
-        XCTAssertEqual(rooms.map(\.id), [102_201, 102_305, 102_512])
-    }
-
-    @MainActor
-    func testViewModelMaintainsMultiSelectAndSearchState() async {
-        let model = FreeClassroomViewModel(api: FreeClassroomCampusAPIStub(), demo: true)
-        await model.loadBuildings()
-        model.toggleBuilding(102)
-        model.toggleUnits(1...5)
-        await model.search()
-        XCTAssertEqual(model.selectedBuildingIDs, Set([102]))
-        XCTAssertEqual(model.selectedUnits, Set(1...5))
-        XCTAssertEqual(model.rooms.value?.map(\.nameZh), ["201 教室", "305 教室", "512 教室"])
-    }
-
     @MainActor
     func testViewModelClampsDatesAndExpandsAllBuildings() async {
-        let model = FreeClassroomViewModel(api: FreeClassroomCampusAPIStub(), demo: true)
+        let model = FreeClassroomViewModel(remote: DemoFreeClassroomRemote(), demo: true)
         await model.loadBuildings()
         let today = DemoDataState.referenceDate
         model.setStartDate(today.addingTimeInterval(-86_400), now: today)
@@ -65,17 +28,61 @@ final class FreeClassroomTests: XCTestCase {
         await model.search()
         XCTAssertEqual(model.rooms.value?.count, 12)
     }
+
+    @MainActor
+    func testLateBuildingsCannotReplaceCurrentCampus() async {
+        let remote = DelayedClassroomRemote()
+        let model = FreeClassroomViewModel(remote: remote)
+        let first = Task { await model.loadBuildings() }
+        let started = await remote.awaitPending()
+        XCTAssertTrue(started)
+        await model.selectCampus(2)
+        await remote.finish()
+        await first.value
+        XCTAssertEqual(model.selectedCampusID, 2)
+        XCTAssertEqual(model.buildings.map(\.id), [2])
+        XCTAssertFalse(model.buildingsLoading)
+    }
+
+    @MainActor
+    func testChangingCampusDiscardsInFlightRoomSearch() async {
+        let remote = DelayedClassroomRemote()
+        let model = FreeClassroomViewModel(remote: remote)
+        await model.selectCampus(2)
+        let first = Task { await model.search() }
+        let started = await remote.awaitPending()
+        XCTAssertTrue(started)
+        await model.selectCampus(3)
+        await remote.finish()
+        await first.value
+        XCTAssertEqual(model.rooms, .idle)
+        XCTAssertEqual(model.buildings.map(\.id), [3])
+    }
 }
 
-private actor FreeClassroomCampusAPIStub: CampusCoreAPI {
-    func initialize(cookiesJSON: String) {}
-    func login(studentID: String, password: String) -> User { User(name: "", studentID: studentID) }
-    func dumpCookies() -> String { "[]" }
-    func cookiesFlat() -> String { "[]" }
-    func schedule() -> [Course] { [] }
-    func currentWeek() -> Int { 1 }
-    func exams() -> [CampusExam] { [] }
-    func grades() -> CampusGradeReport { .init(grades: [], gradePointAverage: nil, rank: nil, studentProfiles: []) }
-    func cardBalance() -> Double { 0 }
-    func cardQRCode() -> String { "" }
+private actor DelayedClassroomRemote: FreeClassroomRemote {
+    private var pending: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func awaitPending() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while pending == nil && ContinuousClock.now < deadline { await Task.yield() }
+        return pending != nil
+    }
+
+    func finish() {
+        released = true
+        pending?.resume()
+        pending = nil
+    }
+
+    func buildings(campusID: Int) async -> [ClassroomBuilding] {
+        if campusID == 1 && !released { await withCheckedContinuation { pending = $0 } }
+        return [ClassroomBuilding(code: "A", enabled: true, id: campusID, nameZh: "教学楼")]
+    }
+
+    func rooms(query: FreeClassroomQuery) async -> [FreeClassroomRoom] {
+        if !released { await withCheckedContinuation { pending = $0 } }
+        return []
+    }
 }

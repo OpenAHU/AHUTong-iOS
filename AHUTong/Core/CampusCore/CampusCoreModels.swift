@@ -147,7 +147,7 @@ enum CampusCoreError: Error, Equatable, LocalizedError, Sendable {
         case .unauthorized: "登录已过期，请重新登录"
         case .credentialsRejected: "保存的登录信息已失效，请重新登录"
         case .credentialsUnavailable: "登录已过期，请重新登录"
-        case .sessionRefreshDeferred: "校园会话暂未恢复，已保留登录信息，请回到前台重试"
+        case .sessionRefreshDeferred: "会话暂未恢复，已保留登录信息，请重试"
         case let .campus(message): message
         }
     }
@@ -176,7 +176,13 @@ struct CampusCardResponseParser: Sendable {
         let code = (root["code"] as? NSNumber)?.intValue
             ?? (root["code"] as? String).flatMap(Int.init)
         guard code == 10_000 else {
-            throw CampusCoreError.campus(root["msg"] as? String ?? "校园卡服务返回失败")
+            let message = root["msg"] as? String ?? "校园卡服务返回失败"
+            let expired = ["未登录", "请先登录", "登录已过期", "登录过期", "登录失效", "登录状态已失效", "会话已过期", "请重新登录"]
+            if code == 401 || (code == 40_001 && message.lowercased() == "expired")
+                || expired.contains(where: message.contains) {
+                throw CampusCoreError.unauthorized
+            }
+            throw CampusCoreError.campus(message)
         }
         guard let object = root["object"], !(object is NSNull) else {
             throw CampusCoreError.invalidResponse

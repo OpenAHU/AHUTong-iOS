@@ -47,6 +47,7 @@ enum CampusWebAuthenticationError: LocalizedError, Equatable, Sendable {
     case credentialCaptureFailed
     case credentialsRejected
     case interactionRequired
+    case academicFormUnavailable
     case invalidResponse
     case navigationFailed
     case campusCardPageChanged
@@ -67,6 +68,7 @@ enum CampusWebAuthenticationError: LocalizedError, Equatable, Sendable {
         case .credentialCaptureFailed: "校园登录已成功，但未能读取这次提交的账号密码，请返回重试"
         case .credentialsRejected: "账号或密码已失效，请重新登录"
         case .interactionRequired: "校方登录需要您继续操作"
+        case .academicFormUnavailable: "教务登录页面暂未就绪，请稍后重试"
         case .invalidResponse: "校方登录页返回了无法识别的结果"
         case .navigationFailed: "校方登录页加载失败，请检查网络"
         case .campusCardPageChanged: "校方登录页面结构或地址已变化"
@@ -256,6 +258,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             }
         }
 
+        var timeout: TimeInterval { isVisible ? 30 : 60 }
+
         var isVisible: Bool {
             switch self {
             case .visibleAcademic, .visibleCampusCard: true
@@ -331,12 +335,12 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             var request = URLRequest(
                 url: entryURL,
                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                timeoutInterval: 30
+                timeoutInterval: mode.timeout
             )
             request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             webView.load(request)
             if !mode.isVisible {
-                let timeout: Duration = .seconds(30)
+                let timeout = Duration.seconds(mode.timeout)
                 timeoutTask = Task { [weak self] in
                     try? await Task.sleep(for: timeout)
                     guard !Task.isCancelled else { return }
@@ -348,6 +352,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
 
     func cancel() {
         finish(throwing: CampusWebAuthenticationError.cancelled)
+    }
+
+    func deferUntilForeground() {
+        guard !mode.isVisible else { return }
+        finish(throwing: CampusWebAuthenticationError.inactive)
     }
 
     func dismissSchoolAlert() {
@@ -618,10 +627,23 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private func automateAcademicLogin(_ credentials: LoginCredentials) {
         submittedCredentials.capture(credentials)
         let script = #"""
+        // CAS can mount the form after the navigation finishes. Wait for the
+        // controls on this document without submitting the credentials twice.
+        const ready = () => document.querySelector('#un') && document.querySelector('#pd')
+            && document.querySelector('#index_login_btn');
+        if (!ready()) {
+            await new Promise(resolve => {
+                const done = () => { observer.disconnect(); clearTimeout(timer); resolve(); };
+                const observer = new MutationObserver(() => { if (ready()) done(); });
+                const timer = setTimeout(done, 5000);
+                observer.observe(document.documentElement, {childList: true, subtree: true, attributes: true});
+            });
+        }
+        if (!ready() || location.origin !== 'https://one.ahu.edu.cn'
+            || !/^\/cas\/login(?:\/|$)/.test(location.pathname)) return false;
         const usernameField = document.querySelector('#un');
         const passwordField = document.querySelector('#pd');
         const loginButton = document.querySelector('#index_login_btn');
-        if (!usernameField || !passwordField || !loginButton) return false;
         usernameField.value = username;
         passwordField.value = password;
         usernameField.dispatchEvent(new Event('input', {bubbles: true}));
@@ -647,7 +669,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard succeeded else {
-                    self.finish(throwing: CampusWebAuthenticationError.interactionRequired)
+                    self.finish(throwing: CampusWebAuthenticationError.academicFormUnavailable)
                     return
                 }
             }
@@ -750,43 +772,9 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             }
             let cookies = await currentCampusCardCookies()
             guard !completed, !Task.isCancelled else { return }
-            let captchaImage: CampusCardCaptchaImage
-            do {
-                captchaImage = try await captchaClient.fetch(cookies: cookies)
-            } catch let reason as CampusCardCaptchaFetchError {
-                throw CampusWebAuthenticationError.campusCardCaptchaRequestFailed(reason)
-            } catch {
-                throw CampusWebAuthenticationError.campusCardCaptchaRequestFailed(.network)
-            }
-            let code: String
-            do {
-                code = try await captchaRecognizer.recognize(captchaImage.data)
-            } catch let reason as CampusCaptchaRecognitionError {
-                throw CampusWebAuthenticationError.campusCardOCRFailed(reason)
-            } catch {
-                throw CampusWebAuthenticationError.campusCardOCRFailed(.network)
-            }
-            guard !completed, !Task.isCancelled else { return }
-            let authenticatedCookies: [CampusCookie]
-            do {
-                authenticatedCookies = try await cardLoginClient.login(
-                    credentials: credentials,
-                    captcha: code,
-                    cookies: captchaImage.cookies
-                )
-            } catch CampusCardLoginError.missingSchoolSession {
-                throw CampusWebAuthenticationError.campusCardSchoolSessionMissing
-            } catch CampusCardLoginError.invalidCaptcha {
-                throw CampusWebAuthenticationError.campusCardOCRFailed(.invalidCode)
-            } catch CampusCardLoginError.invalidResponse {
-                throw CampusWebAuthenticationError.campusCardLoginResponseInvalid
-            } catch CampusCardLoginError.rejected(let message) {
-                throw message.contains("验证码")
-                    ? CampusWebAuthenticationError.campusCardCaptchaRejected
-                    : CampusWebAuthenticationError.campusCardSchoolRejected
-            } catch {
-                throw CampusWebAuthenticationError.campusCardLoginResponseInvalid
-            }
+            let authenticatedCookies = try await CampusCardLoginFlow(
+                captchaClient: captchaClient, recognizer: captchaRecognizer, loginClient: cardLoginClient
+            ).login(credentials: credentials, cookies: cookies)
             guard !completed, !Task.isCancelled else { return }
             submittedCredentials.capture(credentials)
             finish(returning: CampusWebAuthenticationResult(
@@ -835,7 +823,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
 
     private func handleNavigationFailure(_ error: Error) {
         if (error as NSError).code == NSURLErrorCancelled { return }
-        finish(throwing: CampusWebAuthenticationError.navigationFailed)
+        if !mode.isVisible, let urlError = error as? URLError {
+            finish(throwing: URLError(urlError.code))
+        } else {
+            finish(throwing: CampusWebAuthenticationError.navigationFailed)
+        }
     }
 
     private func finish(returning result: CampusWebAuthenticationResult) {
@@ -911,8 +903,21 @@ final class CampusWebAuthenticationService: CampusWebAuthenticating {
         engine.webView.frame = host.bounds
         host.addSubview(engine.webView)
         window.addSubview(host)
-        defer { host.removeFromSuperview() }
-        return try await engine.start()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak engine] _ in
+            Task { @MainActor in engine?.deferUntilForeground() }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(observer)
+            host.removeFromSuperview()
+        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await engine.start()
+        } onCancel: {
+            Task { @MainActor in engine.cancel() }
+        }
     }
 }
 

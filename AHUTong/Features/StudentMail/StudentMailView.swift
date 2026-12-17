@@ -132,8 +132,7 @@ struct StudentMailView: View {
     }
 
     var body: some View {
-        List {
-            if model.isLoading && model.messages.isEmpty { ProgressView("正在连接校园邮箱…") }
+        ComponentList(loading: model.isLoading && model.messages.isEmpty ? "正在连接校园邮箱…" : nil) {
             if let error = model.errorMessage {
                 Section {
                     Text(error).foregroundStyle(.secondary)
@@ -181,11 +180,11 @@ struct StudentMailView: View {
         .navigationTitle("校园邮箱")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(.visible, for: .tabBar)
         .searchable(text: $query, prompt: "筛选已加载邮件")
         .refreshable { await model.load() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Menu {
                     Picker("文件夹", selection: $model.selectedFolder) {
                         ForEach(model.folders) { folder in
@@ -195,9 +194,9 @@ struct StudentMailView: View {
                     Button("重新连接", systemImage: "arrow.clockwise") { Task { await model.reconnect() } }
                     NavigationLink("邮箱网页版", destination: StudentMailWebView(client: model.client))
                 } label: { Label("文件夹", systemImage: "folder") }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
                 .accessibilityIdentifier("mail.folders")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button("写信", systemImage: "square.and.pencil") { draft = StudentMailDraft() }
                     .disabled(model.account.isEmpty).accessibilityIdentifier("mail.compose")
             }
@@ -225,7 +224,7 @@ private struct StudentMailDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
+        ComponentList(loading: detail == nil && error == nil ? "正在读取邮件…" : nil) {
             if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await loadDetail() } }
@@ -259,7 +258,7 @@ private struct StudentMailDetailView: View {
                         }
                     }
                 }
-            } else if error == nil { ProgressView("正在读取邮件…") }
+            }
         }
         .navigationTitle("邮件")
         .navigationBarTitleDisplayMode(.inline)
@@ -350,7 +349,7 @@ private struct StudentMailComposeView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ComponentForm {
                 if let error { Section { Text(error).foregroundStyle(.secondary) }.accessibilityIdentifier("mail.compose.error") }
                 if draft.unsupportedResources { Text(StudentMailError.unsupportedDraft.localizedDescription).foregroundStyle(.secondary) }
                 Section {
@@ -460,8 +459,7 @@ private struct StudentMailContactsView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            List {
-                if loading { ProgressView("正在读取联系人…") }
+            ComponentList(loading: loading ? "正在读取联系人…" : nil) {
                 if let error { Text(error).foregroundStyle(.secondary) }
                 ForEach(contacts.filter { query.isEmpty || ($0.name + $0.email).localizedCaseInsensitiveContains(query) }) { contact in
                     Button { select(contact) } label: {

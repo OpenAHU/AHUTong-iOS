@@ -28,6 +28,40 @@ struct CampusPaymentPasswordEntry: Equatable {
     }
 }
 
+// Only the four school directory entries are persistent. Balance, account
+// details and payment context always come from a new lookup.
+struct ElectricityRoomPreset: Codable, Equatable, Identifiable, Sendable {
+    let campus: YCardSelectionOption
+    let building: YCardSelectionOption
+    let floor: YCardSelectionOption
+    let room: YCardSelectionOption
+
+    var id: [String] { [campus.value, building.value, floor.value, room.value] }
+    var location: String { [campus.name, building.name, floor.name].joined(separator: " · ") }
+}
+
+@MainActor
+struct ElectricityRoomPresetStore {
+    private let key: String
+    private let defaults: UserDefaults
+
+    init(userID: String, defaults: UserDefaults = AppRuntime.sessionDefaults) {
+        self.defaults = defaults
+        key = AccountPreferenceKey.make("payment.electricity-rooms.v1", userID: userID)
+    }
+
+    func load() -> [ElectricityRoomPreset] {
+        guard let data = defaults.data(forKey: key),
+              let rooms = try? JSONDecoder().decode([ElectricityRoomPreset].self, from: data) else { return [] }
+        return rooms
+    }
+
+    func save(_ rooms: [ElectricityRoomPreset]) {
+        if rooms.isEmpty { defaults.removeObject(forKey: key) }
+        else if let data = try? JSONEncoder().encode(rooms) { defaults.set(data, forKey: key) }
+    }
+}
+
 struct ElectricityChargeRecord: Codable, Equatable, Sendable {
     var totalAmount: Decimal
     let firstChargeDate: Date

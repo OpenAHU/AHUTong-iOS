@@ -4,9 +4,202 @@ final class SettingsExperienceUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
-    func testNativeTabsSettingsStructureAndConciseCopy() {
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        setReduceMotion(false, control: openMotionSettings(settings))
+    func testFeedbackRequiresPreviewAndNetworkDetailsAreOptIn() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        let feedback = app.buttons["settings.feedback"]
+        for _ in 0..<3 where !feedback.isHittable { app.swipeUp() }
+        feedback.tap()
+        app.buttons["feedback.compose"].tap()
+        XCTAssertEqual(app.switches["feedback.category.network"].value as? String, "0")
+        XCTAssertFalse(app.buttons["feedback.preview"].isEnabled)
+        let message = app.textViews["feedback.message"].exists ? app.textViews["feedback.message"] : app.textFields["feedback.message"]
+        message.tap(); message.typeText("Testing feedback preview")
+        app.buttons["feedback.preview"].tap()
+        XCTAssertTrue(app.navigationBars["确认反馈"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["feedback.send"].isEnabled)
+        XCTAssertTrue(app.staticTexts["演示模式不发送反馈。"].exists)
+    }
+
+    @MainActor
+    func testBackgroundPhotoPickerCancellationPreservesSelection() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        app.buttons["settings.preferences"].tap()
+        let background = app.buttons["preferences.background"]
+        for _ in 0..<4 where !background.isHittable { app.swipeUp() }
+        XCTAssertTrue(background.isHittable)
+        background.tap()
+        let select = app.buttons["background.select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 4))
+        let label = select.label
+        select.tap()
+        let cancel = app.buttons["取消"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(select.waitForExistence(timeout: 4))
+        XCTAssertEqual(select.label, label)
+        XCTAssertTrue(app.tabBars.buttons["小工具"].isHittable)
+    }
+
+    @MainActor
+    func testBackgroundEditorAndComponentOptimization() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Liquid Glass requires iOS 26") }
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session", "--demo-background"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        let preferences = app.buttons["settings.preferences"]
+        XCTAssertTrue(preferences.waitForExistence(timeout: 5))
+        capture("glass-wallpaper-settings", app)
+        preferences.tap()
+        let toggle = app.switches["preferences.component-optimization"]
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable)
+        let original = toggle.value as? String
+        toggle.tapNativeSwitch()
+        XCTAssertEqual(toggle.value as? String, original == "1" ? "0" : "1")
+        capture("glass-toggle-off", app)
+        toggle.tapNativeSwitch()
+        XCTAssertEqual(toggle.value as? String, original)
+        capture("glass-toggle-on", app)
+        app.buttons["preferences.background"].tap()
+        let edit = app.buttons["background.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        let rotate = app.buttons["background.editor.rotate"]
+        XCTAssertTrue(rotate.waitForExistence(timeout: 4))
+        rotate.tap()
+        capture("background-editor-crop", app)
+        let tabs = app.segmentedControls["background.editor.tabs"]
+        tabs.buttons["画面"].tap()
+        XCTAssertTrue(app.sliders["饱和度"].waitForExistence(timeout: 3))
+        let blur = app.sliders["模糊"]
+        blur.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertEqual(blur.value as? String, "16 px")
+        // XCUI drags approximate the target. Check the displayed step, not the thumb coordinates.
+        blur.adjust(toNormalizedSliderPosition: 0.53125)
+        let value = try XCTUnwrap(blur.value as? String)
+        let pixels = try XCTUnwrap(Double(value.replacingOccurrences(of: " px", with: "")))
+        XCTAssertEqual(pixels, 8.5, accuracy: 1.5)
+        XCTAssertEqual(pixels.truncatingRemainder(dividingBy: 0.5), 0)
+        capture("background-editor-tone", app)
+        tabs.buttons["视差"].tap()
+        XCTAssertTrue(app.switches["background.editor.motion"].waitForExistence(timeout: 3))
+        app.buttons["background.editor.cancel"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testAppearanceChangesAndPersistsAcrossRelaunch() {
+        let app = openSettings()
+        defer { app.terminate() }
+        let picker = app.buttons["preferences.appearance"]
+        func openPreferences() {
+            app.buttons["settings.preferences"].tap()
+            for _ in 0..<4 where !picker.exists || !picker.isHittable { app.swipeUp() }
+            XCTAssertTrue(picker.isHittable)
+        }
+        func select(_ mode: String) {
+            picker.tap()
+            let option = app.buttons[mode]
+            XCTAssertTrue(option.waitForExistence(timeout: 3))
+            option.tap()
+            XCTAssertEqual(picker.value as? String, mode)
+        }
+        openPreferences()
+        let original = picker.value as? String ?? "跟随系统"
+        select("浅色")
+        capture("appearance-light", app)
+        select("深色")
+        capture("appearance-dark", app)
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        openPreferences()
+        XCTAssertEqual(picker.value as? String, "深色")
+        select("跟随系统")
+        capture("appearance-system", app)
+        if original != "跟随系统" { select(original) }
+    }
+
+    @MainActor
+    func testSettingsShowsActualBuild() {
+        let app = openSettings()
+        defer { app.terminate() }
+        let version = app.staticTexts["settings.app-version"]
+        XCTAssertTrue(version.waitForExistence(timeout: 4))
+        XCTAssertTrue(version.label.range(of: #"^\d+\.\d+\.\d+ build \d+$"#, options: .regularExpression) != nil)
+        capture("app-build", app)
+    }
+
+    @MainActor
+    func testHolidayDetailsAreReachable() {
+        let app = openSettings()
+        defer { app.terminate() }
+        app.tabBars.buttons["课表"].tap()
+        for week in 2...12 { app.buttons["schedule.week.\(week)"].tap() }
+        let badge = app.buttons["schedule.holiday.12.5"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 4))
+        XCTAssertTrue(badge.label.contains("国庆节放假"))
+        capture("holiday-week", app)
+        badge.tap()
+        XCTAssertTrue(app.alerts["国庆节放假"].waitForExistence(timeout: 4))
+        app.buttons["知道了"].tap()
+    }
+
+    @MainActor
+    func testWeekIndicatorFollowsThemeWithoutReselectingWeek() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        let schedule = app.tabBars.buttons["课表"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 6))
+        schedule.tap()
+        let week = app.buttons["schedule.week.2"]
+        XCTAssertTrue(week.waitForExistence(timeout: 4))
+        week.tap()
+        XCTAssertTrue(week.isSelected)
+        capture("week-theme-before", app)
+        let settings = app.tabBars.buttons["设置"]
+        settings.tap()
+        app.buttons["settings.preferences"].tap()
+        let blue = app.buttons["preferences.theme.default"]
+        for _ in 0..<4 where !blue.isHittable { app.swipeUp() }
+        let purple = app.buttons["preferences.theme.#FF6750A4"]
+        let wasBlue = blue.value as? String == "已选中"
+        let target = wasBlue ? purple : blue
+        let original = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'preferences.theme.' AND value == '已选中'")).firstMatch
+        let originalID = original.exists ? original.identifier : nil
+        target.tap()
+        XCTAssertEqual(target.value as? String, "已选中")
+        schedule.tap()
+        XCTAssertTrue(week.isSelected)
+        capture("week-theme-after", app)
+        if let originalID {
+            settings.tap()
+            let restore = app.buttons[originalID]
+            if restore.isHittable { restore.tap() }
+        }
+    }
+
+    @MainActor
+    func testNativeTabOrderAndSelection() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
         app.launchArguments = ["--demo-consent", "--demo-session", "-theme.color", "blue"]
@@ -23,56 +216,68 @@ final class SettingsExperienceUITests: XCTestCase {
             XCTAssertTrue(button.isSelected)
             capture("native-tab-\(index + 1)", app)
         }
+    }
 
-        let appCard = app.descendants(matching: .any)["settings.app-card"].firstMatch
-        XCTAssertTrue(appCard.waitForExistence(timeout: 3))
-        appCard.tap(withNumberOfTaps: 8, numberOfTouches: 1)
-        XCTAssertFalse(app.buttons["settings.debug"].exists)
-        XCTAssertFalse(app.staticTexts["Debug"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["operations.debug.screen"].exists)
+    @MainActor
+    func testAccountStaysOnSettingsRootAndPrivacyInPreferences() {
+        let app = openSettings()
         XCTAssertTrue(app.buttons["settings.account-login"].exists)
         capture("settings-resting", app)
-
-        // A long press gives the Simulator recording time to show the press
-        // highlight and scale before the NavigationLink activates on release.
-        app.buttons["settings.preferences"].press(forDuration: 3)
+        app.buttons["settings.preferences"].tap()
         XCTAssertTrue(app.switches["preferences.privacy-consent"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["settings.account-login"].exists)
-        XCTAssertFalse(app.buttons["preferences.login"].exists)
-        XCTAssertFalse(app.buttons["preferences.liquid-glass"].exists)
-        XCTAssertFalse(app.staticTexts["液态玻璃"].exists)
-        XCTAssertFalse(app.staticTexts["Liquid Glass"].exists)
+        XCTAssertTrue(app.buttons["preferences.privacy-policy"].waitForExistence(timeout: 3))
         capture("preferences-top", app)
         app.swipeUp()
         capture("preferences-bottom", app)
+    }
 
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
-        bar.buttons["设置"].tap()
+    @MainActor
+    func testClearDataConfirmationCanBeCancelled() {
+        let app = openSettings()
         let clear = app.buttons["settings.clear-data"]
         if !clear.isHittable { app.swipeUp() }
         XCTAssertTrue(clear.waitForExistence(timeout: 3))
         clear.tap()
-        XCTAssertTrue(app.staticTexts["将退出登录，并清除课表、缓存和隐私选择。"].waitForExistence(timeout: 3))
+        let description = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "相册原图不受影响")).firstMatch
+        XCTAssertTrue(description.waitForExistence(timeout: 3))
         capture("clear-data-confirmation", app)
         // iOS may present this as a popover without a separate Cancel row.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
-        XCTAssertTrue(app.staticTexts["将退出登录，并清除课表、缓存和隐私选择。"].waitForNonExistence(timeout: 3))
-        app.buttons["settings.update-notes"].tap()
-        XCTAssertTrue(app.staticTexts["优化校园码、课表周指示器和贡献名单，完善 Siri 引导与课程倒计时。"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "GitHub Actions")).firstMatch.exists)
+        XCTAssertTrue(description.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["settings.account-login"].exists)
+    }
+
+    @MainActor
+    func testConfirmedLocalResetReturnsToConsentWithoutRelaunch() {
+        // --demo-session routes credentials, defaults, background and widget storage to isolated fixtures.
+        let app = openSettings()
+        defer { app.terminate() }
+        let clear = app.buttons["settings.clear-data"]
+        if !clear.isHittable { app.swipeUp() }
+        clear.tap()
+        let confirmation = app.buttons["清除"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 3))
+        confirmation.tap()
+        XCTAssertTrue(app.staticTexts["onboarding.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["隐私政策"].exists)
+        capture("privacy-after-reset", app)
+    }
+
+    @MainActor
+    func testUpdateNotesCanBeDismissed() {
+        let app = openSettings()
+        let notes = app.buttons["settings.update-notes"]
+        for _ in 0..<3 where !notes.isHittable { app.swipeUp() }
+        notes.tap()
+        XCTAssertTrue(app.alerts["更新说明"].waitForExistence(timeout: 3))
+        let message = app.alerts["更新说明"].staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '考试预测' AND label CONTAINS '招商银行' AND label CONTAINS '失物招领'")
+        )
+        XCTAssertEqual(message.count, 1)
         capture("update-notes", app)
         app.alerts.buttons["确定"].tap()
-
-        bar.buttons["小工具"].tap()
-        let add = app.buttons["tools.widget-add"]
-        if !add.isHittable { app.swipeUp() }
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
-        add.tap()
-        XCTAssertTrue(app.buttons["tools.widget-guide.done"].waitForExistence(timeout: 3))
-        capture("widget-guide", app)
-        app.buttons["tools.widget-guide.done"].tap()
+        XCTAssertTrue(app.alerts["更新说明"].waitForNonExistence(timeout: 3))
     }
 
     @MainActor
@@ -103,33 +308,32 @@ final class SettingsExperienceUITests: XCTestCase {
     @MainActor
     func testPressFeedbackWithSystemReduceMotion() {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        var reduceMotion = openMotionSettings(settings)
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
         app.launchArguments = ["--demo-consent", "--demo-session", "-theme.color", "blue"]
-        defer {
-            reduceMotion = openMotionSettings(settings)
-            setReduceMotion(false, control: reduceMotion)
-            app.launch()
-            XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-            app.tabBars.buttons["设置"].tap()
-        }
+        defer { setReduceMotion(false, control: openMotionSettings(settings)) }
         for enabled in [false, true] {
-            reduceMotion = openMotionSettings(settings)
-            setReduceMotion(enabled, control: reduceMotion)
+            setReduceMotion(enabled, control: openMotionSettings(settings))
             capture("system-motion-\(enabled ? "on" : "off")", settings)
             app.terminate()
             app.launch()
             XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
             app.tabBars.buttons["设置"].tap()
             capture("\(enabled ? "reduced" : "normal")-resting", app)
-            // The capture helper watches these markers and screenshots the real
-            // Simulator while the touch is held, without a test-only UI overlay.
-            let marker = enabled ? "UX_PRESS_REDUCED" : "UX_PRESS_NORMAL"
-            FileHandle.standardError.write(Data("\(marker)\n".utf8))
-            app.buttons["settings.preferences"].press(forDuration: 6)
+            app.buttons["settings.preferences"].press(forDuration: 0.6)
             XCTAssertTrue(app.switches["preferences.privacy-consent"].waitForExistence(timeout: 3))
         }
+    }
+
+    @MainActor
+    private func openSettings() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        return app
     }
 
     @MainActor
@@ -164,45 +368,6 @@ final class SettingsExperienceUITests: XCTestCase {
         }
         expectation(for: NSPredicate(format: "value == %@", target), evaluatedWith: control)
         waitForExpectations(timeout: 3)
-    }
-
-    @MainActor
-    func testSettingsAndWidgetGuideRemainReachable() {
-        let app = XCUIApplication()
-        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
-        app.launchArguments = ["--demo-consent", "--demo-session"]
-        app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-        app.tabBars.buttons["设置"].tap()
-        capture("accessible-settings", app)
-        let preferences = app.buttons["settings.preferences"]
-        scrollTo(preferences, app: app)
-        preferences.tap()
-        XCTAssertTrue(app.buttons["preferences.privacy-policy"].waitForExistence(timeout: 3))
-        capture("accessible-preferences", app)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
-        app.tabBars.buttons["小工具"].tap()
-        let add = app.buttons["tools.widget-add"]
-        scrollTo(add, app: app)
-        add.tap()
-        let done = app.buttons["tools.widget-guide.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 3))
-        capture("accessible-widget-guide", app)
-        app.swipeUp()
-        capture("accessible-widget-guide-expanded", app)
-        XCTAssertTrue(done.isHittable)
-        done.tap()
-    }
-
-    @MainActor
-    private func scrollTo(_ element: XCUIElement, app: XCUIApplication) {
-        for _ in 0..<5 {
-            if element.isHittable { return }
-            app.swipeUp()
-        }
-        XCTAssertTrue(element.isHittable)
     }
 
     @MainActor

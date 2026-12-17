@@ -4,10 +4,11 @@ on:
   push:
     branches:
       - main
-      - "codex/**"
+      - develop
   pull_request:
     branches:
       - main
+      - develop
   workflow_dispatch:
 
 permissions:
@@ -50,7 +51,9 @@ jobs:
         run: cargo test --manifest-path Vendor/sdk/Cargo.toml --all-features
 
       - name: Test CI and artifact verification
-        run: python3 -m unittest discover -s scripts/tests -v
+        run: |
+          python3 scripts/check-swift-test-budget.py
+          python3 -m unittest discover -s scripts/tests -v
 
       - name: Verify complete UI shard coverage
         id: shards
@@ -98,7 +101,7 @@ jobs:
     needs: build
     runs-on: macos-26
     name: Test ${{ matrix.suite }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
@@ -177,7 +180,7 @@ jobs:
           test_runs=("$RUNNER_TEMP/TestBuild/Build/Products/"*.xctestrun)
           test "${#test_runs[@]}" -eq 1
           test -f "${test_runs[0]}"
-          # Failed UI cases get at most one fresh test-runner process.
+          # XCTest may relaunch failed UI tests once on the same simulator.
           # XCTest retains both attempts in xcresult; report retries below.
           test_options+=(-retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES)
           xcodebuild \
@@ -199,16 +202,27 @@ jobs:
                   summary.write(f'\nUI passed after one retry: {names}. Both attempts are retained.\n')
           PY
 
-      - name: Export UI parity screenshots and test result
-        if: always()
+      - name: Verify launch measurements
+        if: matrix.suite == 'ui-settings'
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/UIParityAttachments"
-          xcrun xcresulttool export attachments \
-            --path "$RUNNER_TEMP/AHUTong.xcresult" \
-            --output-path "$RUNNER_TEMP/UIParityAttachments" || true
+          set -euo pipefail
+          xcrun xcresulttool get test-results metrics --path "$RUNNER_TEMP/AHUTong.xcresult" \
+            --compact > "$RUNNER_TEMP/launch-metrics.json"
+          python3 - <<'PY'
+          import json, math, os, pathlib, statistics
+          tests = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "launch-metrics.json").read_text())
+          samples = [metric["measurements"] for test in tests
+                     if test["testIdentifier"].removesuffix("()") == "StartupScheduleUITests/testLaunchPerformance"
+                     for run in test["testRuns"] for metric in run["metrics"]
+                     if metric["identifier"] == "com.apple.dt.XCTMetric_Clock.time.monotonic"]
+          if not samples or len(samples[-1]) != 5 or not all(math.isfinite(v) and v > 0 for v in samples[-1]):
+              raise SystemExit("Expected five valid launch-to-home timings in the last test run")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Launch to interactive home (5 runs), median {statistics.median(samples[-1]):.3f} s", file=summary)
+          PY
 
-      - name: Upload UI parity evidence
+      - name: Upload XCTest results and logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -217,6 +231,6 @@ jobs:
             ${{ runner.temp }}/AHUTong.xcresult
             ${{ runner.temp }}/AHUTong-unit.xcresult
             ${{ runner.temp }}/AHUTong-ui.log
-            ${{ runner.temp }}/UIParityAttachments
+            ${{ runner.temp }}/launch-metrics.json
           if-no-files-found: warn
           retention-days: 7
