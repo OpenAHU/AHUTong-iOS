@@ -2,7 +2,8 @@ import XCTest
 @testable import AHUTong
 
 final class WidgetScheduleCodeTests: XCTestCase {
-    private let start = ScheduleCalendar.monday(containing: DemoDataState.referenceDate)
+    private let start = Date(timeIntervalSince1970: 1_783_872_000)
+    private let legacy = "AHU1.JYmwZatWKs7JLylWsoquVkpJrFSyMtJRSsssKi5RsjLWUcpJBDFMdJTyEnNTlayUnk3d8Kx33dNdk59v3v1893wlHaWi/PxcoMTT3llP1y572jv92dI9Co5GhgZAqfLU1Gygwaa1sTpKxSWJRUCTDM0tjC3MjQwMDGoB"
 
     private func course(id: String = "original", teacher: String = "教师") -> Course {
         Course(weekday: 2, startWeek: 1, endWeek: 3, location: "博学南楼 A210", name: "数据库系统",
@@ -10,7 +11,7 @@ final class WidgetScheduleCodeTests: XCTestCase {
     }
 
     func testManualImportWorksWithoutAppGroupAndKeepsIrregularWeeks() throws {
-        let code = try WidgetScheduleCode.encode(courses: [course()], semesterStart: start, now: start)
+        let code = legacy
         let snapshot = WidgetScheduleCode.snapshot(for: "  " + code + "\n") {
             XCTFail("A manual widget should not read the shared container")
             return .unavailable(.sharingUnavailable)
@@ -25,11 +26,13 @@ final class WidgetScheduleCodeTests: XCTestCase {
         XCTAssertEqual(snapshot.resolved(at: start.addingTimeInterval(140 * 86400)).status, .expired)
     }
 
-    func testTeacherAndSourceIDsDoNotAffectExport() throws {
-        let first = try WidgetScheduleCode.encode(courses: [course()], semesterStart: start, now: start)
-        let second = try WidgetScheduleCode.encode(courses: [course(id: "other", teacher: "其他")],
-                                                   semesterStart: start, now: start)
+    func testWidgetExportDoesNotIncludeTeachersOrSourceIDs() throws {
+        let first = try ScheduleSharePayload(semester: "2026-2027-1", start: start, courses: [course()], includeTeachers: false)
+        let second = try ScheduleSharePayload(semester: "2026-2027-1", start: start,
+                                              courses: [course(id: "other", teacher: "其他")], includeTeachers: false)
         XCTAssertEqual(first, second)
+        XCTAssertNil(first.courses.first?.t)
+        XCTAssertNil(first.courses.first?.id)
     }
 
     func testClearingCodeRestoresAutomaticUpdates() {
@@ -39,11 +42,9 @@ final class WidgetScheduleCodeTests: XCTestCase {
     }
 
     func testInvalidImportsDoNotShowUnrelatedSharedCourses() throws {
-        let valid = try WidgetScheduleCode.encode(courses: [course()], semesterStart: start, now: start)
+        let valid = legacy
         for value in [String(valid.dropLast(4)), "AHU1.invalid", "AHU2." + valid, String(repeating: "x", count: 8193)] {
             XCTAssertEqual(WidgetScheduleCode.snapshot(for: value) { .unavailable(.signedOut) }.status, .invalidImport)
         }
-        XCTAssertThrowsError(try WidgetScheduleCode.encode(courses: [course()], semesterStart: start,
-                                                          now: start.addingTimeInterval(140 * 86400)))
     }
 }

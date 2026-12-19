@@ -27,6 +27,7 @@
     "PhoneBookUITests",
     "ExperiencePolishUITests/testDeveloperPopoverDismissalResumesItsRowAndDoubleTapOpensQQ",
     "ExperiencePolishUITests/testWidgetInstallationGuideCanBeReadAndDismissed",
+    "ExperiencePolishUITests/testSharedScheduleCanBeImportedAndHidden",
     "CampusLifeUITests"
   ],
   "ui-payments": [

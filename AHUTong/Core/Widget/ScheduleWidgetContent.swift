@@ -156,8 +156,9 @@ struct ScheduleWidgetContent: View {
         #else
         case .expired: manual ? "请重新导入本学期的课表" : "请打开安大通，更新本学期的课表"
         #endif
-        case .sharingUnavailable: "无法自动同步。可在安大通「小工具」里复制课表码。"
-        case .invalidImport: "课表码无效，请重新复制完整的课表码。"
+        case .sharingUnavailable: "在课表页生成分享码，粘贴到小组件。"
+        case .invalidImport: "分享码无效或已过期，请重新导入。"
+        case .importUnavailable: "分享课表暂时无法载入，稍后重试。"
         }
         return VStack(spacing: 8) {
             Image(systemName: snapshot.status == .empty ? "calendar.badge.checkmark" : "calendar.badge.exclamationmark").font(.title2)

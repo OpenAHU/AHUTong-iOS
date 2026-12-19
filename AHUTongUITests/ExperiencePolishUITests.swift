@@ -63,6 +63,32 @@ final class ExperiencePolishUITests: XCTestCase {
         capture(app, "widget-guide-opened-schedule-sync")
     }
 
+    func testSharedScheduleCanBeImportedAndHidden() {
+        let app = launch(additionalArguments: ["--demo-session", "-schedule.show-all", "NO", "-schedule.sunday-first", "NO"])
+        app.tabBars.buttons["课表"].tap()
+        let settings = app.buttons["schedule.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let sharing = app.buttons["schedule.settings.share"]
+        XCTAssertTrue(sharing.waitForExistence(timeout: 4))
+        sharing.tap()
+        let input = app.textFields["schedule.share.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("DEMO2026")
+        app.buttons["schedule.share.receive"].tap()
+        let partner = app.buttons["schedule.course.shared:0"]
+        let own = app.buttons["schedule.course.demo-1"]
+        XCTAssertTrue(partner.waitForExistence(timeout: 5))
+        XCTAssertTrue(own.exists)
+        app.segmentedControls.buttons["对方"].tap()
+        XCTAssertTrue(own.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(partner.exists)
+        app.segmentedControls.buttons["我的"].tap()
+        XCTAssertTrue(own.waitForExistence(timeout: 3))
+        XCTAssertTrue(partner.waitForNonExistence(timeout: 3))
+    }
+
     func testHomeRefreshPreservesCourseStatusAndNavigation() {
         let app = launch()
         let title = app.staticTexts["screen.home"]

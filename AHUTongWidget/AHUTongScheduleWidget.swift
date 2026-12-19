@@ -13,13 +13,21 @@ enum ScheduleWidgetAppearance: String, AppEnum {
 
 struct ScheduleWidgetConfiguration: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "课表设置"
-    static let description = IntentDescription("课表码留空时自动同步。无法同步时，可粘贴安大通生成的课表码。")
+    #if LOCAL_SCHEDULE
+    static let description = IntentDescription("课表码留空时自动同步。")
+    #else
+    static let description = IntentDescription("课表码留空时自动同步。可粘贴 8 位分享码，首次导入后保留本学期副本。")
+    #endif
     @Parameter(title: "外观", default: .system) var appearance: ScheduleWidgetAppearance
     @Parameter(title: "课表码") var scheduleCode: String?
 
     var isManual: Bool { !(scheduleCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    func source() -> ScheduleWidgetSnapshot {
+    func source() async -> ScheduleWidgetSnapshot {
+        #if LOCAL_SCHEDULE
         WidgetScheduleCode.snapshot(for: scheduleCode, shared: ScheduleWidgetSnapshotStore.loadSharedSnapshot)
+        #else
+        await WidgetShareStore.shared.snapshot(for: scheduleCode)
+        #endif
     }
 }
 
@@ -37,17 +45,17 @@ struct ScheduleWidgetProvider: AppIntentTimelineProvider {
     func snapshot(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> ScheduleWidgetEntry {
         if context.isPreview && !configuration.isManual { return ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1), appearance: configuration.appearance) }
         let now = Date()
-        return ScheduleWidgetEntry(date: now, snapshot: configuration.source().resolved(at: now),
+        return ScheduleWidgetEntry(date: now, snapshot: await configuration.source().resolved(at: now),
                                    appearance: configuration.appearance, manual: configuration.isManual)
     }
     func timeline(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> Timeline<ScheduleWidgetEntry> {
         let now = Date()
-        let source = configuration.source()
+        let source = await configuration.source()
         let entries = (0...48).compactMap { Calendar.current.date(byAdding: .minute, value: $0 * 30, to: now) }.map {
             ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0),
                                 appearance: configuration.appearance, manual: configuration.isManual)
         }
-        return Timeline(entries: entries, policy: .atEnd)
+        return Timeline(entries: entries, policy: source.status == .importUnavailable ? .after(now.addingTimeInterval(300)) : .atEnd)
     }
     private static let placeholderCourses = (1...5).flatMap { day in
         [Course(weekday: day, startWeek: 1, endWeek: 16, location: "博学南楼 A301", name: day.isMultiple(of: 2) ? "计算机网络" : "移动应用开发", teacher: "", duration: 2, startPeriod: day.isMultiple(of: 2) ? 3 : 1, courseID: "widget-\(day)", weekIndexes: Array(1...16))]
