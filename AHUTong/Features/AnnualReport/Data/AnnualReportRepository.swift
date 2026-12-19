@@ -189,6 +189,9 @@ struct AnnualReportRepository: Sendable {
             }
             await progress(page)
             let pages = result.pages ?? result.total.map { max(0, $0 / 100) + ($0 % 100 > 0 ? 1 : 0) }
+            if records.isEmpty && (result.total.map { seen.count < $0 } == true || (pages ?? 0) > page) {
+                throw CampusWebError.invalidResponse
+            }
             if pages.map({ page >= $0 }) ?? (records.count < 100) {
                 builder.markCardAvailable()
                 return

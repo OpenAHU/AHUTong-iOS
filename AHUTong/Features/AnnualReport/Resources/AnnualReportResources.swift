@@ -159,11 +159,10 @@ actor AnnualReportResources {
             async let signed = fetch(base.appendingPathExtension("sig").appending(queryItems: [stamp]), maximum: 2048)
             let (raw, sig) = try await (manifest, signed)
             let m = try ReportManifest.verified(raw, signature: sig, build: build)
-            let zip: Data
             if let cached, let previous, previous.version >= m.version, (try? previous.verifyArchive(cached.zip)) != nil {
                 return try Self.unpack(cached.zip, manifest: previous, root: root)
             }
-            zip = try await archive(m, stamp: stamp)
+            let zip = try await archive(m, stamp: stamp)
             try Task.checkCancellation()
             let page = try Self.unpack(zip, manifest: m, root: root)
             let value = Cached(raw: raw, signature: sig, zip: zip)

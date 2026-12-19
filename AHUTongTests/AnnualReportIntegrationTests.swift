@@ -79,6 +79,21 @@ final class AnnualReportIntegrationTests: XCTestCase {
         XCTAssertEqual(payload.bill?.maxDayMeals.first?.name, "榴园食堂一楼")
     }
 
+    func testUnexpectedEmptyLastPageCannotMarkPartialYearComplete() async throws {
+        struct Remote: CardBillingRemote {
+            func page(_ page: Int, size: Int, range: CardBillRange?, type: String?) async throws -> CardBillPage {
+                CardBillPage(records: [], total: 1, pages: 1)
+            }
+            func summary(range: CardBillRange) throws -> CardBillSummary { throw CampusWebError.invalidResponse }
+        }
+        var builder = AnnualReportBuilder(year: 2026)
+        do {
+            try await AnnualReportRepository.readBills(Remote(), year: 2026, into: &builder) { _ in }
+            XCTFail("Expected incomplete page")
+        } catch CampusWebError.invalidResponse {}
+        XCTAssertFalse(builder.build().coverage.card.available)
+    }
+
     func testInterruptedPaginationLeavesNoMealScene() async throws {
         var builder = AnnualReportBuilder(year: 2026)
         do {
