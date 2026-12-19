@@ -1,5 +1,6 @@
 {
   "ui-navigation": [
+    "AnnualReportUITests",
     "AppShellUITests/testOnboardingPrivacyDisclaimerAndCommunityReachHome",
     "AppShellUITests/testSchoolCalendarFromTools",
     "AppShellUITests/testStudyRepositoryFromTools",

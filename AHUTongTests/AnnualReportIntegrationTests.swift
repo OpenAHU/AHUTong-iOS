@@ -1,0 +1,145 @@
+import XCTest
+import SwiftUI
+import WebKit
+@testable import AHUTong
+
+final class AnnualReportIntegrationTests: XCTestCase {
+    func testAcademicDirectoryKeepsHistoricalIDsAndStartDates() throws {
+        let html = """
+        var currentSemester = {id: '142', name: '2026-2027-1', startDate: '2026-09-07'};
+        var semesters = [{id: 103, nameZh:'2025-2026-1', startDate:'2025-09-08'},
+                         {id: 121, name:'2025-2026-2', startDate:{year:2026,monthOfYear:2,dayOfMonth:23}}];
+        """
+        let value = try AnnualReportAcademicSource.terms(in: html, year: 2026)
+        XCTAssertEqual(value.current, 142)
+        XCTAssertEqual(value.terms.map(\.id), [142, 121])
+        let url = AnnualReportAcademicSource.tableURL(id: value.terms[1].id, current: value.current)
+        XCTAssertEqual(url.path, "/student/for-std/course-table/semester/121/print-data")
+        XCTAssertEqual(url.query, "semesterId=142&hasExperiment=false")
+    }
+
+    func testOriginalCampusAndBuildingReachReport() throws {
+        let json = #"{"studentTableVms":[{"activities":[{"weekday":3,"courseName":"课","startUnit":1,"endUnit":2,"startTime":"8:00","campus":"新校区","building":"南楼","weekIndexes":[1,3]}]}]}"#
+        let term = AnnualReportAcademicSource.Term(id: 12, name: "春季", start: try XCTUnwrap(ReportDates.day("2026-02-23")))
+        let item = try XCTUnwrap(AnnualReportAcademicSource.table(Data(json.utf8), term: term).activities.first)
+        XCTAssertEqual(item.building, "新校区 南楼")
+        XCTAssertEqual(item.weekIndexes, [1,3])
+    }
+
+    func testStudentRecordUsesOnlyAllowedFields() throws {
+        let value = try XCTUnwrap(AnnualReportAcademicSource.facts(in: """
+        <div id="baseInfo"><span class="darkGrey">2006-03-10</span>
+        <tr><td>专业</td><td>软件工程</td><td>入学日期</td><td>2024-09-07</td></tr>
+        <tr><td>毕业中学</td><td>示例中学</td><td>身份证号</td><td>ignore</td></tr></div>
+        """))
+        XCTAssertEqual(value.birthDate, ReportDates.day("2006-03-10"))
+        XCTAssertEqual(value.admissionDate, ReportDates.day("2024-09-07"))
+        XCTAssertEqual(value.major, "软件工程")
+        XCTAssertEqual(value.highSchool, "示例中学")
+    }
+
+    func testExamDetailsUseSeatMap() throws {
+        let exams = try AnnualReportAcademicSource.parseExams("""
+        var studentExamList = [{id: 7,seatNo:"25"}];
+        <tr data-finished='true'><td><span>考场</span><span id='seat-7'></span></td>
+        <td><div class="time">2026-07-11 08:00-09:30</div><span style='font-weight: bold'>数学</span></td></tr>
+        """)
+        XCTAssertEqual(exams.first?.course, "数学")
+        XCTAssertEqual(exams.first?.location, "考场")
+        XCTAssertEqual(exams.first?.seatNumber, "25")
+    }
+
+    func testAnnualBoundsAreAllowedOnlyForExactFullYearsOnBillPage() {
+        func check(_ to: String, summary: Bool = false) throws {
+            let range = CardBillRange(from: "2026-01-01 00:00:00", to: to)
+            let url = URL(string: "https://example.test/bills")!.appending(queryItems:
+                CardBillingContract.query(page: 1, size: 100, range: range, type: nil))
+            try CardBillingContract.authorize(URLRequest(url: url), summary: summary)
+        }
+        XCTAssertNoThrow(try check("2026-12-31 23:59:59"))
+        XCTAssertThrowsError(try check("2027-12-31 23:59:59"))
+        XCTAssertThrowsError(try check("2026-12-31 23:59:59", summary: true))
+    }
+
+    private struct Bills: CardBillingRemote {
+        let fail: Bool
+        func page(_ number: Int, size: Int, range: CardBillRange?, type: String?) async throws -> CardBillPage {
+            if fail && number == 2 { throw CampusWebError.invalidResponse }
+            let json = #"{"records":[{"orderId":"one","tranamt":700,"typeFrom":"2","toMerchant":"北二区食堂一楼-扫码支付","effectdateStr":"2026-03-03 07:32:08"}],"pages":2}"#
+            return try JSONDecoder().decode(CardBillPage.self, from: Data(json.utf8))
+        }
+        func summary(range: CardBillRange) throws -> CardBillSummary { throw CampusWebError.invalidResponse }
+    }
+
+    func testBillsDeduplicateOverlappingPages() async throws {
+        var builder = AnnualReportBuilder(year: 2026)
+        try await AnnualReportRepository.readBills(Bills(fail: false), year: 2026, into: &builder) { _ in }
+        let payload = builder.build()
+        XCTAssertEqual(payload.bill?.totalExpenseFen, 700)
+        XCTAssertEqual(payload.bill?.maxDayMeals.first?.name, "榴园食堂一楼")
+    }
+
+    func testInterruptedPaginationLeavesNoMealScene() async throws {
+        var builder = AnnualReportBuilder(year: 2026)
+        do {
+            try await AnnualReportRepository.readBills(Bills(fail: true), year: 2026, into: &builder) { _ in }
+            XCTFail("Expected interrupted page")
+        } catch CampusWebError.invalidResponse {}
+        let payload = builder.build()
+        XCTAssertFalse(payload.coverage.card.available)
+        XCTAssertNil(payload.meals)
+    }
+
+    func testProgressUsesExplicitNullKeysAndStableStageOrder() throws {
+        let data = try JSONEncoder().encode(ReportProgress())
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]])
+        XCTAssertEqual(value["stages"]?.compactMap { $0["id"] as? String }, ["card", "timetable", "exam", "attendance"])
+        XCTAssertTrue(value["stages"]?[0]["reason"] is NSNull)
+    }
+
+    func testPackageBoundaryExcludesExternalAndEscapingPaths() {
+        XCTAssertFalse(ReportManifest.safePath("../index.html"))
+        XCTAssertFalse(ReportManifest.safePath("/index.html"))
+        XCTAssertFalse(ReportManifest.safePath("a\\index.html"))
+        XCTAssertFalse(ReportManifest.safePath("a//index.html"))
+        XCTAssertTrue(ReportManifest.safePath("assets/index.html"))
+        XCTAssertFalse(ReportManifest.allowed(URL(string: "https://ahutongassests.muxyang.com.example.org/a")!))
+        XCTAssertThrowsError(try ReportManifest.verified(Data("{}".utf8), signature: Data(), build: 3))
+    }
+
+    func testOnlyKnownSourceRoutesAreAccepted() {
+        XCTAssertEqual(ReportEvent.decode(#"{"type":"openSource","sourceId":"login"}"#)?.sourceId, .login)
+        XCTAssertNil(ReportEvent.decode(#"{"type":"openSource","sourceId":"https://example.org"}"#))
+        XCTAssertNil(ReportEvent.decode(#"{"type":"readCookie"}"#))
+    }
+
+    @MainActor
+    func testLocalWebPageRequestsRefreshAfterReceivingV2() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let entry = directory.appending(path: "index.html")
+        let html = """
+        <script>
+        window.AHU_REPORT = {render: function(encoded) {
+          if(JSON.parse(atob(encoded)).schemaVersion === 2) AHU_NATIVE.postEvent('{"type":"refresh"}');
+        }};
+        AHU_NATIVE.postEvent('{"type":"ready"}');
+        </script>
+        """
+        try Data(html.utf8).write(to: entry)
+        let encoded = try JSONEncoder().encode(AnnualReportBuilder(year: 2026).build()).base64EncodedString()
+        var success = false
+        var failed = false
+        let view = AnnualReportWebView(page: .init(year: 2026, entry: entry, directory: directory), progress: .init(),
+            encoded: encoded, generation: 1, active: true, onEvent: { success = $0.type == .refresh }, onFailure: { failed = true })
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<100 where !success && !failed { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(success)
+        XCTAssertFalse(failed)
+    }
+}

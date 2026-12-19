@@ -43,6 +43,9 @@ settings:
     TestFlight: *releaseSettings
 
 packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.21
   Sentry:
     url: https://github.com/getsentry/sentry-apple-binaries.git
     exactVersion: 9.31.0
@@ -148,6 +151,7 @@ targets:
         buildPhase: resources
     dependencies:
       - target: AHUTongWidget
+      - package: ZIPFoundation
       - package: Sentry
         product: Sentry-Static
     settings:

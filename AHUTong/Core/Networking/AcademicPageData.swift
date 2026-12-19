@@ -4,13 +4,13 @@ import Foundation
 enum AcademicPageData {
     static func object(named name: String, in html: String) throws -> Data {
         let key = NSRegularExpression.escapedPattern(for: name)
-        let pattern = #"(?i)\b\#(key)\s*[=:]\s*(?:\{|JSON\.parse\(\s*['"])"#
+        let pattern = #"(?i)\b\#(key)\s*[=:]\s*(?:[\{\[]|JSON\.parse\(\s*['"])"#
         guard let range = html.range(of: pattern, options: .regularExpression) else {
             throw CampusWebError.invalidResponse
         }
         let start = html.index(before: range.upperBound)
         let chars = Array(html[start...])
-        if let delimiter = chars.first, delimiter != "{" {
+        if let delimiter = chars.first, delimiter != "{", delimiter != "[" {
             var escaped = false
             for i in chars.indices.dropFirst() {
                 if escaped { escaped = false }
@@ -38,8 +38,8 @@ enum AcademicPageData {
                 continue
             }
             if ch == "\"" || ch == "'" { quote = ch }
-            else if ch == "{" { depth += 1 }
-            else if ch == "}" { depth -= 1; if depth == 0 { end = i; break } }
+            else if ch == "{" || ch == "[" { depth += 1 }
+            else if ch == "}" || ch == "]" { depth -= 1; if depth == 0 { end = i; break } }
         }
         guard let end else { throw CampusWebError.invalidResponse }
         return try normalized(Array(chars[0...end]))

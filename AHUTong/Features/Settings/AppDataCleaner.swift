@@ -31,6 +31,9 @@ enum AppDataCleaner {
 
             let files = FileManager.default
             let support = URL.applicationSupportDirectory.appendingPathComponent("AHUTong", isDirectory: true)
+            if files.fileExists(atPath: AnnualReportResources.root.path) {
+                do { try files.removeItem(at: AnnualReportResources.root) } catch { issues.append("年度报告") }
+            }
             issues += removeFiles(support: support, temporary: files.temporaryDirectory, fullReset: fullReset)
             if fullReset {
                 URLCache.shared.removeAllCachedResponses()
@@ -50,7 +53,7 @@ enum AppDataCleaner {
     static func clearPreferences(_ defaults: UserDefaults, fullReset: Bool) {
         let keys = ["home.widget-layout", "schedule.show-all", "schedule.preview-next", "home.default-payment-code",
                     "notifications.course-reminders", "notifications.live-activity"]
-        let prefixes = ["home.", "schedule.", "theme.", "appearance.", "weather.", "background.", "account.",
+        let prefixes = ["annual.", "home.", "schedule.", "theme.", "appearance.", "weather.", "background.", "account.",
                         "users.", "experience.", "session.", "notifications.", "diagnostics.", "updates.",
                         "repository.", "debug.mock.", "evaluation."]
         // Keep legacy pending-order keys as well as the durable payment journal until reconciliation.

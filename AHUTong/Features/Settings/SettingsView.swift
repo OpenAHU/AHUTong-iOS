@@ -671,6 +671,13 @@ enum IOSLicenseCatalog {
             bundledDocuments: ["Sentry-LICENSE.txt"]
         ),
         IOSLicenseEntry(
+            name: "ZIPFoundation 0.9.21",
+            author: "Thomas Zoechling",
+            url: URL(string: "https://github.com/weichsel/ZIPFoundation")!,
+            license: "MIT License",
+            bundledDocuments: ["ZIPFoundation-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
             name: "holiday-cn",
             author: "NateScarlet",
             url: URL(string: "https://github.com/NateScarlet/holiday-cn")!,
