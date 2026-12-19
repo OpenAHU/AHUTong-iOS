@@ -388,25 +388,25 @@ final class AppModel: ObservableObject {
         sessionState = .signedOut
     }
 
-    func widgetScheduleCode(at now: Date) async throws -> String {
-        if AppRuntime.isDemoSession {
-            return try WidgetScheduleCode.encode(courses: ScheduleViewModel.demoCourses, semesterStart: now, now: now)
-        }
+    func shareableSchedule(at now: Date, includeTeachers: Bool = true) async throws -> ScheduleSharePayload {
         let semester = Semester.current(date: now)
         let snapshot: ShortcutScheduleSnapshot?
         switch sessionState {
         case .authenticated(let user):
-            snapshot = try await ScheduleShortcutStore(userID: user.studentID).load()
+            snapshot = try await ScheduleShortcutStore(userID: user.studentID, dataStore: scheduleStore).load()
         case .experience:
             let experience = await experienceScheduleStore.snapshot()
-            guard let week = experience.knownWeek(at: now) else { throw WidgetScheduleCode.ImportError.unavailable }
+            guard let week = experience.knownWeek(at: now) else { throw ScheduleShareError.notReady }
             snapshot = .make(semester: semester, courses: experience.coursesBySemester[semester.rawValue] ?? [],
                              currentWeek: week, referenceDate: now, updatedAt: experience.updatedAt)
         default:
-            throw WidgetScheduleCode.ImportError.unavailable
+            throw ScheduleShareError.notReady
         }
-        guard let snapshot, snapshot.semester == semester else { throw WidgetScheduleCode.ImportError.unavailable }
-        return try WidgetScheduleCode.encode(courses: snapshot.courses, semesterStart: snapshot.semesterStart, now: now)
+        guard let snapshot, snapshot.semester == semester,
+              (0..<20).contains(ScheduleCalendar.weekOffset(from: snapshot.semesterStart, to: now)) else {
+            throw ScheduleShareError.notReady
+        }
+        return try ScheduleSharePayload(semester: semester.rawValue, start: snapshot.semesterStart, courses: snapshot.courses, includeTeachers: includeTeachers)
     }
 
     private func publishExperienceWidget() async {

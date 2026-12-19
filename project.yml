@@ -204,6 +204,7 @@ targets:
     sources:
       - path: AHUTongWidget
       - path: AHUTong/Core/Widget
+      - path: AHUTong/Core/Models/Semester.swift
       - path: AHUTong/Core/Models/Course.swift
       - path: AHUTong/Core/LiveActivity/CourseActivityAttributes.swift
     settings:

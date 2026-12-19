@@ -4,11 +4,12 @@ import SwiftUI
 struct ScheduleWeekPresentation: Equatable, Sendable {
     static let sundayFirstKey = "schedule.sunday-first"
     var sundayFirst = false
+    var lastWeek = 20
 
     var weekdays: [Int] { sundayFirst ? [7, 1, 2, 3, 4, 5, 6] : Array(1...7) }
     // The final Sunday needs its own trailing page when the preceding Sunday
     // is shown before Monday. It is labelled 学期末, never a 21st teaching week.
-    var pages: ClosedRange<Int> { 1...(sundayFirst ? 21 : 20) }
+    var pages: ClosedRange<Int> { 1...(sundayFirst ? lastWeek + 1 : lastWeek) }
 
     func column(for weekday: Int) -> Int { sundayFirst ? weekday % 7 : weekday - 1 }
 
@@ -21,8 +22,8 @@ struct ScheduleWeekPresentation: Equatable, Sendable {
     }
 
     func clamped(_ page: Int) -> Int { min(max(page, pages.lowerBound), pages.upperBound) }
-    func title(page: Int) -> String { page > 20 ? "末" : String(page) }
-    func accessibilityTitle(page: Int) -> String { page > 20 ? "学期末" : "第\(page)周" }
+    func title(page: Int) -> String { page > lastWeek ? "末" : String(page) }
+    func accessibilityTitle(page: Int) -> String { page > lastWeek ? "学期末" : "第\(page)周" }
 
     static func weekdayTitle(_ weekday: Int) -> String {
         [1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"][weekday] ?? ""

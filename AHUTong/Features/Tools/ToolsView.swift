@@ -93,7 +93,7 @@ struct ToolsView: View {
                     .accessibilityIdentifier("tools.widget-guide.sync")
                 }
                 Section("手动导入") {
-                    WidgetScheduleCopyView(appModel: appModel)
+                    ShareCodeButton(appModel: appModel, widget: true)
                 }
                 Section {
                     ShareLink(item: ScheduleWidgetSnapshotStore.sharing.diagnosticSummary
@@ -122,45 +122,4 @@ struct ToolsView: View {
         .accessibilityIdentifier("tools.widget-guide")
     }
 
-}
-
-struct WidgetScheduleCopyView: View {
-    @ObservedObject var appModel: AppModel
-    @State private var copyMessage: String?
-    @State private var isCopying = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("复制后长按桌面上的安大通课表，选择「编辑小组件」，粘贴到「课表码」。")
-            Button("复制课表码") { isCopying = true }
-                .componentButton()
-                .disabled(isCopying)
-                .accessibilityIdentifier("tools.widget-guide.copy")
-            if let copyMessage {
-                Text(copyMessage).accessibilityIdentifier("tools.widget-guide.copy-result")
-            }
-            Text("课表码包含课程名、时间和地点，请勿转发。调课后需重新导入，退出账号也会保留这份课表。清空课表码可恢复自动同步。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .task(id: isCopying) {
-            if isCopying { await copySchedule() }
-        }
-    }
-
-    @MainActor
-    private func copySchedule() async {
-        defer { isCopying = false }
-        let session = appModel.sessionState
-        let now = Date()
-        do {
-            let code = try await appModel.widgetScheduleCode(at: now)
-            guard !Task.isCancelled, appModel.sessionState == session else { return }
-            UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
-                                         options: [.localOnly: true, .expirationDate: now.addingTimeInterval(300)])
-            copyMessage = "已复制，请在 5 分钟内粘贴。"
-        } catch {
-            copyMessage = (error as? WidgetScheduleCode.ImportError)?.errorDescription ?? "读取失败，请先刷新课表。"
-        }
-    }
 }
