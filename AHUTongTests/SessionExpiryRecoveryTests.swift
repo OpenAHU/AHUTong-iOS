@@ -175,6 +175,31 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(AcademicLoginFailurePolicy.error(for: "Invalid username or password"), .credentialsRejected)
     }
 
+    func testGraduateRenewalDoesNotCallUndergraduateOrDeleteCredentialsOnOutage() async throws {
+        let secure = InMemorySecureStore()
+        let store = CampusSessionStore(secureStore: secure)
+        let credentials = CredentialStore(secureStore: secure)
+        let snapshot = CampusSessionSnapshot(user: User(name: "测试", studentID: Self.credentials.studentID,
+                                                        isPostgraduate: true), cookiesJSON: "[]")
+        try await store.save(snapshot)
+        try await credentials.save(Self.credentials)
+        let api = RustCampusCoreAPI(sessionStore: store, credentialStore: credentials,
+                                    refreshCoordinator: SessionRefreshCoordinator(),
+                                    authenticateGraduate: { _ in throw URLError(.timedOut) },
+                                    authenticate: { _, _ in throw CampusWebAuthenticationError.credentialsRejected })
+        await api.configureAcademics(postgraduate: true, graduateClient: nil)
+        do {
+            _ = try await api.schedule()
+            XCTFail("Expected simulated graduate outage")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        let saved = try await store.load()
+        let savedCredentials = try await credentials.credentials(for: Self.credentials.studentID)
+        XCTAssertEqual(saved, snapshot)
+        XCTAssertEqual(savedCredentials, Self.credentials)
+    }
+
     private func makeAPI(coordinator: SessionRefreshCoordinator = SessionRefreshCoordinator()) async throws -> (RustCampusCoreAPI, CampusSessionStore, CredentialStore, URLSession) {
         let secure = InMemorySecureStore()
         let store = CampusSessionStore(secureStore: secure)

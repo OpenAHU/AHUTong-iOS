@@ -80,6 +80,7 @@ actor RustLocalServer {
 
 protocol CampusCoreAPI: Sendable {
     func initialize(cookiesJSON: String) async throws
+    func configureAcademics(postgraduate: Bool, graduateClient: GraduateAcademicClient?) async
     func dumpCookies() async throws -> String
     func cookiesFlat() async throws -> String
     func schedule() async throws -> [Course]
@@ -102,6 +103,7 @@ protocol CampusCoreAPI: Sendable {
 }
 
 extension CampusCoreAPI {
+    func configureAcademics(postgraduate: Bool, graduateClient: GraduateAcademicClient?) async {}
     func nextSchedule() async throws -> [Course] { try await schedule() }
     func grades(studentID: String) async throws -> CampusGradeReport { try await grades() }
     func gradeProfiles() async throws -> [CampusGradeStudentProfile] { [] }
@@ -138,6 +140,9 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     private let authenticate: @MainActor @Sendable (
         CampusSessionScope, LoginCredentials
     ) async throws -> CampusWebAuthenticationResult
+    private var isPostgraduate = false
+    private var graduateClient: GraduateAcademicClient?
+    private let authenticateGraduate: @MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult
     private let gradeParser = CampusGradeParser()
     private let cardParser = CampusCardResponseParser()
     private let qrClient: CampusCardQRCodeClient
@@ -149,6 +154,9 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         sessionStore: CampusSessionStore = CampusSessionStore(),
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
+        authenticateGraduate: @escaping @MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult = {
+            try await CampusWebAuthenticationService.shared.refreshGraduate(credentials: $0)
+        },
         authenticate: @escaping @MainActor @Sendable (
             CampusSessionScope, LoginCredentials
         ) async throws -> CampusWebAuthenticationResult = { scope, credentials in
@@ -167,6 +175,12 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         self.credentialStore = credentialStore
         self.refreshCoordinator = refreshCoordinator
         self.authenticate = authenticate
+        self.authenticateGraduate = authenticateGraduate
+    }
+
+    func configureAcademics(postgraduate: Bool, graduateClient: GraduateAcademicClient?) async {
+        isPostgraduate = postgraduate
+        self.graduateClient = postgraduate ? graduateClient : nil
     }
 
     func initialize(cookiesJSON: String) async throws {
@@ -185,41 +199,58 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         String(decoding: try await request(path: "/cookies/flat"), as: UTF8.self)
     }
 
+    private func graduateRead<T: Sendable>(
+        _ query: (GraduateAcademicClient) async throws -> T
+    ) async throws -> T {
+        try await withSession(scope: .academic, retryPolicy: .safeRead) {
+            guard let graduateClient else { throw CampusCoreError.unauthorized }
+            return try await query(graduateClient)
+        }
+    }
+
     func schedule() async throws -> [Course] {
+        if isPostgraduate { return try await graduateRead { try await $0.courses(next: false) } }
         let data = try await authenticatedRequest(path: "/schedule")
         return try JSONDecoder().decode([Course].self, from: data)
     }
 
     func nextSchedule() async throws -> [Course] {
+        if isPostgraduate { return try await graduateRead { try await $0.courses(next: true) } }
         let data = try await authenticatedRequest(path: "/schedule/next")
         return try JSONDecoder().decode([Course].self, from: data)
     }
 
     func currentWeek() async throws -> Int {
+        if isPostgraduate { return try await GraduateAcademicClient.currentWeek() }
         let data = try await authenticatedRequest(path: "/schedule/current-week")
         return try TeachingWeekParser.parse(data)
     }
 
     func exams() async throws -> [CampusExam] {
+        guard !isPostgraduate else { throw CampusCoreError.campus("研究生教务暂不支持考试安排") }
         let data = try await authenticatedRequest(path: "/exam")
         return try JSONDecoder().decode([CampusExam].self, from: data)
     }
 
     func grades() async throws -> CampusGradeReport {
-        try gradeParser.parse(try await authenticatedRequest(path: "/grade"))
+        if isPostgraduate { return try await graduateRead { try await $0.grades() } }
+        return try gradeParser.parse(try await authenticatedRequest(path: "/grade"))
     }
 
     func grades(studentID: String) async throws -> CampusGradeReport {
+        if isPostgraduate { return try await grades() }
         let encoded = studentID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? studentID
         return try gradeParser.parse(try await authenticatedRequest(path: "/grade?student_id=\(encoded)"))
     }
 
     func gradeProfiles() async throws -> [CampusGradeStudentProfile] {
+        if isPostgraduate { return [] }
         let data = try await authenticatedRequest(path: "/grade/profiles")
         return try JSONDecoder().decode([CampusGradeStudentProfile].self, from: data)
     }
 
     func gradeRank(studentID: String) async throws -> CampusGradeRankInfo? {
+        if isPostgraduate { return nil }
         let encoded = studentID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? studentID
         let data = try await authenticatedRequest(path: "/grade/rank?student_id=\(encoded)")
         return try JSONDecoder().decode(CampusGradeRankInfo.self, from: data)
@@ -323,7 +354,12 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         try await refreshCoordinator.checkAccount(revision)
         let result: CampusWebAuthenticationResult
         do {
-            result = try await authenticate(scope, credentials)
+            if scope == .academic && snapshot.user.isPostgraduate {
+                result = try await authenticateGraduate(credentials)
+                guard result.graduatePortal != nil else { throw GraduatePortalError.studentRequired }
+            } else {
+                result = try await authenticate(scope, credentials)
+            }
         } catch CampusWebAuthenticationError.credentialsRejected where scope == .academic {
             try await refreshCoordinator.checkAccount(revision)
             guard (try await sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
@@ -350,10 +386,16 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
         do {
             try await initialize(cookiesJSON: cookies)
-            try await validateSession(scope: scope)
+            if scope != .academic || !expectedUser.isPostgraduate {
+                try await validateSession(scope: scope)
+            }
             let validatedCookies = try await dumpCookies()
             guard (try await sessionStore.load())?.user == expectedUser else { throw CancellationError() }
             try await sessionStore.save(CampusSessionSnapshot(user: expectedUser, cookiesJSON: validatedCookies))
+            if scope == .academic, expectedUser.isPostgraduate, let portal = result.graduatePortal {
+                isPostgraduate = true
+                graduateClient = GraduateAcademicClient(portal: portal, cookies: result.cookies)
+            }
         } catch {
             await restoreCurrentCookies()
             throw error
@@ -363,6 +405,10 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     func validateSession(scope: CampusSessionScope) async throws {
         switch scope {
         case .academic:
+            if isPostgraduate {
+                guard graduateClient != nil else { throw CampusCoreError.unauthorized }
+                return
+            }
             let data = try await request(path: "/schedule/current-week")
             _ = try TeachingWeekParser.parse(data)
         case .campusCard:
@@ -372,6 +418,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func invalidateStoredSession() async {
+        await configureAcademics(postgraduate: false, graduateClient: nil)
         if let snapshot = try? await sessionStore.load() {
             try? await credentialStore.removeCredentials(for: snapshot.user.studentID)
         }

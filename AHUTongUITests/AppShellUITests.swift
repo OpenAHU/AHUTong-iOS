@@ -193,6 +193,7 @@ final class AppShellUITests: XCTestCase {
         app.launchArguments = ["--reset-onboarding", "--demo-consent"]
         app.launch()
         XCTAssertTrue(app.staticTexts["login.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["login.graduate"].isHittable)
         XCTAssertTrue(app.buttons["login.experience"].exists)
         waitForRendering()
         capture("00-login", app: app)

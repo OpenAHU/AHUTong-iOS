@@ -1,0 +1,116 @@
+import XCTest
+@testable import AHUTong
+
+final class GraduateAcademicTests: XCTestCase {
+    private let studentURL = URL(string: "https://gmis.ahu.edu.cn/gmis5/(S(fixture))/student/default/index")!
+
+    func testLegacyUserRemainsUndergraduateWithoutHeuristic() throws {
+        let user = try JSONDecoder().decode(User.self, from: Data(#"{"name":"测试","xh":"G20261234"}"#.utf8))
+        XCTAssertFalse(user.isPostgraduate)
+    }
+
+    func testOnlyUndergraduateRejectionOffersGraduateFallback() {
+        let rejected = URL(string: "https://jw.ahu.edu.cn/student/sso/error?errorMessage=fixture")!
+        XCTAssertTrue(GraduatePortal.shouldTryAfterUndergraduate(rejected, status: 200))
+        XCTAssertFalse(GraduatePortal.shouldTryAfterUndergraduate(rejected, status: 500))
+        XCTAssertFalse(GraduatePortal.shouldTryAfterUndergraduate(URL(string: "https://one.ahu.edu.cn/cas/login")!, status: 403))
+        XCTAssertFalse(GraduatePortal.shouldTryAfterUndergraduate(URL(string: "https://jw.ahu.edu.cn/student/home")!, status: 200))
+    }
+
+    func testOnlyGraduateCallbackCanUpgradePreservingTicket() {
+        let callback = URL(string: "http://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx?ticket=fixture%2B1")!
+        XCTAssertEqual(GraduatePortal.upgradedCallback(callback)?.absoluteString,
+                       "https://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx?ticket=fixture%2B1")
+        XCTAssertNil(GraduatePortal.upgradedCallback(URL(string: "http://gmis.ahu.edu.cn.evil.test/gmis5/oauthLogin/ahdx")))
+        XCTAssertNil(GraduatePortal.upgradedCallback(URL(string: "http://gmis.ahu.edu.cn/gmis5/home/stulogin")))
+    }
+
+    func testGraduateStudentHomeRequiresTheSameProtectedSession() throws {
+        let portal = try XCTUnwrap(GraduatePortal(index: studentURL))
+        XCTAssertTrue(portal.accepts(home: URL(string: "https://gmis.ahu.edu.cn/gmis5/(S(fixture))/student/default/home")!))
+        XCTAssertFalse(portal.accepts(home: URL(string: "https://gmis.ahu.edu.cn/gmis5/(S(other))/student/default/home")!))
+        XCTAssertFalse(portal.accepts(home: URL(string: "https://gmis.ahu.edu.cn/gmis5/home/stulogin")!))
+        XCTAssertNil(GraduatePortal(index: URL(string: "https://gmis.ahu.edu.cn/gmis5/teacher/default/index")!))
+        XCTAssertNil(GraduatePortal(index: URL(string: "https://gmis.ahu.edu.cn.evil.test/gmis5/student/default/index")!))
+    }
+
+    func testScheduleReadIsScopedToTheVerifiedStudentPathAndCookies() throws {
+        let client = GraduateAcademicClient(portal: try XCTUnwrap(GraduatePortal(index: studentURL)), cookies: [
+            CampusCookie(name: "CAS", value: "fixture", domain: "one.ahu.edu.cn", path: "/", secure: true, httpOnly: true),
+            CampusCookie(name: "GMIS", value: "fixture", domain: "gmis.ahu.edu.cn", path: "/", secure: true, httpOnly: true)
+        ])
+        let request = try client.request(.schedule("term-1"))
+        XCTAssertEqual(request.url?.absoluteString, "https://gmis.ahu.edu.cn/gmis5/(S(fixture))/student/pygl/py_kbcx_ew")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "GMIS=fixture")
+        XCTAssertEqual(request.httpBody, Data("kblx=xs&termcode=term-1".utf8))
+        XCTAssertThrowsError(try client.request(.schedule("1&kblx=x")))
+    }
+
+    func testAndroidResponseFixtureIsDecoded() throws {
+        let fixture = Data(#""rINHq4ZMdQDc9mT9wcyaNkf9IFNc65gwZRqy6eIaf2E=""#.utf8)
+        let response = try GraduateResponseCodec.decode(fixture)
+        XCTAssertTrue(try GraduateAcademicParser.courses(in: response).isEmpty)
+    }
+
+    func testLoginPageIsNotAnEmptyTimetable() {
+        XCTAssertThrowsError(try GraduateResponseCodec.decode(Data("<html>登录</html>".utf8))) {
+            XCTAssertEqual($0 as? CampusCoreError, .unauthorized)
+        }
+    }
+
+    func testTermMatchesCurrentSeasonBeforeServerSelectionAndNextIsExplicit() throws {
+        let data = Data(#"[{"termcode":87,"termname":"2026-2027学年秋学期"},{"termcode":"88","termname":"2026-2027学年春学期","selected":true}]"#.utf8)
+        let now = ScheduleCalendar.campus.date(from: DateComponents(year: 2026, month: 12, day: 12))!
+        XCTAssertEqual(try GraduateAcademicParser.term(in: data, next: false, now: now), "87")
+        XCTAssertEqual(try GraduateAcademicParser.term(in: data, next: true, now: now), "88")
+    }
+
+    func testTeachingWeekUsesCalendarMondayRatherThanStaleWeekIndex() throws {
+        let date = ScheduleCalendar.campus.date(from: DateComponents(year: 2026, month: 12, day: 19))!
+        let week = try GraduateAcademicParser.week(in: Data(#"{"startDate":"2026-09-07","weeks":20,"weekIndex":1}"#.utf8), now: date)
+        XCTAssertEqual(week, 15)
+    }
+
+    func testCellsMergeOnlyAcrossAdjacentSectionsInTheSameGroup() throws {
+        let text = "<br/>研究方法[1-10周(单)] 王老师 [（江淮）教学主楼北阶208]"
+        let rows = (1...3).map { period -> [String: Any] in
+            ["jcid": period, "sjbz": period == 3 ? "下午" : "上午", "z2": text,
+             "mc": period == 1 ? "第1节<br/>(08:10-08:55)" : "第2节<br/>(09:05-09:50)"]
+        }
+        let courses = try GraduateAcademicParser.courses(in: JSONSerialization.data(withJSONObject: ["rows": rows]))
+        XCTAssertEqual(courses.map(\.duration), [2, 1])
+        XCTAssertEqual(courses.first?.weekIndexes, [1, 3, 5, 7, 9])
+        XCTAssertEqual(courses.first?.location, "主楼北阶208")
+        XCTAssertEqual(courses.first?.startMinute, 490)
+        XCTAssertEqual(courses.first?.endMinute, 590)
+    }
+
+    func testWeekListsAreNotConcatenatedAndInvalidRangesAreRejected() {
+        XCTAssertEqual(GraduateAcademicParser.weeks("1-3,6,8-10周"), [1, 2, 3, 6, 8, 9, 10])
+        XCTAssertEqual(GraduateAcademicParser.weeks("第2、4、6周"), [2, 4, 6])
+        XCTAssertEqual(GraduateAcademicParser.weeks("1-6(双)周"), [2, 4, 6])
+        XCTAssertNil(GraduateAcademicParser.weeks("10-2周"))
+        XCTAssertNil(GraduateAcademicParser.weeks("周次待定"))
+    }
+
+    func testGradeListsUsePublishedCoursesAndTermOrdinals() throws {
+        let data = Data(#"{"xwklist":[{"xxxq":1,"kcmc":"研究方法","kcxf":2.5,"cj":"优秀"}],"fxwklist":[{"xxxq":"2","kcmc":"写作","kcxf":1,"cj":90}],"pyjhxwklist":[{"kcmc":"培养计划"}]}"#.utf8)
+        let grades = try GraduateAcademicParser.grades(in: data).grades
+        XCTAssertEqual(grades.map(\.semesterName), ["第2学期", "第1学期"])
+        XCTAssertEqual(grades.map(\.score), ["90", "优秀"])
+        XCTAssertEqual(grades.map(\.courseProperty), ["非学位课", "学位课"])
+        XCTAssertEqual(grades.map(\.credit), [1, 2.5])
+    }
+
+    func testMalformedGradeListsDoNotReplaceValidCachedGrades() {
+        XCTAssertThrowsError(try GraduateAcademicParser.grades(in: Data(#"{"xwklist":[]}"#.utf8)))
+    }
+
+    func testGraduateToolsRespectExistingSlotsAndKeepCampusServices() {
+        let layout = HomeWidgetLayout(slots: ["exam", "grade", "attendance", "free_classroom", "program_completion"])
+        XCTAssertEqual(layout.available(postgraduate: false), layout)
+        XCTAssertEqual(Array(layout.available(postgraduate: true).slots.prefix(5)), [nil, "grade", "attendance", nil, nil])
+        XCTAssertFalse(ToolItem.exam.isAvailable(postgraduate: true))
+        XCTAssertTrue(ToolItem.cardBilling.isAvailable(postgraduate: true))
+    }
+}

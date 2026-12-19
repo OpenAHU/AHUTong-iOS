@@ -30,6 +30,12 @@ struct HomeWidgetLayout: Codable, Equatable, Sendable {
         case slots
     }
 
+    func available(postgraduate: Bool) -> Self {
+        guard postgraduate else { return self }
+        let hidden = Set(ToolItem.allCases.filter { !$0.isAvailable(postgraduate: true) }.map(\.homeID))
+        return Self(slots: slots.map { $0.flatMap { hidden.contains($0) ? nil : $0 } })
+    }
+
     mutating func add(_ id: String) {
         guard ToolItem.allCases.contains(where: { $0.homeID == id }), !slots.contains(id),
               let index = slots.firstIndex(where: { $0 == nil }) else { return }
@@ -664,7 +670,9 @@ struct HomeView: View {
                 .accessibilityHint("仅从首页移除，小工具页仍可使用")
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(ToolItem.allCases.filter { !layout.slots.contains($0.homeID) }) { tool in
+                    ForEach(ToolItem.allCases.filter {
+                        $0.isAvailable(postgraduate: appModel.isPostgraduate) && !layout.slots.contains($0.homeID)
+                    }) { tool in
                         Button {
                             withAnimation(editAnimation) { layout.add(tool.homeID) }
                             editFeedback += 1
@@ -694,14 +702,14 @@ struct HomeView: View {
 
     private func loadLayout() async {
         if let stored = try? await layoutStore.load() {
-            layout = stored
+            layout = stored.available(postgraduate: appModel.isPostgraduate)
             return
         }
         let defaults = UserDefaults.standard
         if defaults.integer(forKey: "home.widget-layout-version") == 2,
            let data = defaults.data(forKey: "home.widget-layout"),
            let legacy = try? JSONDecoder().decode(HomeWidgetLayout.self, from: data) {
-            layout = legacy
+            layout = legacy.available(postgraduate: appModel.isPostgraduate)
             try? await layoutStore.save(legacy)
             defaults.removeObject(forKey: "home.widget-layout")
             defaults.removeObject(forKey: "home.widget-layout-version")
