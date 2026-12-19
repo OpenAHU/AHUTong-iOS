@@ -127,6 +127,9 @@ struct ScheduleWeekToolbar: ToolbarContent {
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
             .onAppear { proxy.scrollTo(max(1, selectedWeek - leadingWeeks), anchor: .leading) }
+            .onChange(of: weekWidth) { _, _ in
+                proxy.scrollTo(max(1, selectedWeek - leadingWeeks), anchor: .leading)
+            }
             .onChange(of: selectedWeek) { _, week in
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(max(1, week - leadingWeeks), anchor: .leading) }
             }
@@ -188,7 +191,7 @@ struct ScheduleWeekGrid: View {
         GeometryReader { geometry in
             let spacing: CGFloat = 4
             let timeWidth: CGFloat = 40
-            let dayWidth = (geometry.size.width - timeWidth - spacing * 9) / 7
+            let dayWidth = max(0, (geometry.size.width - timeWidth - spacing * 9) / 7)
             let displayed = visibleCourses(courses, week: week)
             ZStack(alignment: .topLeading) {
                 grid(dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
@@ -279,7 +282,7 @@ struct ScheduleWeekGrid: View {
         let height = CGFloat(course.duration) * 48 + CGFloat(max(course.duration - 1, 0)) * spacing
         return Button { selectedCourse = course } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(course.name).androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold).lineLimit(3)
+                Text(course.name).androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold).lineLimit(3)
                 Spacer(minLength: 0)
                 Text(active ? shortLocation(course.location) : "非本周")
                     .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
@@ -325,7 +328,7 @@ struct ScheduleWeekGrid: View {
                 Button { selectedCourse = course } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(course.name)
-                            .androidScaledFont(size: 11, relativeTo: .caption2, weight: .bold)
+                            .androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold)
                             .lineLimit(group.courses.count == 1 ? 3 : cardHeight >= 70 ? 2 : 1)
                         Spacer(minLength: 0)
                         if cardHeight >= 48 {

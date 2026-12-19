@@ -296,7 +296,6 @@ struct CampusCardPanel: View {
     @StateObject private var model: CampusCardViewModel
     @State private var showsQRCode = false
     @Binding private var showsFullQRCode: Bool
-    @State private var previousBrightness: CGFloat?
     @State private var expandedHeight: CGFloat = 280
     private let demo: Bool
     private let paymentCodeRequestID: UUID?
@@ -395,27 +394,12 @@ struct CampusCardPanel: View {
             }
             .preferredColorScheme(.dark)
             .tint(.white)
-            .onAppear { updateBrightness(boost: scenePhase == .active) }
-            .onChange(of: scenePhase) { _, phase in
-                updateBrightness(boost: phase == .active)
-                if phase == .background { model.invalidateQRCode() }
-            }
-            .onDisappear { updateBrightness(boost: false) }
+            .background(PaymentScreenBrightness(active: scenePhase == .active))
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 await model.loadQRCode(demo: demo, retryFailure: true)
             }
             .retryOnReconnect { await model.recoverIfNeeded(demo: demo) }
-        }
-    }
-
-    private func updateBrightness(boost: Bool) {
-        if boost {
-            if previousBrightness == nil { previousBrightness = UIScreen.main.brightness }
-            UIScreen.main.brightness = 1
-        } else if let previousBrightness {
-            UIScreen.main.brightness = previousBrightness
-            self.previousBrightness = nil
         }
     }
 
@@ -598,4 +582,30 @@ private struct PaymentQRCode: View {
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
+}
+
+/// Follow the presenting window across displays and restore each screen on departure.
+private struct PaymentScreenBrightness: UIViewRepresentable {
+    let active: Bool
+    final class Probe: UIView {
+        private weak var boosted: UIScreen?
+        private var original: CGFloat = 0
+        var active = false { didSet { sync() } }
+        override func didMoveToWindow() { super.didMoveToWindow(); sync() }
+        override func layoutSubviews() { super.layoutSubviews(); sync() }
+
+        func sync() {
+            let screen = active ? window?.windowScene?.screen : nil
+            guard screen !== boosted else { return }
+            boosted?.brightness = original
+            boosted = screen
+            if let screen {
+                original = screen.brightness
+                screen.brightness = 1
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.active = active }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.active = false }
 }

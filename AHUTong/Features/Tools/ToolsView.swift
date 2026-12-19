@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ToolsView: View {
     @ObservedObject var appModel: AppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var searchText: String
     @Binding var searchPresented: Bool
     var onOpenSchedule: () -> Void = {}
@@ -25,7 +26,7 @@ struct ToolsView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4)
                                 .accessibilityAddTraits(.isHeader)
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 10) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 250 : 152), spacing: 12)], spacing: 10) {
                                 ForEach(tools) { tool in
                                     NavigationLink(value: tool) { ToolCard(title: tool.title) { ToolIcon(tool: tool) } }
                                         .buttonStyle(PressFeedbackStyle(cornerRadius: 18))

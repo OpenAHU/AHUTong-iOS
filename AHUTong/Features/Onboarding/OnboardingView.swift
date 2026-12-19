@@ -112,7 +112,8 @@ struct OnboardingView: View {
                 onAgree: acceptCurrent,
                 onDecline: declineCurrent
             )
-            .frame(width: 320)
+            .frame(maxWidth: 380)
+            .padding(.horizontal, 16)
         }
         .toolbar(.hidden, for: .navigationBar)
         .alert("需要你的同意", isPresented: $model.showsDeclineExplanation) {
@@ -219,7 +220,7 @@ private struct AndroidAgreementButton: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(Color.primary)
-                .frame(width: 88, height: 56)
+                .frame(minWidth: 64, idealWidth: 88, maxWidth: 104, minHeight: 48)
                 .componentSurface(16, fill: AndroidParityPalette.primaryContainer(colorScheme),
                                   tint: AndroidParityPalette.primaryContainer(colorScheme))
         }

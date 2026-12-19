@@ -289,6 +289,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var weatherModel = WeatherViewModel()
     @StateObject private var model: HomeViewModel
     @State private var layout: HomeWidgetLayout
@@ -343,14 +344,11 @@ struct HomeView: View {
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
                     ScrollView {
-                        LazyVStack(spacing: 24) {
-                            if !isEditing {
-                                overview
-                            }
+                        AdaptiveHomeContent(editing: isEditing) {
+                            overview
+                        } cards: {
                             homeWidgetLayout.id("home.payment-code")
                         }
-                        .padding(.top, isEditing ? 12 : 0)
-                        .padding(.bottom, 16)
                     }
                     .refreshable {
                         refreshAnimation += 1
@@ -431,16 +429,18 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var overview: some View {
-        atAGlance
-        if !model.todayCourses.isEmpty { todayCourseList }
-        if effectiveShowWeatherOnHome,
-           effectiveWeatherHomeMode == .detailed,
-           case let .loaded(snapshot) = weatherModel.state {
-            NavigationLink(value: ToolItem.weather) {
-                HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+        VStack(spacing: 24) {
+            atAGlance
+            if !model.todayCourses.isEmpty { todayCourseList }
+            if effectiveShowWeatherOnHome,
+               effectiveWeatherHomeMode == .detailed,
+               case let .loaded(snapshot) = weatherModel.state {
+                NavigationLink(value: ToolItem.weather) {
+                    HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.weather")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.weather")
         }
     }
 
@@ -481,9 +481,13 @@ struct HomeView: View {
                        onOpenSchedule: onOpenSchedule)
     }
 
+    @State private var cardRowWidth: CGFloat = 0
+
     private var homeWidgetLayout: some View {
         VStack(spacing: 16) {
-            HStack(alignment: .top, spacing: 16) {
+            let stack = typeSize.isAccessibilitySize || (cardRowWidth > 0 && cardRowWidth < 314)
+            let row = stack ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            row {
                 CampusCardPanel(
                     api: appModel.campusAPI, userID: userID, demo: demo,
                     paymentCodeRequestID: paymentCodeRequestID,
@@ -495,13 +499,15 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
 
                 if isEditing || layout.slots[0] != nil || layout.slots[1] != nil {
-                    VStack(spacing: 8) {
+                    let slots = stack ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
+                    slots {
                         homeSlot(index: 0, height: 66)
                         homeSlot(index: 1, height: 66)
                     }
-                    .frame(width: 132)
+                    .frame(width: stack ? nil : 132)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardRowWidth = $0 }
 
             ForEach([2, 4, 6], id: \.self) { index in
                 if isEditing || layout.slots[index] != nil || layout.slots[index + 1] != nil {
@@ -762,5 +768,33 @@ private extension Array {
 private extension Color {
     init(hex: UInt) {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+struct AdaptiveHomeContent<Overview: View, Cards: View>: View {
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var type
+    let editing: Bool
+    @ViewBuilder let overview: Overview
+    @ViewBuilder let cards: Cards
+
+    var body: some View {
+        let columns = AdaptiveHomeContentLayout.sideBySide(width: width, type: type, editing: editing)
+        let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+                             : AnyLayout(VStackLayout(spacing: 24))
+        layout {
+            if !editing { overview.frame(maxWidth: .infinity) }
+            cards.frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: columns ? 1150 : 640)
+        .frame(maxWidth: .infinity)
+        .padding(.top, editing ? 12 : columns ? 18 : 0)
+        .padding(.bottom, 16)
+    }
+}
+
+enum AdaptiveHomeContentLayout {
+    static func sideBySide(width: UserInterfaceSizeClass?, type: DynamicTypeSize, editing: Bool) -> Bool {
+        width == .regular && !type.isAccessibilitySize && !editing
     }
 }
