@@ -47,7 +47,7 @@ final class SharedScheduleModel: ObservableObject {
             let payload: ScheduleSharePayload
             if isolated {
                 guard ScheduleShareCode.extract(text) == "DEMO2026" else { throw ScheduleShareError.invalidCode }
-                payload = try ScheduleSharePayload(semester: semester, start: Date(), courses: ScheduleViewModel.demoCourses)
+                payload = try ScheduleSharePayload(semester: semester, start: Date(), courses: ScheduleViewModel.demoNextSemesterCourses)
             } else {
                 payload = try await client.fetch(text)
             }

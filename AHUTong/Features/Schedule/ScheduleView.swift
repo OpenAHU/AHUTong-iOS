@@ -382,7 +382,8 @@ struct ScheduleView: View {
             userID = "guest"
             accessMode = .authenticated
         }
-        _shared = StateObject(wrappedValue: SharedScheduleModel(store: UserScopedStore(store: appModel.scheduleStore, userID: userID)))
+        let sharedStore: any DataStore = AppRuntime.isDemoSession ? InMemoryDataStore() : appModel.scheduleStore
+        _shared = StateObject(wrappedValue: SharedScheduleModel(store: UserScopedStore(store: sharedStore, userID: userID)))
         _model = StateObject(wrappedValue: ScheduleViewModel(
             api: appModel.campusAPI,
             userID: userID,

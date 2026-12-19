@@ -126,7 +126,7 @@ struct ScheduleWidgetContent: View {
                     }.font(.caption2.bold()).lineLimit(1)
                     ForEach(item.courses.prefix(2)) { course in
                         let start = course.start(on: date)
-                        let current = item.day == today && (start ?? .distantFuture) <= date
+                        let current = item.day == today && (start ?? .distantFuture) <= date && course.end(on: date) != nil
                         HStack(spacing: 6) {
                             Capsule().fill(accent.opacity(current ? 1 : 0.4)).frame(width: 3)
                             VStack(alignment: .leading, spacing: 2) {
@@ -196,11 +196,12 @@ struct ScheduleWidgetContent: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                     if height >= 31 {
                                         Text(block.courses.count > 1 ? "\(block.courses.count)门重叠" : ScheduleTextFormatter.shortLocation(block.courses[0].location))
-                                            .font(.system(size: 9)).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.head).foregroundStyle(secondary)
+                                            .font(.system(size: 9, design: .rounded)).lineLimit(1)
+                                            .allowsTightening(true).minimumScaleFactor(0.70).truncationMode(.head).foregroundStyle(secondary)
                                     }
                                     Spacer(minLength: 0)
                                 }
-                                .padding(.horizontal, 3).padding(.vertical, height < 22 ? 0 : 2)
+                                .padding(.horizontal, 2).padding(.vertical, height < 22 ? 0 : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(0, CGFloat(block.end - block.start + 1) * row - 2), alignment: .top)
                                 .background(accent.opacity(day == today ? 0.24 : 0.13), in: RoundedRectangle(cornerRadius: 5))
@@ -230,7 +231,11 @@ struct ScheduleWidgetContent: View {
         #else
         case .expired: manual ? "请重新导入本学期的课表" : "请打开安大通，更新本学期的课表"
         #endif
-        case .sharingUnavailable: "在课表页生成分享码，粘贴到小组件。"
+        #if LOCAL_SCHEDULE
+        case .sharingUnavailable: "请打开安大通检查课表同步。"
+        #else
+        case .sharingUnavailable: "请到「课表设置 → 共享课表」生成分享码。"
+        #endif
         case .invalidImport: "分享码无效或已过期，请重新导入。"
         case .importUnavailable: "分享课表暂时无法载入，稍后重试。"
         }

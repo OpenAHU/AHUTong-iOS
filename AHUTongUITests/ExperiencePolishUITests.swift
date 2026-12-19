@@ -81,6 +81,7 @@ final class ExperiencePolishUITests: XCTestCase {
         let own = app.buttons["schedule.course.demo-1"]
         XCTAssertTrue(partner.waitForExistence(timeout: 5))
         XCTAssertTrue(own.exists)
+        capture(app, "shared-timetable")
         app.segmentedControls.buttons["对方"].tap()
         XCTAssertTrue(own.waitForNonExistence(timeout: 3))
         XCTAssertTrue(partner.exists)

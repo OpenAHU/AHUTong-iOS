@@ -23,6 +23,7 @@ final class AdaptiveHomeTests: XCTestCase {
             }
             .environment(\.horizontalSizeClass, sizeClass)
             .frame(width: width)
+            .background(Color(uiColor: .systemBackground))
             let renderer = ImageRenderer(content: home)
             let image = try XCTUnwrap(renderer.uiImage)
             XCTAssertEqual(image.size.width, width, accuracy: 1)
