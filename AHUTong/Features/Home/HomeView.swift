@@ -379,18 +379,18 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .alert("2026 年度报告", isPresented: $annualConsent) {
             Button("取消", role: .cancel) {}
-            Button("进入") { annualPresented = true }
+            Button("进入") { annualPresented = !appModel.isPostgraduate }
         } message: {
             Text("学籍、消费、课表、考试和考勤数据仅在本机统计。页面会播放音乐，请留意音量。")
         }
         .fullScreenCover(isPresented: $annualPresented) {
-            AnnualReportView(appModel: appModel, userID: userID, onOpenSchedule: onOpenSchedule)
+            AnnualReportView(appModel: appModel, userID: userID, onOpenSchedule: onOpenSchedule).id(userID)
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if AppRuntime.usesIsolatedUITestStorage {
                 annualEntry = demo && ProcessInfo.processInfo.arguments.contains("--demo-annual")
-            } else if case .authenticated = appModel.sessionState {
+            } else if case .authenticated = appModel.sessionState, !appModel.isPostgraduate {
                 annualEntry = await AnnualReportResources.shared.entryEnabled()
             } else {
                 annualEntry = false
@@ -460,7 +460,7 @@ struct HomeView: View {
     private var overviewContent: some View {
         HomeDayHeader(referenceDate: model.referenceDate, summary: model.summary,
                       refreshAnimation: refreshAnimation, onOpenSchedule: onOpenSchedule) {
-            if annualEntry {
+            if annualEntry && !appModel.isPostgraduate {
                 Button { annualConsent = true } label: {
                     Label("年度报告", systemImage: "paperplane.fill")
                         .font(.subheadline.weight(.semibold))

@@ -68,7 +68,7 @@ struct AnnualReportView: View {
         }
         .task(id: generation) { await load(generation) }
         .onChange(of: appModel.sessionState) { _, state in
-            guard case let .authenticated(user) = state, user.studentID == userID else { dismiss(); return }
+            guard case let .authenticated(user) = state, user.studentID == userID, !user.isPostgraduate else { dismiss(); return }
         }
         .onDisappear {
             if let directory = page?.directory { try? FileManager.default.removeItem(at: directory) }
@@ -127,6 +127,7 @@ struct AnnualReportView: View {
     }
 
     private func load(_ id: Int) async {
+        guard !appModel.isPostgraduate else { dismiss(); return }
         let demo = AppRuntime.isDemoSession
         if page == nil && !demo {
             let result = try? await AnnualReportResources.shared.resolve()
