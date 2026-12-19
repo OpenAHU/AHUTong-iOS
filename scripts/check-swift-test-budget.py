@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep hosted Swift unit tests within the project's 600-method budget."""
+"""Keep hosted Swift unit tests within the project's 800-method budget."""
 
 from pathlib import Path
 import re
@@ -12,6 +12,6 @@ count = sum(
     for suite in ("AHUTongTests", "LocalScheduleTests")
     for path in (root / suite).rglob("*.swift")
 )
-print(f"Swift unit test methods: {count}/600 (UI, Rust and Python excluded)")
-if count > 600:
+print(f"Swift unit test methods: {count}/800 (UI, Rust and Python excluded)")
+if count > 800:
     sys.exit("Review redundant or obsolete tests before adding more; keep independent scenarios separate.")

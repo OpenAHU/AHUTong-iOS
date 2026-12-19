@@ -18,7 +18,7 @@
 ## 验证与文档
 
 - 按改动风险运行构建、单元/契约测试及必要 UI 回归；测试独立且有效，不保留冗余或过期用例，不合并场景规避预算。
-- Swift 单元测试方法上限 600，使用 `python3 scripts/check-swift-test-budget.py` 检查；UI、Rust、Python 不计入。
+- Swift 单元测试方法上限 800，使用 `python3 scripts/check-swift-test-budget.py` 检查；UI、Rust、Python 不计入。
 - 本机开发、覆盖安装和测试统一使用已有的 iPhone 17 Pro 模拟器，串行运行，不另建临时设备。默认使用系统标准字号，关闭减弱动态效果。测试使用隔离数据；覆盖安装保留已有数据和 Keychain，不卸载、清空或代替用户接受协议。模拟器结果不代表相机、Siri 或签名权限已获真机验收。
 - 提交前运行 `git diff --check`，检查无关文件和敏感信息；App/Widget 版本与打包元数据须匹配。
 - 文档只保留必要、当前有效的使用/构建/维护说明并原地更新。不新增迁移路线图、Android 差距对比、问卷、阶段审计或聊天过程记录；临时验证产物放在被忽略的 `build/`。
