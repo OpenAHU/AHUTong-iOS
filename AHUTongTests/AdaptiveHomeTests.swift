@@ -8,7 +8,13 @@ final class AdaptiveHomeTests: XCTestCase {
         let sample = HomeCourseSummary(title: "下节课是", headline: "高等数学（下）", detail: "还有 40 分钟", focusedCourseID: "1")
         for (width, height, sizeClass, isWide) in [
             (320.0, 620.0, UserInterfaceSizeClass.compact, false),
-            (754.0, 530.0, .regular, true),
+            (466.0, 678.0, .compact, false),
+            (382.0, 644.0, .compact, false),
+            (669.0, 951.0, .regular, true),
+            (867.0, 635.0, .regular, true),
+            (951.0, 669.0, .regular, true),
+            (744.0, 1133.0, .regular, true),
+            (834.0, 1194.0, .regular, true),
             (346.0, 380.0, .compact, false)
         ] {
             let home = AdaptiveHomeContent(editing: false) {

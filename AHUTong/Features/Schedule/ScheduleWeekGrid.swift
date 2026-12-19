@@ -358,16 +358,21 @@ struct ScheduleWeekGrid: View {
     ) -> some View {
         let height = CGFloat(group.duration) * 48 + CGFloat(max(group.duration - 1, 0)) * spacing
         let cardHeight = max(1, (height - CGFloat(group.courses.count - 1)) / CGFloat(max(1, group.courses.count)))
+        let coincident = !showAllCourses && group.courses.allSatisfy {
+            $0.startPeriod == group.startPeriod && $0.duration == group.duration
+        }
+        let compact = coincident && cardHeight < 64
         return VStack(spacing: 1) {
             ForEach(group.courses) { course in
                 let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
                 Button { selectedCourse = course } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         courseTitle(course)
-                            .androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold)
-                            .lineLimit(group.courses.count == 1 ? 3 : cardHeight >= 70 ? 2 : 1)
+                            .androidScaledFont(size: compact ? 10 : min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold)
+                            .lineLimit(group.courses.count == 1 ? 3 : (cardHeight >= 70 || (compact && cardHeight >= 42)) ? 2 : 1)
+                            .minimumScaleFactor(0.82)
                         Spacer(minLength: 0)
-                        if cardHeight >= 48 {
+                        if !coincident && cardHeight >= 48 {
                             Text(showAllCourses ? ScheduleTextFormatter.weekRange(for: course) : "第\(course.startPeriod)–\(course.endPeriod)节")
                                 .androidScaledFont(size: 9, relativeTo: .caption2, weight: .bold)
                                 .lineLimit(1)
@@ -375,8 +380,10 @@ struct ScheduleWeekGrid: View {
                         }
                         if cardHeight >= 40 {
                             Text(shortLocation(course.location))
-                                .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
+                                .androidScaledFont(size: compact ? 9 : 10, relativeTo: .caption2, weight: .bold)
                                 .lineLimit(group.courses.count == 1 ? 2 : 1)
+                                .minimumScaleFactor(0.72)
+                                .truncationMode(.head)
                                 .frame(maxWidth: .infinity)
                                 .padding(2)
                                 .background(active ? Color.white.opacity(0.82) : Color(uiColor: .systemGray6), in: RoundedRectangle(cornerRadius: 6))
@@ -384,7 +391,7 @@ struct ScheduleWeekGrid: View {
                         }
                     }
                     .foregroundStyle(active ? .white : ScheduleInactiveCourseStyle.foreground(colorScheme))
-                    .padding(4)
+                    .padding(compact ? 2 : 4)
                     .frame(width: dayWidth, height: cardHeight)
                     .componentSurface(8, fill: active ? courseColor(course) : ScheduleInactiveCourseStyle.background(colorScheme),
                               tint: active ? courseColor(course) : nil)
