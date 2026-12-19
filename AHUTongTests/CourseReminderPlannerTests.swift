@@ -23,13 +23,29 @@ final class CourseReminderPlannerTests: XCTestCase {
         XCTAssertEqual(campus.component(.minute, from: request.date), 50)
     }
 
+    func testGraduateCourseTimeSurvivesCacheRoundTripAndSupersedesPeriodClock() throws {
+        let day = date(year: 2026, month: 7, day: 13, hour: 0)
+        let original = Course(weekday: 1, startWeek: 1, endWeek: 1, location: "主楼", name: "研讨课", teacher: "",
+                              duration: 1, startPeriod: 14, courseID: "test", weekIndexes: [1],
+                              startMinute: 1_280, endMinute: 1_325)
+        let course = try JSONDecoder().decode(Course.self, from: JSONEncoder().encode(original))
+        XCTAssertEqual(ScheduleCalendar.startTime(course: course, on: day), day.addingTimeInterval(1_280 * 60))
+        XCTAssertEqual(ScheduleCalendar.endTime(course: course, on: day), day.addingTimeInterval(1_325 * 60))
+    }
+
+    func testFourteenthPeriodEndsAt2215WhenCourseHasNoOverride() {
+        let calendar = ScheduleCalendar.campus
+        let day = calendar.startOfDay(for: Date())
+        XCTAssertEqual(ScheduleCalendar.endTime(period: 14, on: day), day.addingTimeInterval(1_335 * 60))
+    }
+
     func testCourseEndUsesActualFinalPeriodAcrossLunchBreak() throws {
         let calendar = ScheduleCalendar.campus
         let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 19)))
         let end = try XCTUnwrap(ScheduleCalendar.endTime(period: 6, on: day))
         XCTAssertEqual(calendar.component(.hour, from: end), 14)
         XCTAssertEqual(calendar.component(.minute, from: end), 45)
-        XCTAssertNil(ScheduleCalendar.endTime(period: 14, on: day))
+        XCTAssertNil(ScheduleCalendar.endTime(period: 15, on: day))
     }
 
     func testForegroundMaintenanceSkipsDemoSessionEvenWhenReminderPreferencePersists() {
