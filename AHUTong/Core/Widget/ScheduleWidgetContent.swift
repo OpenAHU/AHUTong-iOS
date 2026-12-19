@@ -70,27 +70,55 @@ struct ScheduleWidgetContent: View {
     let family: WidgetFamily
     let dark: Bool
     let manual: Bool
-    private var background: Color { dark ? Color(red: 0.065, green: 0.09, blue: 0.14) : Color(red: 0.96, green: 0.97, blue: 0.99) }
-    private var ink: Color { dark ? Color(red: 0.94, green: 0.96, blue: 1) : Color(red: 0.07, green: 0.12, blue: 0.21) }
-    private var secondary: Color { dark ? Color(red: 0.73, green: 0.79, blue: 0.88) : Color(red: 0.29, green: 0.35, blue: 0.45) }
-    private var accent: Color { dark ? Color(red: 0.55, green: 0.77, blue: 1) : Color(red: 0.12, green: 0.34, blue: 0.72) }
+    var tint = AndroidThemeColor.defaultValue
+    private var background: Color { dark ? Color(white: 0.08) : Color(red: 0.975, green: 0.97, blue: 0.992) }
+    private var ink: Color { dark ? .white : Color(white: 0.10) }
+    private var secondary: Color { ink.opacity(dark ? 0.76 : 0.69) }
+    private var theme: Color { AndroidThemeColor.color(for: tint) }
+    private var accent: Color {
+        let rgb = AndroidThemeColor.rgbComponents(for: tint)
+        let brightness = 0.2126 * rgb.red + 0.7152 * rgb.green + 0.0722 * rgb.blue
+        let weight = dark ? min(0.76, 0.35 / max(0.01, 1 - brightness)) : min(0.9, 0.39 / max(0.01, brightness))
+        let base = dark ? 1 - weight : 0
+        return Color(red: base + weight * rgb.red, green: base + weight * rgb.green, blue: base + weight * rgb.blue)
+    }
+
+    static let campusCardURL = URL(string: "ahutong://payment-code")!
     private var today: Int { (ScheduleCalendar.campus.component(.weekday, from: date) + 5) % 7 + 1 }
     private var large: Bool { family == .systemLarge || family == .systemExtraLarge }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                if manual {
-                    Image(systemName: "person.2.fill").foregroundStyle(accent)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                if manual && family != .systemSmall {
+                    Image(systemName: "person.2.fill").font(.caption2).foregroundStyle(accent)
                         .accessibilityLabel("分享课表")
                 }
-                Text(large ? "本周课表" : "接下来").font(.system(.subheadline, design: .rounded, weight: .bold))
-                Spacer(minLength: 1)
                 if snapshot.status == .ready || snapshot.status == .empty {
-                    Text("第\(snapshot.currentWeek)周").font(.caption2.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(accent).padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(accent.opacity(0.1), in: Capsule())
+                    Text("第\(snapshot.currentWeek)周")
+                        .font(.system(.subheadline, design: .rounded, weight: .bold)).monospacedDigit()
+                } else {
+                    Text("课表").font(.subheadline.bold())
                 }
+                Spacer(minLength: 1)
+                #if !LOCAL_SCHEDULE
+                Link(destination: Self.campusCardURL) {
+                    HStack(spacing: 4) {
+                        if family != .systemSmall { Image(systemName: "creditcard.fill") }
+                        Text("校园卡")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, family == .systemSmall ? 7 : 9)
+                    .frame(minHeight: 26)
+                    .background(theme.opacity(dark ? 0.24 : 0.13), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .layoutPriority(1)
+                .accessibilityHint("打开安大通校园卡付款码")
+                #endif
             }
             .lineLimit(1)
             .minimumScaleFactor(0.75)
@@ -115,9 +143,9 @@ struct ScheduleWidgetContent: View {
 
     private var agenda: some View {
         let days = ScheduleWidgetAgenda.make(snapshot: snapshot, date: date, limit: family == .systemSmall ? 1 : 2)
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .top, spacing: 10) {
             ForEach(days, id: \.day) { item in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
                         Text(title(item.day)).foregroundStyle(item.day == today ? accent : secondary)
                         if item.courses.count > 2 {
@@ -128,7 +156,7 @@ struct ScheduleWidgetContent: View {
                         let start = course.start(on: date)
                         let current = item.day == today && (start ?? .distantFuture) <= date && course.end(on: date) != nil
                         HStack(spacing: 6) {
-                            Capsule().fill(accent.opacity(current ? 1 : 0.4)).frame(width: 3)
+                            Capsule().fill(theme.opacity(current ? 1 : 0.48)).frame(width: 3)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(course.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                                 HStack(spacing: 4) {
@@ -204,7 +232,7 @@ struct ScheduleWidgetContent: View {
                                 .padding(.horizontal, 2).padding(.vertical, height < 22 ? 0 : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(0, CGFloat(block.end - block.start + 1) * row - 2), alignment: .top)
-                                .background(accent.opacity(day == today ? 0.24 : 0.13), in: RoundedRectangle(cornerRadius: 5))
+                                .background(theme.opacity(day == today ? 0.29 : 0.14), in: RoundedRectangle(cornerRadius: 5))
                                 .clipped()
                                 .offset(y: CGFloat(block.start - 1) * row)
                                 .accessibilityLabel(Text(blockLabel(block, day: day)))

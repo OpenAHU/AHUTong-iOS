@@ -1,3 +1,4 @@
+import WidgetKit
 import SwiftUI
 
 enum AppAppearance: String, CaseIterable {
@@ -167,6 +168,16 @@ struct RootView: View {
             }
         }
         .tint(themeTint)
+        .onChange(of: WidgetTheme(tint: themeColor, appearance: appearance.rawValue), initial: true) { _, theme in
+            guard !AppRuntime.usesIsolatedUITestStorage else { return }
+            do {
+                if try theme.publish(in: ScheduleWidgetSnapshotStore.sharedContainerURL) {
+                    WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
+                }
+            } catch {
+                AppDiagnostics.shared.report(.widgetWriteFailed, stage: .widgetPublish, error: error)
+            }
+        }
         .onChange(of: selectedTab) { previous, current in
             AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection

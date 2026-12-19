@@ -8,7 +8,11 @@ import WidgetKit
 enum ScheduleWidgetAppearance: String, AppEnum {
     case system, light, dark
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "外观"
+    #if LOCAL_SCHEDULE
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.system: "跟随系统", .light: "浅色", .dark: "深色"]
+    #else
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.system: "跟随应用", .light: "浅色", .dark: "深色"]
+    #endif
 }
 
 struct ScheduleWidgetConfiguration: WidgetConfigurationIntent {
@@ -36,6 +40,7 @@ struct ScheduleWidgetEntry: TimelineEntry {
     let snapshot: ScheduleWidgetSnapshot
     var appearance: ScheduleWidgetAppearance = .system
     var manual = false
+    var theme = WidgetTheme()
 }
 
 struct ScheduleWidgetProvider: AppIntentTimelineProvider {
@@ -46,14 +51,15 @@ struct ScheduleWidgetProvider: AppIntentTimelineProvider {
         if context.isPreview && !configuration.isManual { return ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1), appearance: configuration.appearance) }
         let now = Date()
         return ScheduleWidgetEntry(date: now, snapshot: await configuration.source().resolved(at: now),
-                                   appearance: configuration.appearance, manual: configuration.isManual)
+                                   appearance: configuration.appearance, manual: configuration.isManual, theme: .read())
     }
     func timeline(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> Timeline<ScheduleWidgetEntry> {
         let now = Date()
         let source = await configuration.source()
+        let theme = WidgetTheme.read()
         let entries = ScheduleWidgetTimeline.dates(source: source, now: now).map {
             ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0),
-                                appearance: configuration.appearance, manual: configuration.isManual)
+                                appearance: configuration.appearance, manual: configuration.isManual, theme: theme)
         }
         return Timeline(entries: entries, policy: source.status == .importUnavailable ? .after(now.addingTimeInterval(300)) : .atEnd)
     }
@@ -68,8 +74,8 @@ struct AHUTongScheduleWidgetView: View {
     let entry: ScheduleWidgetEntry
     var body: some View {
         ScheduleWidgetContent(date: entry.date, snapshot: entry.snapshot, family: family,
-                              dark: entry.appearance == .dark || (entry.appearance == .system && colorScheme == .dark),
-                              manual: entry.manual)
+                              dark: entry.appearance == .dark || (entry.appearance == .system && entry.theme.isDark(system: colorScheme)),
+                              manual: entry.manual, tint: entry.theme.tint)
     }
 }
 
