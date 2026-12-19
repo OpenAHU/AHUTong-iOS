@@ -23,6 +23,31 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         XCTAssertEqual(agenda.map(\.day), [2])
         XCTAssertEqual(agenda[0].courses.map(\.id), ["next"])
     }
+    func testAgendaFollowsCustomBellTimesAndRetainsLateClasses() throws {
+        let calendar = ScheduleCalendar.campus
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 19, hour: 21, minute: 59)))
+        var record = course("late", day: 1, start: 13, end: 14)
+        record.startMinute = 20 * 60 + 40
+        record.endMinute = 22 * 60 + 30
+        let snapshot = ScheduleWidgetSnapshot(status: .ready, currentWeek: 7, updatedAt: now, courses: [record], allCourses: [record])
+        let end = now.addingTimeInterval(31 * 60)
+        XCTAssertEqual(ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 1).first?.courses, [record])
+        XCTAssertTrue(ScheduleWidgetTimeline.dates(source: snapshot, now: now).contains(end))
+        XCTAssertTrue(ScheduleWidgetAgenda.make(snapshot: snapshot, date: end, limit: 1).isEmpty)
+    }
+
+    func testTimelineChangesWeekOnMondayAndIncludesNextWeekCourses() throws {
+        let calendar = ScheduleCalendar.campus
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 22)))
+        let monday = now.addingTimeInterval(2 * 3600)
+        let snapshot = ScheduleWidgetSnapshot(status: .empty, currentWeek: 6, updatedAt: now, courses: [],
+                                              allCourses: [course("morning", day: 1, start: 1, end: 2)])
+        let dates = ScheduleWidgetTimeline.dates(source: snapshot, now: now)
+        XCTAssertTrue(dates.contains(monday))
+        XCTAssertTrue(dates.contains(monday.addingTimeInterval(8 * 3600)))
+        XCTAssertEqual(dates, Set(dates).sorted())
+    }
+
     @MainActor
     func testRenderLightAndDarkScheduleAtWidgetSizes() throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-19T00:00:00Z"))

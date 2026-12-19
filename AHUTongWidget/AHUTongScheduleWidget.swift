@@ -51,7 +51,7 @@ struct ScheduleWidgetProvider: AppIntentTimelineProvider {
     func timeline(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> Timeline<ScheduleWidgetEntry> {
         let now = Date()
         let source = await configuration.source()
-        let entries = (0...48).compactMap { Calendar.current.date(byAdding: .minute, value: $0 * 30, to: now) }.map {
+        let entries = ScheduleWidgetTimeline.dates(source: source, now: now).map {
             ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0),
                                 appearance: configuration.appearance, manual: configuration.isManual)
         }
@@ -81,7 +81,7 @@ struct AHUTongScheduleWidget: Widget {
         }
         .configurationDisplayName("安大通课表")
         .description("查看课程与地点，支持深浅色配置")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 
