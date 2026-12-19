@@ -167,6 +167,12 @@ struct SettingsView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("settings.account-id")
+            if appModel.isPostgraduate {
+                Label("研究生教务", systemImage: "graduationcap")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
             Button {
                 if appModel.isExperienceMode {
                     if onboardingModel.consent.privacyDecision == .accepted {

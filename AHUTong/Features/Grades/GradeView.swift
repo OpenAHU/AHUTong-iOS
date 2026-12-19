@@ -176,6 +176,7 @@ struct GradeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.componentGlass) private var componentGlass
     @StateObject private var model: GradeViewModel
+    private let isPostgraduate: Bool
     @State private var query = ""
     @State private var selectedSemester = AppRuntime.isDemoSession
         ? (
@@ -187,6 +188,7 @@ struct GradeView: View {
     @State private var isSearching = false
 
     init(appModel: AppModel) {
+        isPostgraduate = appModel.isPostgraduate
         let userID = if case let .authenticated(user) = appModel.sessionState { user.studentID } else { "demo" }
         _model = StateObject(wrappedValue: GradeViewModel(api: appModel.campusAPI, userID: userID))
     }
@@ -205,7 +207,14 @@ struct GradeView: View {
                     if case let .loaded(report) = model.state {
                         if !isSearching {
                             semesterSelector(report)
-                            summary(report)
+                            if isPostgraduate {
+                                let credits = report.grades.filter { $0.semesterName == selectedSemester }
+                                    .compactMap(\.credit).reduce(0, +)
+                                metric("该学期课程学分", credits.formatted())
+                                    .padding(.horizontal, 24)
+                            } else {
+                                summary(report)
+                            }
                         }
                         gradeContent(report)
                     } else {
@@ -226,6 +235,11 @@ struct GradeView: View {
         }
         .task { await model.load(demo: AppRuntime.isDemoSession) }
         .refreshable { await model.load(demo: AppRuntime.isDemoSession) }
+        .onChange(of: model.state.value?.grades.map(\.semesterName)) { _, semesters in
+            if isPostgraduate, let semesters, !semesters.contains(selectedSemester), let first = semesters.first {
+                selectedSemester = first
+            }
+        }
         .accessibilityIdentifier("grades.screen")
     }
 
@@ -246,7 +260,8 @@ struct GradeView: View {
 
     @ViewBuilder
     private func semesterSelector(_ report: CampusGradeReport) -> some View {
-        let semesters = [Self.currentSemesterName] + report.grades.map(\.semesterName).filter { !$0.isEmpty && $0 != Self.currentSemesterName }
+        let semesters = (isPostgraduate ? [] : [Self.currentSemesterName])
+            + report.grades.map(\.semesterName).filter { !$0.isEmpty }
         let unique = semesters.reduce(into: [String]()) { values, value in if !values.contains(value) { values.append(value) } }
         let picker = Picker("选择学期", selection: $selectedSemester) {
             ForEach(unique, id: \.self) { Text(displaySemester($0)).tag($0) }
@@ -324,12 +339,13 @@ struct GradeView: View {
             Text(grade.courseName).font(.headline.bold())
             Text(
                 "成绩: \(displayScore.isEmpty ? "暂无" : displayScore)"
-                    + "    绩点: \(grade.gradePoint?.formatted() ?? "")"
+                    + (isPostgraduate ? "" : "    绩点: \(grade.gradePoint?.formatted() ?? "")")
                     + "    学分: \(grade.credit?.formatted() ?? "")"
             )
             .font(.body)
             .foregroundStyle(AndroidParityPalette.secondaryText(colorScheme))
-            Text("\(grade.courseProperty) (\(grade.courseCode))").font(.subheadline).foregroundStyle(.secondary)
+            Text(grade.courseCode.isEmpty ? grade.courseProperty : "\(grade.courseProperty) (\(grade.courseCode))")
+                .font(.subheadline).foregroundStyle(.secondary)
             if !displayDetail.isEmpty {
                 Text(displayDetail)
                     .font(.caption)

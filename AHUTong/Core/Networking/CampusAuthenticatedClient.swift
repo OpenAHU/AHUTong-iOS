@@ -213,7 +213,7 @@ enum CampusSessionExpiryDetector {
     }
 }
 
-private final class CampusRedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class CampusRedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

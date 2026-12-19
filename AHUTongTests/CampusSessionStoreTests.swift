@@ -362,6 +362,29 @@ final class CampusSessionStoreTests: XCTestCase {
         XCTAssertNotNil(restoredCredentials)
     }
 
+    @MainActor
+    func testGraduateLoginAndRestoreNeverRequireUndergraduateWeekValidation() async throws {
+        let secure = InMemorySecureStore()
+        let store = CampusSessionStore(secureStore: secure)
+        let api = CampusCoreAPIStub()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = AppModel(campusAPI: api, sessionStore: store, credentialStore: CredentialStore(secureStore: secure),
+                             refreshCoordinator: SessionRefreshCoordinator(), defaults: defaults)
+        var result = Self.webLoginResult()
+        result.graduatePortal = try XCTUnwrap(GraduatePortal(index: URL(string: "https://gmis.ahu.edu.cn/gmis5/student/default/index")!))
+        await api.expireNextValidation()
+        try await model.completeWebLogin(result)
+        XCTAssertTrue(model.isPostgraduate)
+        let snapshot = try await store.load()
+        XCTAssertEqual(snapshot?.user.isPostgraduate, true)
+        let restored = AppModel(campusAPI: api, sessionStore: store, credentialStore: CredentialStore(secureStore: secure),
+                                refreshCoordinator: SessionRefreshCoordinator(), defaults: defaults)
+        await restored.restore()
+        XCTAssertTrue(restored.isPostgraduate)
+        let count = await api.loginCount()
+        XCTAssertEqual(count, 0)
+    }
+
     private static func webLoginResult() -> CampusWebAuthenticationResult {
         CampusWebAuthenticationResult(
             credentials: LoginCredentials(studentID: "AB220001", password: "secret"),

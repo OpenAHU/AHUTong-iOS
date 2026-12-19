@@ -11,6 +11,7 @@ enum CampusSessionScope: String, Codable, Hashable, Sendable {
 struct CampusWebAuthenticationResult: Sendable {
     let credentials: LoginCredentials?
     let cookies: [CampusCookie]
+    var graduatePortal: GraduatePortal? = nil
 }
 
 @MainActor
@@ -102,6 +103,7 @@ enum CampusWebNavigationPolicy {
 
     static func isAllowed(_ url: URL, scope: CampusSessionScope) -> Bool {
         guard url.scheme?.lowercased() == "https",
+              url.port == nil || url.port == 443,
               url.user == nil,
               url.password == nil,
               let host = url.host?.lowercased() else {
@@ -109,7 +111,7 @@ enum CampusWebNavigationPolicy {
         }
         switch scope {
         case .academic:
-            return host == "one.ahu.edu.cn" || host == "jw.ahu.edu.cn"
+            return host == "one.ahu.edu.cn" || host == "jw.ahu.edu.cn" || host == GraduatePortal.host
         case .campusCard:
             return host == "adwmh.ahu.edu.cn"
         }
@@ -221,7 +223,7 @@ enum CampusWebCookiePolicy {
             switch scope {
             case .academic:
                 allowed = domain == "one.ahu.edu.cn" || domain == "jw.ahu.edu.cn"
-                    || domain == "ahu.edu.cn"
+                    || domain == GraduatePortal.host || domain == "ahu.edu.cn"
             case .campusCard:
                 allowed = domain == "adwmh.ahu.edu.cn" || domain == "ahu.edu.cn"
             }
@@ -247,13 +249,15 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     WKScriptMessageHandler {
     enum Mode {
         case visibleAcademic
+        case visibleGraduate
+        case hiddenGraduate(LoginCredentials)
         case hiddenAcademic(LoginCredentials)
         case visibleCampusCard(LoginCredentials)
         case hiddenCampusCard(LoginCredentials)
 
         var scope: CampusSessionScope {
             switch self {
-            case .visibleAcademic, .hiddenAcademic: .academic
+            case .visibleAcademic, .hiddenAcademic, .visibleGraduate, .hiddenGraduate: .academic
             case .visibleCampusCard, .hiddenCampusCard: .campusCard
             }
         }
@@ -262,12 +266,13 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
 
         var isVisible: Bool {
             switch self {
-            case .visibleAcademic, .visibleCampusCard: true
-            case .hiddenAcademic, .hiddenCampusCard: false
+            case .visibleAcademic, .visibleGraduate, .visibleCampusCard: true
+            case .hiddenAcademic, .hiddenGraduate, .hiddenCampusCard: false
             }
         }
     }
 
+    @Published private(set) var usesGraduatePortal: Bool
     @Published private(set) var errorMessage: String?
     @Published private(set) var progress = 0.0
     @Published private(set) var schoolAlertMessage: String?
@@ -287,6 +292,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private var schoolAlertCompletion: (@MainActor @Sendable () -> Void)?
     private let submittedCredentials = SubmittedCredentialsCollector()
     private var attemptedAutomation = false
+    private var upgradedGraduateCallback = false
     private var finishingSuccessfully = false
     private var completed = false
 
@@ -297,6 +303,10 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         cardLoginClient: CampusCardLoginClient = CampusCardLoginClient()
     ) {
         self.mode = mode
+        switch mode {
+        case .visibleGraduate, .hiddenGraduate: usesGraduatePortal = true
+        default: usesGraduatePortal = false
+        }
         self.captchaRecognizer = captchaRecognizer
         self.captchaClient = captchaClient
         self.cardLoginClient = cardLoginClient
@@ -329,9 +339,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         }
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
-            let entryURL = mode.scope == .academic
-                ? CampusWebNavigationPolicy.academicEntryURL
-                : CampusWebNavigationPolicy.campusCardEntryURL
+            let entryURL = mode.scope == .campusCard ? CampusWebNavigationPolicy.campusCardEntryURL
+                : (usesGraduatePortal ? GraduatePortal.entry : CampusWebNavigationPolicy.academicEntryURL)
             var request = URLRequest(
                 url: entryURL,
                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
@@ -397,6 +406,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
+        if navigationAction.targetFrame?.isMainFrame == true,
+           navigationAction.request.httpMethod == "GET",
+           upgradeGraduateCallback(navigationAction.request.url) {
+            return .cancel
+        }
         guard let url = navigationAction.request.url,
               CampusWebNavigationPolicy.isAllowed(url, scope: mode.scope) else {
             errorMessage = CampusWebAuthenticationError.blockedNavigation.localizedDescription
@@ -420,7 +434,14 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         }
         if let response = navigationResponse.response as? HTTPURLResponse,
            !(200..<400).contains(response.statusCode) {
-            errorMessage = CampusWebAuthenticationError.navigationFailed.localizedDescription
+            if navigationResponse.isForMainFrame, tryGraduatePortal(after: url, status: response.statusCode) {
+                return .cancel
+            }
+            if usesGraduatePortal, navigationResponse.isForMainFrame {
+                finish(throwing: CampusWebAuthenticationError.navigationFailed)
+            } else {
+                errorMessage = CampusWebAuthenticationError.navigationFailed.localizedDescription
+            }
             return .cancel
         }
         return .allow
@@ -429,13 +450,18 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         progress = 1
         guard !completed else { return }
-        if CampusWebNavigationPolicy.isSuccess(webView.url, scope: mode.scope) {
+        if usesGraduatePortal, let url = webView.url, url.host == GraduatePortal.host {
+            Task { await finishGraduateLogin(at: url) }
+            return
+        }
+        if let url = webView.url, tryGraduatePortal(after: url, status: 200) { return }
+        if !usesGraduatePortal && CampusWebNavigationPolicy.isSuccess(webView.url, scope: mode.scope) {
             stopCampusBindFeedback()
             Task { await finishSuccessfully() }
             return
         }
         switch mode {
-        case let .hiddenAcademic(credentials):
+        case let .hiddenAcademic(credentials), let .hiddenGraduate(credentials):
             guard CampusWebNavigationPolicy.isAcademicLoginPage(webView.url) else { return }
             if attemptedAutomation {
                 detectRejectedCredentials()
@@ -459,7 +485,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             campusLoginTask = Task { [weak self] in
                 await self?.automateCampusCardLogin(credentials)
             }
-        case .visibleAcademic:
+        case .visibleAcademic, .visibleGraduate:
             break
         }
     }
@@ -551,7 +577,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             configureCampusCardScripts()
             return
         }
-        guard case .visibleAcademic = mode else { return }
+        guard mode.scope == .academic && mode.isVisible else { return }
         let script = #"""
         (() => {
           const capture = () => {
@@ -790,7 +816,47 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         }
     }
 
-    private func finishSuccessfully() async {
+    private func upgradeGraduateCallback(_ url: URL?) -> Bool {
+        guard usesGraduatePortal, !completed, !upgradedGraduateCallback,
+              let secure = GraduatePortal.upgradedCallback(url) else { return false }
+        upgradedGraduateCallback = true
+        webView.load(URLRequest(url: secure))
+        return true
+    }
+
+    private func tryGraduatePortal(after url: URL, status: Int) -> Bool {
+        guard case .visibleAcademic = mode, !usesGraduatePortal,
+              submittedCredentials.credentials != nil,
+              GraduatePortal.shouldTryAfterUndergraduate(url, status: status) else { return false }
+        // Continue with this CAS session. A rejected password must never be resubmitted.
+        usesGraduatePortal = true
+        webView.load(URLRequest(url: GraduatePortal.entry))
+        return true
+    }
+
+    private func finishGraduateLogin(at url: URL) async {
+        guard !completed else { return }
+        guard let portal = GraduatePortal(index: url) else {
+            if url.path.lowercased() != GraduatePortal.entry.path.lowercased() {
+                finish(throwing: GraduatePortalError.studentRequired)
+            }
+            return
+        }
+        do {
+            // An unverified GMIS shell can carry a login page or an error in the home frame.
+            let evidence = try await webView.evaluateJavaScript(GraduatePortal.homeEvidenceScript) as? [String: Any]
+            guard !completed, webView.url == url else { return }
+            guard let evidence, let address = evidence["url"] as? String, let home = URL(string: address),
+                  evidence["student"] as? Bool == true, portal.accepts(home: home) else {
+                throw GraduatePortalError.studentRequired
+            }
+            await finishSuccessfully(graduatePortal: portal)
+        } catch {
+            if webView.url == url { finish(throwing: GraduatePortalError.studentRequired) }
+        }
+    }
+
+    private func finishSuccessfully(graduatePortal: GraduatePortal? = nil) async {
         guard !finishingSuccessfully, !completed else { return }
         finishingSuccessfully = true
         let credentials: LoginCredentials?
@@ -817,12 +883,15 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         }
         finish(returning: CampusWebAuthenticationResult(
             credentials: credentials,
-            cookies: cookies
+            cookies: cookies,
+            graduatePortal: graduatePortal
         ))
     }
 
     private func handleNavigationFailure(_ error: Error) {
         if (error as NSError).code == NSURLErrorCancelled { return }
+        if let urlError = error as? URLError, urlError.code == .appTransportSecurityRequiresSecureConnection,
+           upgradeGraduateCallback(urlError.failingURL) { return }
         if !mode.isVisible, let urlError = error as? URLError {
             finish(throwing: URLError(urlError.code))
         } else {
@@ -878,6 +947,10 @@ final class CampusWebAuthenticationService: CampusWebAuthenticating {
 
     func refreshAcademic(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
         try await refreshHidden(mode: .hiddenAcademic(credentials))
+    }
+
+    func refreshGraduate(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
+        try await refreshHidden(mode: .hiddenGraduate(credentials))
     }
 
     func refreshCampusCard(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
@@ -956,7 +1029,7 @@ struct CampusWebLoginScreen: View {
                         .frame(maxWidth: 180)
                 }
             }
-            .navigationTitle(title)
+            .navigationTitle(engine.usesGraduatePortal ? "研究生教务登录" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1001,6 +1074,7 @@ struct CampusWebLoginScreen: View {
                     dismiss()
                 } else {
                     onCompletion(.failure(error))
+                    if engine.usesGraduatePortal { dismiss() }
                 }
             }
         }

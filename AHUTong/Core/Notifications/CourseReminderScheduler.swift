@@ -81,7 +81,7 @@ struct CourseReminderPlanner: Sendable {
             let week = currentWeek + dayOffset / 7
             let dayOfWeek = dayOffset % 7 + 1
             return courses.filter { $0.weekday == dayOfWeek && $0.occurs(inWeek: week) }.compactMap { course in
-                guard let start = ScheduleCalendar.startTime(period: course.startPeriod, on: day, calendar: calendar),
+                guard let start = ScheduleCalendar.startTime(course: course, on: day, calendar: calendar),
                       let reminder = calendar.date(byAdding: .minute, value: -10, to: start),
                       reminder > now else { return nil }
                 return CourseReminderRequest(

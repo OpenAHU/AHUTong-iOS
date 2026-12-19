@@ -45,6 +45,7 @@ struct HomeCourseSummary: Equatable {
     }
 
     static func range(for course: Course) -> ClosedRange<Int> {
+        if let start = course.startMinute, let end = course.endMinute { return start...end }
         let start = timetable[course.startPeriod]?.lowerBound ?? 0
         let end = timetable[course.endPeriod]?.upperBound ?? start
         return start...end
@@ -54,7 +55,7 @@ struct HomeCourseSummary: Equatable {
         1: 480...525, 2: 530...575, 3: 590...635, 4: 640...685,
         5: 690...735, 6: 840...885, 7: 890...935, 8: 950...995,
         9: 1_000...1_045, 10: 1_050...1_095, 11: 1_140...1_185,
-        12: 1_190...1_235, 13: 1_240...1_285
+        12: 1_190...1_235, 13: 1_240...1_285, 14: 1_290...1_335
     ]
 
     private static func durationText(_ minutes: Int) -> String {

@@ -93,6 +93,11 @@ final class AppModel: ObservableObject {
         self.accountCacheCleaner = accountCacheCleaner
     }
 
+    var isPostgraduate: Bool {
+        if case let .authenticated(user) = sessionState { return user.isPostgraduate }
+        return false
+    }
+
     var isExperienceMode: Bool {
         if case .experience = sessionState { return true }
         return false
@@ -143,6 +148,9 @@ final class AppModel: ObservableObject {
                 sessionState = .signedOut
                 return
             }
+            guard sessionGeneration == generation else { return }
+            await campusAPI.configureAcademics(postgraduate: snapshot.user.isPostgraduate, graduateClient: nil)
+            guard sessionGeneration == generation else { return }
             do {
                 try await campusAPI.initialize(cookiesJSON: snapshot.cookiesJSON)
                 guard sessionGeneration == generation else { return }
@@ -165,7 +173,8 @@ final class AppModel: ObservableObject {
                 sessionState = .authenticated(snapshot.user)
                 // With a local timetable the next real academic request can
                 // validate on demand. Do not make startup compete with the QR.
-                guard await cachedSchedule(for: snapshot.user) == nil,
+                // A restored GMIS session is renewed on the first actual course or grade request.
+                guard !snapshot.user.isPostgraduate, await cachedSchedule(for: snapshot.user) == nil,
                       sessionGeneration == generation else { return }
                 let revision = await refreshCoordinator.revision()
                 do {
@@ -204,6 +213,7 @@ final class AppModel: ObservableObject {
         await ScheduleSync.courses.invalidate(store: scheduleStore)
         await ScheduleSync.weeks.invalidate(store: scheduleStore)
         await refreshCoordinator.accountChanged()
+        await campusAPI.configureAcademics(postgraduate: false, graduateClient: nil)
     }
 
     func completeWebLogin(_ result: CampusWebAuthenticationResult) async throws {
@@ -228,18 +238,19 @@ final class AppModel: ObservableObject {
         let merged = CampusCookieMerger.merge(existing: existingCookies, incoming: result.cookies)
         let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
         try await campusAPI.initialize(cookiesJSON: cookies)
-        do {
-            try await campusAPI.validateSession(scope: .academic)
-        } catch {
-            try? await campusAPI.initialize(cookiesJSON: "")
-            throw error
+        let graduateClient = result.graduatePortal.map { GraduateAcademicClient(portal: $0, cookies: result.cookies) }
+        // GMIS has already proved access to its protected student frame. The undergraduate
+        // teaching-week endpoint cannot validate graduate accounts.
+        if graduateClient == nil {
+            do {
+                try await campusAPI.validateSession(scope: .academic)
+            } catch {
+                try? await campusAPI.initialize(cookiesJSON: previous?.cookiesJSON ?? "")
+                throw error
+            }
         }
-        let user: User
-        if let previous, previous.user.studentID == canonicalID {
-            user = previous.user
-        } else {
-            user = User(name: canonicalID, studentID: canonicalID)
-        }
+        let user = User(name: sameAccount?.user.name ?? canonicalID, studentID: canonicalID,
+                        isPostgraduate: graduateClient != nil)
         do {
             try await credentialStore.save(normalizedCredentials)
             // Validation may rotate the school cookies; keep the resulting jar.
@@ -251,6 +262,7 @@ final class AppModel: ObservableObject {
             try? await campusAPI.initialize(cookiesJSON: "")
             throw error
         }
+        await campusAPI.configureAcademics(postgraduate: user.isPostgraduate, graduateClient: graduateClient)
         defaults.set(false, forKey: Self.experienceEnabledKey)
         reauthenticationMessage = nil
         sessionState = .authenticated(user)

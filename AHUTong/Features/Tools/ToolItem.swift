@@ -16,6 +16,10 @@ enum ToolItem: String, CaseIterable, Identifiable, Sendable {
     var homeID: String {
         self == .studyRepository ? "repository" : rawValue.replacingOccurrences(of: "-", with: "_")
     }
+    func isAvailable(postgraduate: Bool) -> Bool {
+        !postgraduate || ![.exam, .freeClassroom, .programCompletion].contains(self)
+    }
+
     var title: String { presentation.title }
     var symbol: String { presentation.symbol }
     var tint: Color { presentation.tint }
@@ -50,7 +54,13 @@ struct ToolDestination: View {
     let appModel: AppModel
 
     var body: some View {
-        content
+        Group {
+            if tool.isAvailable(postgraduate: appModel.isPostgraduate) {
+                content
+            } else {
+                ContentUnavailableView("研究生教务暂不支持此功能", systemImage: "graduationcap")
+            }
+        }
             .navigationTitle(tool.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
