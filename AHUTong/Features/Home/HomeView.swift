@@ -466,7 +466,7 @@ struct HomeView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.tint)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(.thinMaterial, in: Capsule())
+                        .componentCapsule(fill: .thinMaterial)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.annual")

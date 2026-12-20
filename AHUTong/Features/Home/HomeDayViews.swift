@@ -250,33 +250,32 @@ struct HomeWeatherCard: View {
     let configuration: WeatherHomeConfiguration
 
     var body: some View {
-        AndroidCard(radius: 20, background: AndroidParityPalette.primaryContainer(colorScheme)) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if configuration.showLocation {
-                        Text(weather.locationName).font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .bottom, spacing: 8) {
-                        if configuration.showTemperature {
-                            Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--")
-                                .font(.system(size: 32, weight: .light))
-                                .nativeNumericTransition(value: weather.temperature)
-                        }
-                        if configuration.showCondition {
-                            Text(weather.weather ?? "").font(.body)
-                        }
-                    }
-                    Text(HomeWeatherPresentation.detail(
-                        weather: weather,
-                        showsAirQuality: configuration.showAirQuality
-                    ))
-                        .font(.caption2).foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if configuration.showLocation {
+                    Text(weather.locationName).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundStyle(.orange)
+                HStack(alignment: .bottom, spacing: 8) {
+                    if configuration.showTemperature {
+                        Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--")
+                            .font(.system(size: 32, weight: .light))
+                            .nativeNumericTransition(value: weather.temperature)
+                    }
+                    if configuration.showCondition {
+                        Text(weather.weather ?? "").font(.body)
+                    }
+                }
+                Text(HomeWeatherPresentation.detail(
+                    weather: weather,
+                    showsAirQuality: configuration.showAirQuality
+                ))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .padding(16)
+            Spacer()
+            Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundStyle(.orange)
         }
+        .padding(16)
+        .componentSurface(20, fill: AndroidParityPalette.primaryContainer(colorScheme))
         .padding(.horizontal, 16)
     }
 }
