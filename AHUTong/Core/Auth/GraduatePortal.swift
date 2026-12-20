@@ -1,12 +1,18 @@
 import Foundation
 
 enum GraduatePortalError: LocalizedError, Equatable {
+    case redirectFailed
+    case service(Int)
+    case loadFailed(Int)
     case studentRequired
     case noTerm
     case timetableChanged
 
     var errorDescription: String? {
         switch self {
+        case .redirectFailed: "研究生教务跳转未完成，请重新打开研究生登录"
+        case .service(let status): "研究生登录服务暂不可用（HTTP \(status)），请稍后重试"
+        case .loadFailed(let code): "研究生登录页未能载入（\(code)），请重新尝试"
         case .studentRequired: "未能确认研究生教务身份，请确认该账号能进入学生端后重试"
         case .noTerm: "研究生教务暂未提供该学期课表"
         case .timetableChanged: "部分课程缺少有效周次或节次，请在研究生教务核对课表"
@@ -20,10 +26,23 @@ struct GraduatePortal: Sendable {
     static let entry = URL(string: "https://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx")!
     let studentRoot: URL
 
+    private enum Route: String {
+        case callback = "oauthLogin/ahdx"
+        case index = "student/default/index"
+    }
+
+    private static func matches(_ path: String, _ route: Route) -> Bool {
+        path.range(of: #"(?i)^/gmis5/(?:\(S\([A-Za-z0-9_-]{1,128}\)\)/)?\#(route.rawValue)/?$"#,
+                   options: .regularExpression) != nil
+    }
+
+    static func isCallback(_ url: URL) -> Bool {
+        trusted(url) && matches(url.path(percentEncoded: true), .callback)
+    }
+
     init?(index: URL) {
-        guard Self.trusted(index), let path = URLComponents(url: index, resolvingAgainstBaseURL: false)?.percentEncodedPath,
-              path.range(of: #"(?i)^/gmis5/(?:\(S\([A-Za-z0-9_-]{1,128}\)\)/)?student/default/index/?$"#,
-                         options: .regularExpression) != nil else { return nil }
+        let path = index.path(percentEncoded: true)
+        guard Self.trusted(index), Self.matches(path, .index) else { return nil }
         var root = URLComponents()
         root.scheme = "https"
         root.host = Self.host
@@ -41,15 +60,29 @@ struct GraduatePortal: Sendable {
         Self.trusted(home) && home.path == studentRoot.appending(path: "default/home").path
     }
 
-    // CAS advertises an HTTP service identifier. Upgrade only its GET callback, never the CAS form.
+    // Preserve the CAS service identifier and the exact query when upgrading a GMIS redirect.
     static func upgradedCallback(_ url: URL?) -> URL? {
         guard let url, url.scheme == "http", url.host?.lowercased() == host,
               url.user == nil, url.password == nil, url.port == nil || url.port == 80,
-              url.path.lowercased() == entry.path.lowercased(),
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              matches(parts.percentEncodedPath, .callback) || matches(parts.percentEncodedPath, .index) else { return nil }
         parts.scheme = "https"
         parts.port = nil
         return parts.url
+    }
+
+    // Known CAS landing pages can interpose a device or account guide after sign-in.
+    static func isCASLanding(_ url: URL) -> Bool {
+        guard url.host?.lowercased() == "one.ahu.edu.cn",
+              CampusWebNavigationPolicy.isAllowed(url, scope: .academic) else { return false }
+        switch url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
+        case "tp_tpass/h5":
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
+                $0.name == "act" && $0.value == "tpass/guide"
+            } == true
+        case "tp_tpass/tpass/guide", "tp_tpass/view", "tp_up/view", "tp_up/portal/viewhome": return true
+        default: return false
+        }
     }
 
     static func shouldTryAfterUndergraduate(_ url: URL, status: Int) -> Bool {
@@ -65,7 +98,8 @@ struct GraduatePortal: Sendable {
       for (const frame of document.querySelectorAll('iframe[src],frame[src]')) {
         const home = frame.contentDocument;
         if (!home || !/\/student\/default\/home\/?$/i.test(home.location.pathname)) continue;
-        return {url: home.URL, student: !!home.body?.innerHTML.trim() && !home.querySelector(invalid)
+        if (home.readyState === 'loading' || !home.body?.innerHTML.trim()) continue;
+        return {url: home.URL, student: !home.querySelector(invalid)
                 && !home.title.includes('错误') && !/教师端|导师端|请选择角色/.test(home.body.innerText)};
       }
       return null;

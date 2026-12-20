@@ -308,7 +308,12 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private var schoolAlertCompletion: (@MainActor @Sendable () -> Void)?
     private let submittedCredentials = SubmittedCredentialsCollector()
     private var attemptedAutomation = false
-    private var upgradedGraduateCallback = false
+    private var provisionalNavigation: WKNavigation?
+    private let replacedNavigations = NSHashTable<WKNavigation>.weakObjects()
+    private var upgradedGraduateCallbacks = Set<URL>()
+    private var resumedGraduateSSO = false
+    private var showingGraduateVerification = false
+    private var graduatePageTask: Task<Void, Never>?
     private var finishingSuccessfully = false
     private var completed = false
 
@@ -422,9 +427,9 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
+        guard !completed else { return .cancel }
         if navigationAction.targetFrame?.isMainFrame == true,
-           navigationAction.request.httpMethod == "GET",
-           upgradeGraduateCallback(navigationAction.request.url) {
+           followGraduateRedirect(navigationAction.request, in: webView) {
             return .cancel
         }
         guard let url = navigationAction.request.url,
@@ -454,7 +459,16 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
                 return .cancel
             }
             if usesGraduatePortal, navigationResponse.isForMainFrame {
-                finish(throwing: CampusWebAuthenticationError.navigationFailed)
+                if response.statusCode == 412 {
+                    if mode.isVisible {
+                        showingGraduateVerification = true
+                        errorMessage = "请在校方页面完成验证后继续"
+                        return .allow
+                    }
+                    finish(throwing: CampusWebAuthenticationError.interactionRequired)
+                } else {
+                    finish(throwing: GraduatePortalError.service(response.statusCode))
+                }
             } else {
                 errorMessage = CampusWebAuthenticationError.navigationFailed.localizedDescription
             }
@@ -464,10 +478,13 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        guard !completed, !wasReplaced(navigation) else { return }
+        provisionalNavigation = nil
         progress = 1
-        guard !completed else { return }
-        if usesGraduatePortal, let url = webView.url, url.host == GraduatePortal.host {
-            Task { await finishGraduateLogin(at: url) }
+        guard !showingGraduateVerification else { return }
+        if usesGraduatePortal, let url = webView.url, url.host?.lowercased() == GraduatePortal.host {
+            graduatePageTask?.cancel()
+            graduatePageTask = Task { [weak self] in await self?.finishGraduateLogin(at: url) }
             return
         }
         if let url = webView.url, tryGraduatePortal(after: url, status: 200) { return }
@@ -507,6 +524,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
+        guard !completed, !wasReplaced(navigation) else { return }
+        graduatePageTask?.cancel()
+        graduatePageTask = nil
+        provisionalNavigation = navigation
+        showingGraduateVerification = false
         stopCampusBindFeedback()
         progress = 0
         errorMessage = nil
@@ -517,7 +539,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         didFailProvisionalNavigation navigation: WKNavigation?,
         withError error: Error
     ) {
-        handleNavigationFailure(error)
+        handleNavigationFailure(error, navigation: navigation)
     }
 
     func webView(
@@ -525,7 +547,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         didFail navigation: WKNavigation?,
         withError error: Error
     ) {
-        handleNavigationFailure(error)
+        handleNavigationFailure(error, navigation: navigation)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -832,12 +854,37 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         }
     }
 
-    private func upgradeGraduateCallback(_ url: URL?) -> Bool {
-        guard usesGraduatePortal, !completed, !upgradedGraduateCallback,
-              let secure = GraduatePortal.upgradedCallback(url) else { return false }
-        upgradedGraduateCallback = true
-        webView.load(URLRequest(url: secure))
-        return true
+    private func wasReplaced(_ navigation: WKNavigation?) -> Bool {
+        guard let navigation else { return false }
+        return replacedNavigations.contains(navigation)
+    }
+
+    private func replaceGraduateNavigation(in browser: WKWebView, with url: URL) {
+        // Cancelling a redirect can deliver WebKit error 102 for the old load after
+        // the HTTPS load has started. Only retire that specific navigation.
+        if let previous = provisionalNavigation { replacedNavigations.add(previous) }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: mode.timeout)
+        provisionalNavigation = browser.load(request)
+        if provisionalNavigation == nil { finish(throwing: GraduatePortalError.redirectFailed) }
+    }
+
+    func followGraduateRedirect(_ request: URLRequest, in browser: WKWebView) -> Bool {
+        guard usesGraduatePortal, !completed, request.httpMethod == "GET",
+              let url = request.url else { return false }
+        if let secure = GraduatePortal.upgradedCallback(url) {
+            guard upgradedGraduateCallbacks.count < 4, upgradedGraduateCallbacks.insert(secure).inserted else {
+                finish(throwing: GraduatePortalError.redirectFailed)
+                return true
+            }
+            replaceGraduateNavigation(in: browser, with: secure)
+            return true
+        }
+        if !resumedGraduateSSO, submittedCredentials.credentials != nil, GraduatePortal.isCASLanding(url) {
+            resumedGraduateSSO = true
+            replaceGraduateNavigation(in: browser, with: GraduatePortal.entry)
+            return true
+        }
+        return false
     }
 
     private func tryGraduatePortal(after url: URL, status: Int) -> Bool {
@@ -846,30 +893,39 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
               GraduatePortal.shouldTryAfterUndergraduate(url, status: status) else { return false }
         // Continue with this CAS session. A rejected password must never be resubmitted.
         usesGraduatePortal = true
-        webView.load(URLRequest(url: GraduatePortal.entry))
+        replaceGraduateNavigation(in: webView, with: GraduatePortal.entry)
         return true
     }
 
     private func finishGraduateLogin(at url: URL) async {
-        guard !completed else { return }
-        guard let portal = GraduatePortal(index: url) else {
-            if url.path.lowercased() != GraduatePortal.entry.path.lowercased() {
-                finish(throwing: GraduatePortalError.studentRequired)
+        guard !completed, !Task.isCancelled, webView.url == url else { return }
+        if GraduatePortal.isCallback(url) {
+            // A session-bearing callback can finish before its script redirects to the student shell.
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !completed, !webView.isLoading, webView.url == url {
+                finish(throwing: GraduatePortalError.redirectFailed)
             }
             return
         }
-        do {
-            // An unverified GMIS shell can carry a login page or an error in the home frame.
-            let evidence = try await webView.evaluateJavaScript(GraduatePortal.homeEvidenceScript) as? [String: Any]
-            guard !completed, webView.url == url else { return }
-            guard let evidence, let address = evidence["url"] as? String, let home = URL(string: address),
-                  evidence["student"] as? Bool == true, portal.accepts(home: home) else {
-                throw GraduatePortalError.studentRequired
-            }
-            await finishSuccessfully(graduatePortal: portal)
-        } catch {
-            if webView.url == url { finish(throwing: GraduatePortalError.studentRequired) }
+        guard let portal = GraduatePortal(index: url) else {
+            finish(throwing: GraduatePortalError.studentRequired)
+            return
         }
+        // GMIS may attach its protected home frame after the shell's didFinish.
+        for attempt in 0...10 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(250)) }
+            guard !completed, !Task.isCancelled, webView.url == url, !webView.isLoading else { return }
+            let evidence = try? await webView.evaluateJavaScript(GraduatePortal.homeEvidenceScript) as? [String: Any]
+            guard !completed, !Task.isCancelled, webView.url == url, !webView.isLoading else { return }
+            guard let evidence else { continue }
+            if let address = evidence["url"] as? String, let home = URL(string: address),
+               evidence["student"] as? Bool == true, portal.accepts(home: home) {
+                await finishSuccessfully(graduatePortal: portal)
+                return
+            }
+            break
+        }
+        finish(throwing: GraduatePortalError.studentRequired)
     }
 
     private func finishSuccessfully(graduatePortal: GraduatePortal? = nil) async {
@@ -904,12 +960,21 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         ))
     }
 
-    private func handleNavigationFailure(_ error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
-        if let urlError = error as? URLError, urlError.code == .appTransportSecurityRequiresSecureConnection,
-           upgradeGraduateCallback(urlError.failingURL) { return }
+    private func handleNavigationFailure(_ error: Error, navigation: WKNavigation?) {
+        guard !completed, !wasReplaced(navigation) else { return }
+        if let urlError = error as? URLError {
+            if urlError.code == .cancelled { return }
+            if usesGraduatePortal, urlError.code == .timedOut {
+                finish(throwing: CampusWebAuthenticationError.timedOut)
+                return
+            }
+            if urlError.code == .appTransportSecurityRequiresSecureConnection, let url = urlError.failingURL,
+               followGraduateRedirect(URLRequest(url: url), in: webView) { return }
+        }
         if !mode.isVisible, let urlError = error as? URLError {
             finish(throwing: URLError(urlError.code))
+        } else if usesGraduatePortal {
+            finish(throwing: GraduatePortalError.loadFailed((error as NSError).code))
         } else {
             finish(throwing: CampusWebAuthenticationError.navigationFailed)
         }
@@ -949,6 +1014,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func tearDown() {
+        graduatePageTask?.cancel()
+        graduatePageTask = nil
+        provisionalNavigation = nil
+        replacedNavigations.removeAllObjects()
+        upgradedGraduateCallbacks.removeAll()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.captureHandler)

@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import AHUTong
 
 final class GraduateAcademicTests: XCTestCase {
@@ -23,6 +24,79 @@ final class GraduateAcademicTests: XCTestCase {
                        "https://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx?ticket=fixture%2B1")
         XCTAssertNil(GraduatePortal.upgradedCallback(URL(string: "http://gmis.ahu.edu.cn.evil.test/gmis5/oauthLogin/ahdx")))
         XCTAssertNil(GraduatePortal.upgradedCallback(URL(string: "http://gmis.ahu.edu.cn/gmis5/home/stulogin")))
+    }
+
+    func testSessionBearingGraduateRedirectsAreUpgradedWithoutChangingTicket() throws {
+        for path in ["(S(abc-123))/oauthLogin/ahdx", "(S(abc-123))/student/default/index", "student/default/index/"] {
+            let url = try XCTUnwrap(URL(string: "http://gmis.ahu.edu.cn/gmis5/\(path)?ticket=test%2B1%26%3D"))
+            XCTAssertEqual(GraduatePortal.upgradedCallback(url)?.absoluteString,
+                           "https://gmis.ahu.edu.cn/gmis5/\(path)?ticket=test%2B1%26%3D")
+        }
+        XCTAssertTrue(GraduatePortal.isCallback(try XCTUnwrap(URL(string: "https://gmis.ahu.edu.cn/gmis5/(S(example))/oauthLogin/ahdx"))))
+        for address in ["http://gmis.ahu.edu.cn:9000/gmis5/oauthLogin/ahdx",
+                        "http://user@gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx",
+                        "http://gmis.ahu.edu.cn/gmis5/(S(test))/teacher/default/index",
+                        "http://gmis.ahu.edu.cn/gmis5/student/default/home",
+                        "http://gmis.ahu.edu.cn/gmis5/(S(a%2Fb))/oauthLogin/ahdx",
+                        "http://one.ahu.edu.cn/cas/login"] {
+            XCTAssertNil(GraduatePortal.upgradedCallback(URL(string: address)))
+        }
+    }
+
+    func testOnlyKnownPostLoginCASRoutesCanResumeGraduateSession() throws {
+        for route in ["tp_tpass/h5?act=tpass%2Fguide", "tp_tpass/tpass/guide", "tp_up/portal/viewhome/"] {
+            XCTAssertTrue(GraduatePortal.isCASLanding(try XCTUnwrap(URL(string: "https://one.ahu.edu.cn/\(route)"))))
+        }
+        for url in ["https://one.ahu.edu.cn/cas/login", "https://one.ahu.edu.cn/tp_tpass/h5?act=other",
+                    "http://one.ahu.edu.cn/tp_up/view", "https://example.org/tp_up/view"] {
+            XCTAssertFalse(GraduatePortal.isCASLanding(try XCTUnwrap(URL(string: url))))
+        }
+    }
+
+    @MainActor
+    func testReplacedNavigationCannotTerminateGraduateSignInButCurrentFailureDoes() throws {
+        let engine = CampusWebLoginEngine(mode: .visibleGraduate)
+        defer { engine.cancel() }
+        let browser = RedirectFixtureBrowser()
+        let first = try XCTUnwrap(browser.loadHTMLString("<html></html>", baseURL: nil))
+        engine.webView(browser, didStartProvisionalNavigation: first)
+        let callback = try XCTUnwrap(URL(string: "http://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx?ticket=test%2B1"))
+        XCTAssertTrue(engine.followGraduateRedirect(URLRequest(url: callback), in: browser))
+        let second = try XCTUnwrap(browser.lastLoad)
+        let interrupted = NSError(domain: "WebKitErrorDomain", code: 102)
+        engine.webView(browser, didFailProvisionalNavigation: first, withError: interrupted)
+        XCTAssertNil(engine.errorMessage)
+        XCTAssertNotNil(engine.webView.navigationDelegate)
+        engine.webView(browser, didStartProvisionalNavigation: second)
+        let next = try XCTUnwrap(URL(string: "http://gmis.ahu.edu.cn/gmis5/(S(example))/student/default/index"))
+        XCTAssertTrue(engine.followGraduateRedirect(URLRequest(url: next), in: browser))
+        let current = try XCTUnwrap(browser.lastLoad)
+        engine.webView(browser, didStartProvisionalNavigation: current)
+        engine.webView(browser, didFail: second, withError: interrupted)
+        XCTAssertNil(engine.errorMessage)
+        XCTAssertEqual(browser.requests.map(\.httpMethod), ["GET", "GET"])
+        XCTAssertTrue(browser.requests.allSatisfy { $0.url?.scheme == "https" && $0.httpBody == nil })
+        engine.webView(browser, didFailProvisionalNavigation: current, withError: interrupted)
+        XCTAssertEqual(engine.errorMessage, GraduatePortalError.loadFailed(102).localizedDescription)
+        XCTAssertNil(engine.webView.navigationDelegate)
+    }
+
+    @MainActor
+    func testGraduateRedirectNeverResubmitsFormsOrReusesACallback() throws {
+        let browser = RedirectFixtureBrowser()
+        let engine = CampusWebLoginEngine(mode: .visibleGraduate)
+        let ordinary = CampusWebLoginEngine(mode: .visibleAcademic)
+        defer { engine.cancel(); ordinary.cancel() }
+        var callback = URLRequest(url: try XCTUnwrap(URL(string: "http://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx?ticket=fixture")))
+        XCTAssertFalse(ordinary.followGraduateRedirect(callback, in: browser))
+        callback.httpMethod = "POST"
+        XCTAssertFalse(engine.followGraduateRedirect(callback, in: browser))
+        XCTAssertTrue(browser.requests.isEmpty)
+        callback.httpMethod = "GET"
+        XCTAssertTrue(engine.followGraduateRedirect(callback, in: browser))
+        XCTAssertTrue(engine.followGraduateRedirect(callback, in: browser))
+        XCTAssertEqual(browser.requests.count, 1)
+        XCTAssertEqual(engine.errorMessage, GraduatePortalError.redirectFailed.localizedDescription)
     }
 
     func testGraduateStudentHomeRequiresTheSameProtectedSession() throws {
@@ -112,5 +186,17 @@ final class GraduateAcademicTests: XCTestCase {
         XCTAssertEqual(Array(layout.available(postgraduate: true).slots.prefix(5)), [nil, "grade", "attendance", nil, nil])
         XCTAssertFalse(ToolItem.exam.isAvailable(postgraduate: true))
         XCTAssertTrue(ToolItem.cardBilling.isAvailable(postgraduate: true))
+    }
+}
+
+@MainActor
+private final class RedirectFixtureBrowser: WKWebView {
+    private(set) var requests: [URLRequest] = []
+    private(set) var lastLoad: WKNavigation?
+
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        requests.append(request)
+        lastLoad = loadHTMLString("<html></html>", baseURL: nil)
+        return lastLoad
     }
 }
