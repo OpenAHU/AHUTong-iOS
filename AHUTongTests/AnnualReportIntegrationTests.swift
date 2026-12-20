@@ -13,9 +13,9 @@ final class AnnualReportIntegrationTests: XCTestCase {
         let value = try AnnualReportAcademicSource.terms(in: html, year: 2026)
         XCTAssertEqual(value.current, 142)
         XCTAssertEqual(value.terms.map(\.id), [142, 121])
-        let url = AnnualReportAcademicSource.tableURL(id: value.terms[1].id, current: value.current)
+        let url = AnnualReportAcademicSource.tableURL(id: value.terms[1].id)
         XCTAssertEqual(url.path, "/student/for-std/course-table/semester/121/print-data")
-        XCTAssertEqual(url.query, "semesterId=142&hasExperiment=false")
+        XCTAssertEqual(url.query, "semesterId=121&hasExperiment=false")
     }
 
     func testOriginalCampusAndBuildingReachReport() throws {
@@ -89,6 +89,95 @@ final class AnnualReportIntegrationTests: XCTestCase {
         func report(_ report: CanteenWindowReport) { XCTFail("Unexpected contribution") }
     }
 
+    private struct ExpiredAcademicFixture: CampusCoreAPI, AttendanceRemote {
+        func initialize(cookiesJSON: String) {}
+        func dumpCookies() -> String { "[]" }
+        func cookiesFlat() throws -> String { throw CampusWebError.unauthorized }
+        func currentWeek() throws -> Int { throw CampusCoreError.sessionRefreshDeferred }
+        func schedule() throws -> [Course] { throw CampusCoreError.sessionRefreshDeferred }
+        func exams() throws -> [CampusExam] { throw CampusCoreError.sessionRefreshDeferred }
+        func grades() throws -> CampusGradeReport { throw CampusCoreError.invalidResponse }
+        func cardBalance() -> Double { 0 }
+        func cardQRCode() -> String { "" }
+        func page(status: Int, page: Int) -> AttendancePage { .init(totalCount: 0, records: []) }
+    }
+
+    func testAcademicExpiryKeepsCompletedBillsAndContinuesToAttendance() async throws {
+        let api = ExpiredAcademicFixture()
+        let report = try await AnnualReportRepository(api: api, user: User(name: "测试", studentID: "U"),
+            scheduleStore: InMemoryDataStore(), store: InMemoryDataStore(), billing: Bills(fail: false),
+            attendance: api, community: GraduateFixture()).load(year: 2026, force: false, onCheckpoint: { builder in
+                XCTAssertEqual(builder.build().bill?.totalExpenseFen, 700)
+            }) { progress in
+                for stage in progress.stages where stage.state == .failed {
+                    XCTAssertFalse(stage.reason?.contains("重新登录") == true)
+                }
+            }
+        XCTAssertTrue(report.hasData)
+        XCTAssertEqual(report.bill?.totalExpenseFen, 700)
+        XCTAssertTrue(report.coverage.attendance.available)
+        XCTAssertEqual(report.missingSources.map(\.id), ["exam", "timetable"])
+        XCTAssertFalse(ReportReads.reason(CampusWebError.unauthorized).contains("登录"))
+        XCTAssertTrue(ReportReads.reason(CampusCoreError.credentialsRejected).contains("重新登录"))
+    }
+
+    func testAcademicFallbackUsesOnlyOwnVerifiedTermsAndDoesNotCachePartialYear() async throws {
+        let api = ExpiredAcademicFixture()
+        let data = InMemoryDataStore()
+        let scoped = UserScopedStore(store: data, userID: "U")
+        let monday = ScheduleCalendar.monday(containing: Date())
+        let year = ScheduleCalendar.campus.component(.year, from: monday)
+        let term = Semester.current()
+        let day = monday.formatted(Date.ISO8601FormatStyle(timeZone: ScheduleCalendar.campus.timeZone).year().month().day())
+        let courses = ["real", "shared:0", "gmis|1"].map { id in
+            Course(weekday: 1, startWeek: 1, endWeek: 1, location: "主楼", name: id, teacher: "",
+                   duration: 2, startPeriod: 1, courseID: id, weekIndexes: [1])
+        }
+        try await ScheduleShortcutStore(cache: scoped).record(courses: courses, semester: term,
+            currentWeek: 1, source: .remote, at: monday)
+        let exam = CampusExam(course: "物理", time: day + " 08:00-09:30", seatNumber: "1", location: "主楼", isFinished: true)
+        try await JSONStore<[CampusExam]>(store: scoped, key: "exams.v1").save([exam])
+        let repo = AnnualReportRepository(api: api, user: User(name: "测试", studentID: "U"),
+            scheduleStore: data, store: data, billing: Bills(fail: false), attendance: api, community: GraduateFixture())
+        let report = try await repo.load(year: year, force: false) { _ in }
+        XCTAssertEqual(report.timetable?.sessionCount, 1)
+        XCTAssertEqual(report.coverage.timetable.semesters, [term.rawValue])
+        XCTAssertEqual(report.exam?.count, 1)
+        XCTAssertTrue(report.missingSources.isEmpty)
+        let saved = try await JSONStore<AnnualReportRepository.Snapshot>(store: scoped, key: "annual.v2.\(year).default").load()
+        XCTAssertNil(saved)
+        let other = try await AnnualReportRepository(api: api, user: User(name: "他人", studentID: "B"),
+            scheduleStore: data, store: data, billing: Bills(fail: false), attendance: api, community: GraduateFixture())
+            .load(year: year, force: false) { _ in }
+        XCTAssertNil(other.timetable)
+        XCTAssertNil(other.exam)
+    }
+
+    func testSlowSharedLoginCannotHoldReportOrBeCancelledByItsDeadline() async throws {
+        let shared = Task { try await Task.sleep(for: .seconds(3)) }
+        defer { shared.cancel() }
+        let before = ContinuousClock.now
+        do {
+            try await ReportReads.limited(.milliseconds(40)) { try await shared.value }
+            XCTFail("Expected a deadline")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+            XCTAssertFalse(shared.isCancelled)
+            XCTAssertLessThan(before.duration(to: .now), .seconds(2))
+        }
+    }
+
+    func testReportDeadlineStopsRequestingMorePages() async throws {
+        try await ReportReads.$deadline.withValue(.now.advanced(by: .seconds(-1))) {
+            do {
+                try await ReportReads.retry { XCTFail("The report is no longer waiting") }
+                XCTFail("Expected a deadline")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .timedOut)
+            }
+        }
+    }
+
     func testGraduateCardOnlyReportSkipsUndergraduateServices() async throws {
         let fixture = GraduateFixture()
         let report = try await AnnualReportRepository(
@@ -121,8 +210,8 @@ final class AnnualReportIntegrationTests: XCTestCase {
                    duration: 2, startPeriod: 1, courseID: id, weekIndexes: [1, 18, 19],
                    startMinute: 490, endMinute: 590)
         }
-        let table = try XCTUnwrap(AnnualReportRepository.graduateTerm(semester, first: monday,
-            courses: [course("gmis|a"), course("shared:0"), course("other")], year: 2026))
+        let table = try XCTUnwrap(AnnualReportRepository.personalTerm(semester, first: monday,
+            courses: [course("gmis|a"), course("shared:0"), course("other")], year: 2026, postgraduate: true))
         XCTAssertEqual(table.activities.count, 1)
         XCTAssertEqual(table.activities.first?.startTime, "08:10")
         XCTAssertEqual(table.activities.first?.weekIndexes, [19])
@@ -199,17 +288,29 @@ final class AnnualReportIntegrationTests: XCTestCase {
         let entry = directory.appending(path: "index.html")
         let html = """
         <script>
-        window.AHU_REPORT = {render: function(encoded) {
-          if(JSON.parse(atob(encoded)).schemaVersion === 2) AHU_NATIVE.postEvent('{"type":"refresh"}');
-        }};
+        window.AHU_REPORT = {
+          setProgress: function(progress) { window.stages = progress.stages; },
+          render: function(encoded) {
+            const report = JSON.parse(atob(encoded));
+            if (report.schemaVersion === 2 && stages[0].state === 'done' &&
+                stages[1].state === 'failed' && stages[2].state === 'failed' &&
+                stages[3].state === 'failed') AHU_NATIVE.postEvent('{"type":"refresh"}');
+          }
+        };
         AHU_NATIVE.postEvent('{"type":"ready"}');
         </script>
         """
         try Data(html.utf8).write(to: entry)
-        let encoded = try JSONEncoder().encode(AnnualReportBuilder(year: 2026).build()).base64EncodedString()
+        var builder = AnnualReportBuilder(year: 2026)
+        builder.markCardAvailable()
+        let partial = builder.build()
+        var progress = ReportProgress()
+        progress.stages[1].state = .running
+        progress.finish(with: partial)
+        let encoded = try JSONEncoder().encode(partial).base64EncodedString()
         var success = false
         var failed = false
-        let view = AnnualReportWebView(page: .init(year: 2026, entry: entry, directory: directory), progress: .init(),
+        let view = AnnualReportWebView(page: .init(year: 2026, entry: entry, directory: directory), progress: progress,
             encoded: encoded, generation: 1, active: true, onEvent: { success = $0.type == .refresh }, onFailure: { failed = true })
         let host = UIHostingController(rootView: view)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

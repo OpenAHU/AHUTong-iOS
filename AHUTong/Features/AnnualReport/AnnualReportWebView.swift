@@ -193,18 +193,22 @@ struct AnnualReportWebView: UIViewRepresentable {
 
         func update(force: Bool = false) {
             guard ready, let web, parent.active else { return }
-            if let encoded = parent.encoded {
+            if parent.encoded != nil {
                 guard rendered != parent.generation else { return }
+            } else if !force && lastProgress == parent.progress { return }
+            guard let data = try? JSONEncoder().encode(parent.progress),
+                  let value = try? JSONSerialization.jsonObject(with: data) else { fail(); return }
+            lastProgress = parent.progress
+            var script = "window.AHU_REPORT.setProgress?.(progress)"
+            var arguments: [String: Any] = ["progress": value]
+            if let encoded = parent.encoded {
+                // H5 marks every non-failed row complete on render. Deliver the final source states first.
                 rendered = parent.generation
-                web.callAsyncJavaScript("window.AHU_REPORT.render(payload)", arguments: ["payload": encoded], in: nil, in: .page) { [weak self] result in
-                    if case .failure = result { self?.fail() }
-                }
-            } else if force || lastProgress != parent.progress {
-                lastProgress = parent.progress
-                guard let data = try? JSONEncoder().encode(parent.progress),
-                      let value = try? JSONSerialization.jsonObject(with: data) else { return }
-                web.callAsyncJavaScript("window.AHU_REPORT.setProgress?.(progress)", arguments: ["progress": value],
-                                        in: nil, in: .page, completionHandler: nil)
+                script += "; window.AHU_REPORT.render(payload)"
+                arguments["payload"] = encoded
+            }
+            web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self] result in
+                if case .failure = result { self?.fail() }
             }
         }
     }

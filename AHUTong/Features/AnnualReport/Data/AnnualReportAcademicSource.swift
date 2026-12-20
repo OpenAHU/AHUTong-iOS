@@ -108,9 +108,9 @@ struct AnnualReportAcademicSource: Sendable {
         return (id, terms.values.sorted { $0.name > $1.name })
     }
 
-    static func tableURL(id: Int, current: Int) -> URL {
+    static func tableURL(id: Int) -> URL {
         URL(string: "https://jw.ahu.edu.cn/student/for-std/course-table/semester/\(id)/print-data")!
-            .appending(queryItems: [.init(name: "semesterId", value: String(current)), .init(name: "hasExperiment", value: "false")])
+            .appending(queryItems: [.init(name: "semesterId", value: String(id)), .init(name: "hasExperiment", value: "false")])
     }
 
     static func table(_ data: Data, term: Term) throws -> Builder.TimetableSemester {
@@ -138,18 +138,27 @@ struct AnnualReportAcademicSource: Sendable {
         return .init(id: term.name, week1Monday: term.start, activities: activities)
     }
 
-    func timetable(year: Int, progress: (Int, Int) async -> Void) async throws -> [Builder.TimetableSemester] {
-        let directory = try Self.terms(in: await html("course-table"), year: year)
+    func timetable(year: Int, progress: (Int, Int) async -> Void) async throws -> (tables: [Builder.TimetableSemester], complete: Bool) {
+        let html = try await ReportReads.limited(.seconds(8)) { try await self.html("course-table") }
+        let directory = try Self.terms(in: html, year: year)
         var tables = [Builder.TimetableSemester]()
+        var failure: Error?
         await progress(0, directory.terms.count)
-        for term in directory.terms {
+        for (index, term) in directory.terms.enumerated() {
             try Task.checkCancellation()
-            let url = Self.tableURL(id: term.id, current: directory.current)
-            let data = try await ReportReads.retry { try await client.data(url: url) }
-            tables.append(try Self.table(data, term: term))
-            await progress(tables.count, directory.terms.count)
+            let url = Self.tableURL(id: term.id)
+            do {
+                let data = try await ReportReads.retry { try await client.data(url: url) }
+                tables.append(try Self.table(data, term: term))
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                failure = error
+            }
+            await progress(index + 1, directory.terms.count)
         }
-        return tables
+        if tables.isEmpty, let failure { throw failure }
+        return (tables, failure == nil)
     }
 
     func primaryExams(id: String) async throws -> [CampusExam] {

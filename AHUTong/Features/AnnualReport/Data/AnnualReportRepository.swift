@@ -20,7 +20,40 @@ enum ReportDates {
 }
 
 enum ReportReads {
-    static func retry<T>(_ fetch: () async throws -> T) async throws -> T {
+    // Share a single budget across all pages, including retries and session recovery.
+    @TaskLocal static var deadline: ContinuousClock.Instant?
+
+    // A shared login can outlive the report. Stop waiting without cancelling another screen's login.
+    static func limited<T: Sendable>(_ limit: Duration, _ fetch: @escaping @Sendable () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let end = ContinuousClock.now.advanced(by: limit)
+        let cutoff = min(deadline ?? end, end)
+        guard cutoff > .now else { throw URLError(.timedOut) }
+        let (stream, result) = AsyncThrowingStream<T, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let read = Task {
+            do {
+                try Task.checkCancellation()
+                result.yield(try await fetch())
+                result.finish()
+            } catch { result.finish(throwing: error) }
+        }
+        let timer = Task {
+            try await Task.sleep(until: cutoff, clock: .continuous)
+            result.finish(throwing: URLError(.timedOut))
+        }
+        defer { read.cancel(); timer.cancel() }
+        var iterator = stream.makeAsyncIterator()
+        guard let value = try await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return value
+    }
+
+    static func retry<T: Sendable>(within limit: Duration = .seconds(10),
+                                   _ fetch: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await limited(limit) { try await attempt(fetch) }
+    }
+
+    private static func attempt<T>(_ fetch: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         do { return try await fetch() }
         catch {
@@ -38,10 +71,11 @@ enum ReportReads {
 
     static func reason(_ error: Error) -> String {
         switch error {
-        case CampusCoreError.unauthorized, CampusCoreError.credentialsRejected, CampusCoreError.credentialsUnavailable,
-             CampusWebError.unauthorized, YCardReadOnlyError.credentialsUnavailable: "登录已过期，请重新登录"
+        case CampusCoreError.credentialsRejected, CampusCoreError.credentialsUnavailable: "请重新登录校园账号"
+        case CampusCoreError.unauthorized, CampusWebError.unauthorized, CampusCoreError.sessionRefreshDeferred,
+             YCardReadOnlyError.credentialsUnavailable: "服务暂未连接，可稍后重试"
+        case let error as URLError where error.code == .timedOut: "请求超时，可稍后重试"
         case is URLError: "网络连接失败"
-        case CampusCoreError.sessionRefreshDeferred: "会话暂未恢复，请稍后重试"
         default: "暂时无法获取"
         }
     }
@@ -63,6 +97,19 @@ struct ReportProgress: Encodable, Sendable, Equatable {
 
     init(postgraduate: Bool = false) {
         if postgraduate { stages.removeAll { $0.id == "exam" } }
+    }
+
+    mutating func finish(with report: AnnualReportPayload) {
+        let missing = Set(report.missingSources.map(\.id))
+        for index in stages.indices {
+            if missing.contains(stages[index].id) {
+                stages[index].state = .failed
+                if stages[index].reason == nil { stages[index].reason = "本次未统计" }
+            } else {
+                stages[index].state = .done
+                stages[index].reason = nil
+            }
+        }
     }
 }
 
@@ -100,16 +147,20 @@ struct AnnualReportRepository: Sendable {
         }
     }
 
-    func load(year: Int, force: Bool, onProgress: @Sendable (ReportProgress) async -> Void) async throws -> AnnualReportPayload {
+    func load(year: Int, force: Bool, onCheckpoint: @Sendable (Builder) async -> Void = { _ in },
+              onProgress: @Sendable (ReportProgress) async -> Void) async throws -> AnnualReportPayload {
         try await DiagnosticLog.$suppressNetworkCapture.withValue(true) {
-            try await collect(year: year, force: force, onProgress: onProgress)
+            try await ReportReads.$deadline.withValue(.now.advanced(by: .seconds(90))) {
+                try await collect(year: year, force: force, onCheckpoint: onCheckpoint, onProgress: onProgress)
+            }
         }
     }
 
-    private func collect(year: Int, force: Bool, onProgress: @Sendable (ReportProgress) async -> Void) async throws -> AnnualReportPayload {
+    private func collect(year: Int, force: Bool, onCheckpoint: @Sendable (Builder) async -> Void,
+                         onProgress: @Sendable (ReportProgress) async -> Void) async throws -> AnnualReportPayload {
         let revision = await SessionRefreshCoordinator.shared.revision()
         let today = Date()
-        let profiles = user.isPostgraduate ? nil : try? await ReportReads.retry { try await api.gradeProfiles() }
+        let profiles = user.isPostgraduate ? nil : try? await ReportReads.retry(within: .seconds(5)) { try await api.gradeProfiles() }
         try Task.checkCancellation()
         let primary = profiles?.first
         let cache = UserScopedStore(store: store, userID: user.studentID)
@@ -121,6 +172,7 @@ struct AnnualReportRepository: Sendable {
         }
 
         var builder = Builder(year: year, today: today, postgraduate: user.isPostgraduate)
+        var complete = true
         var progress = ReportProgress(postgraduate: user.isPostgraduate)
         func update(_ source: ReportEvent.Source, _ state: ReportProgress.State, done: Int? = nil, total: Int? = nil, reason: String? = nil) async {
             guard let index = progress.stages.firstIndex(where: { $0.id == source.rawValue }) else { return }
@@ -131,7 +183,7 @@ struct AnnualReportRepository: Sendable {
             await onProgress(progress)
         }
         if !user.isPostgraduate {
-            let facts = try? await academic.facts(profile: primary)
+            let facts = try? await ReportReads.limited(.seconds(4)) { try await academic.facts(profile: primary) }
             builder.setPersona(facts ?? primary.map {
                 .init(major: nil, department: $0.department, campus: nil, birthDate: nil, admissionDate: nil, highSchool: nil)
             })
@@ -140,8 +192,11 @@ struct AnnualReportRepository: Sendable {
         await update(.card, .running, done: 0)
         do {
             try await Self.readBills(billing, year: year, into: &builder) { await update(.card, .running, done: $0) }
-            builder.setWindowMap(try? await community.windowNames())
+            builder.setWindowMap(try? await ReportReads.limited(.seconds(3)) { try await community.windowNames() })
+            try Task.checkCancellation()
+            try await SessionRefreshCoordinator.shared.checkAccount(revision)
             await update(.card, .done)
+            await onCheckpoint(builder)
         } catch {
             try Task.checkCancellation()
             await update(.card, .failed, reason: ReportReads.reason(error))
@@ -151,14 +206,27 @@ struct AnnualReportRepository: Sendable {
         do {
             let tables: [Builder.TimetableSemester]
             if user.isPostgraduate {
-                tables = try await graduateTimetable(year: year, today: today, force: force)
+                tables = try await personalTimetable(year: year, today: today, force: force)
             } else {
-                tables = try await academic.timetable(year: year) {
-                    await update(.timetable, .running, done: $0, total: $1)
+                do {
+                    let result = try await academic.timetable(year: year) {
+                        await update(.timetable, .running, done: $0, total: $1)
+                    }
+                    tables = result.tables
+                    complete = result.complete
+                } catch {
+                    try Task.checkCancellation()
+                    try await SessionRefreshCoordinator.shared.checkAccount(revision)
+                    // Use the same personal schedule and week anchor as Home. Never mix shared courses into a report.
+                    complete = false
+                    tables = try await personalTimetable(year: year, today: today, force: false)
                 }
             }
+            try Task.checkCancellation()
+            try await SessionRefreshCoordinator.shared.checkAccount(revision)
             builder.setTimetable(tables)
-            await update(.timetable, .done)
+            await update(.timetable, .done, done: tables.count, total: tables.count)
+            await onCheckpoint(builder)
         } catch {
             try Task.checkCancellation()
             await update(.timetable, .failed, reason: ReportReads.reason(error))
@@ -173,11 +241,27 @@ struct AnnualReportRepository: Sendable {
                 } else {
                     exams = try await ReportReads.retry { try await api.exams() }
                 }
+                try Task.checkCancellation()
+                try await SessionRefreshCoordinator.shared.checkAccount(revision)
                 builder.setExams(exams.map(Self.exam))
                 await update(.exam, .done)
+                await onCheckpoint(builder)
             } catch {
                 try Task.checkCancellation()
-                await update(.exam, .failed, reason: ReportReads.reason(error))
+                try await SessionRefreshCoordinator.shared.checkAccount(revision)
+                let stored = JSONStore<[CampusExam]>(store: cache, key: "exams.v1")
+                if let profiles, profiles.count <= 1, let cached = try? await stored.load(),
+                   cached.contains(where: { exam in
+                       guard let date = ExamTimeRange(exam.time)?.startsAt else { return false }
+                       return ScheduleCalendar.campus.component(.year, from: date) == year
+                   }) {
+                    complete = false
+                    builder.setExams(cached.map(Self.exam))
+                    await update(.exam, .done)
+                    await onCheckpoint(builder)
+                } else {
+                    await update(.exam, .failed, reason: ReportReads.reason(error))
+                }
             }
             try await SessionRefreshCoordinator.shared.checkAccount(revision)
         }
@@ -193,7 +277,7 @@ struct AnnualReportRepository: Sendable {
         try Task.checkCancellation()
         try await SessionRefreshCoordinator.shared.checkAccount(revision)
         let report = builder.build()
-        if report.missingSources.isEmpty {
+        if complete && report.missingSources.isEmpty {
             try? await snapshot.save(Snapshot(date: today, report: report))
         }
         return report
@@ -204,7 +288,7 @@ struct AnnualReportRepository: Sendable {
         let range = CardBillRange(from: "\(year)-01-01 00:00:00", to: "\(year)-12-31 23:59:59")
         var seen = Set<String>()
         for page in 1...60 {
-            let result = try await ReportReads.retry { try await remote.page(page, size: 100, range: range, type: nil) }
+            let result = try await ReportReads.retry(within: .seconds(20)) { try await remote.page(page, size: 100, range: range, type: nil) }
             guard let records = result.records else { throw CampusWebError.invalidResponse }
             for row in records where seen.insert(row.orderId).inserted {
                 if let value = card(row) { builder.addCardRecord(value) }

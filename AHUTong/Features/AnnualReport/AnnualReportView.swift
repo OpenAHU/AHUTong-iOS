@@ -16,6 +16,8 @@ struct AnnualReportView: View {
     @State private var fallback = false
     @State private var generation = 0
     @State private var progress = ReportProgress()
+    @State private var checkpoint: AnnualReportBuilder?
+    @State private var offerPartial = false
     @State private var payload: AnnualReportPayload?
     @State private var encoded: String?
     @State private var error: String?
@@ -60,6 +62,21 @@ struct AnnualReportView: View {
                     }
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if offerPartial, let checkpoint, payload == nil, error == nil {
+                    Button("先看已有数据") {
+                        guard appModel.sessionState == .authenticated(user) else { dismiss(); return }
+                        do { try show(checkpoint.build()) }
+                        catch { self.error = "无法完成统计，请稍后重试" }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .padding(.trailing, 16)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("annual.show-partial")
+                }
+            }
             .navigationTitle("\(String(page?.year ?? 2026)) 年度报告")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -74,7 +91,14 @@ struct AnnualReportView: View {
             }
             .navigationDestination(item: $tool) { ToolDestination(tool: $0, appModel: appModel) }
         }
-        .task(id: generation) { await load(generation) }
+        .task(id: payload == nil ? generation : nil) {
+            if payload == nil { await load(generation) }
+        }
+        .task(id: checkpoint != nil && payload == nil) {
+            guard checkpoint != nil, payload == nil else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !Task.isCancelled { offerPartial = true }
+        }
         .onChange(of: appModel.sessionState) { _, state in
             if state != .authenticated(user) { dismiss() }
         }
@@ -113,6 +137,8 @@ struct AnnualReportView: View {
 
     private func refresh() {
         fallback = false
+        checkpoint = nil
+        offerPartial = false
         payload = nil
         encoded = nil
         error = nil
@@ -156,11 +182,21 @@ struct AnnualReportView: View {
         }
     }
 
+    private func show(_ report: AnnualReportPayload) throws {
+        let data = try JSONEncoder().encode(report)
+        progress.finish(with: report)
+        checkpoint = nil
+        offerPartial = false
+        payload = report
+        if !report.hasData { fallback = true }
+        encoded = data.base64EncodedString()
+    }
+
     private func load(_ id: Int) async {
         guard appModel.sessionState == .authenticated(user) else { dismiss(); return }
         progress = ReportProgress(postgraduate: user.isPostgraduate)
         #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
-        let localReport = preview?.report() ?? (AppRuntime.isDemoSession ? Self.example(postgraduate: user.isPostgraduate) : nil)
+        let localReport = preview?.report() ?? (AppRuntime.isDemoSession ? Self.exampleBuilder(postgraduate: user.isPostgraduate).build() : nil)
         let loadPage = preview.map { $0.online && !AppRuntime.usesIsolatedUITestStorage } ?? !AppRuntime.isDemoSession
         #else
         let localReport: AnnualReportPayload? = nil
@@ -179,36 +215,46 @@ struct AnnualReportView: View {
         do {
             let report: AnnualReportPayload
             if let localReport {
+                #if DEBUG
+                if AppRuntime.usesIsolatedUITestStorage && ProcessInfo.processInfo.arguments.contains("--demo-annual-slow") {
+                    checkpoint = Self.exampleBuilder(postgraduate: user.isPostgraduate, cardOnly: true)
+                    try await Task.sleep(for: .seconds(30))
+                }
+                #endif
                 report = localReport
             } else {
                 let repository = AnnualReportRepository(api: appModel.campusAPI, user: user, scheduleStore: appModel.scheduleStore)
-                report = try await repository.load(year: page?.year ?? 2026, force: id > 0) { value in
-                    await MainActor.run { if id == generation { progress = value } }
+                report = try await repository.load(year: page?.year ?? 2026, force: id > 0, onCheckpoint: { value in
+                    await MainActor.run {
+                        if id == generation, !Task.isCancelled, payload == nil,
+                           appModel.sessionState == .authenticated(user) { checkpoint = value }
+                    }
+                }) { value in
+                    await MainActor.run { if id == generation, payload == nil { progress = value } }
                 }
             }
             try Task.checkCancellation()
-            guard id == generation, appModel.sessionState == .authenticated(user) else { return }
-            payload = report
-            if !report.hasData { fallback = true }
-            encoded = try JSONEncoder().encode(report).base64EncodedString()
+            guard id == generation, payload == nil, appModel.sessionState == .authenticated(user) else { return }
+            try show(report)
         } catch {
-            if id == generation && !Task.isCancelled { self.error = "无法完成统计，请稍后重试" }
+            if id == generation && !Task.isCancelled && payload == nil { self.error = "无法完成统计，请稍后重试" }
         }
     }
 
-    private static func example(postgraduate: Bool) -> AnnualReportPayload {
+    private static func exampleBuilder(postgraduate: Bool, cardOnly: Bool = false) -> AnnualReportBuilder {
         var builder = AnnualReportBuilder(year: 2026, postgraduate: postgraduate)
         builder.markCardAvailable()
         if let date = ReportDates.timestamp("2026-03-02 11:53:00") {
             builder.addCardRecord(.init(time: date, amountFen: 1250, kind: .meal, balanceAfterFen: 8000,
                                         terminal: "demo", canteen: "榴园食堂", location: "榴园一楼", name: "榴园食堂"))
         }
+        if cardOnly { return builder }
         if !postgraduate {
             builder.setExams([])
             builder.setTimetable([])
         }
         builder.setAttendance([])
-        return builder.build()
+        return builder
     }
 }
 

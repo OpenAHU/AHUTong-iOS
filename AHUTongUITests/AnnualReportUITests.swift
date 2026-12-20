@@ -19,6 +19,24 @@ final class AnnualReportUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 4))
     }
 
+    func testSlowAcademicServiceLetsStudentOpenCompletedBills() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-session", "--demo-consent", "--demo-annual", "--demo-annual-slow"]
+        app.launch()
+        let entry = app.buttons["home.annual"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        entry.tap()
+        app.alerts.firstMatch.buttons["进入"].tap()
+        let early = app.buttons["annual.show-partial"]
+        XCTAssertTrue(early.waitForExistence(timeout: 10))
+        early.tap()
+        XCTAssertTrue(app.staticTexts["全年支出"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["暂未获取"].exists)
+        XCTAssertFalse(early.exists)
+        app.buttons["annual.close"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+    }
+
     func testHomeEntryRequiresConsentAndSupportsClosingSummary() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo-session", "--demo-consent", "--demo-annual"]

@@ -1,7 +1,7 @@
 import Foundation
 
 extension AnnualReportRepository {
-    func graduateTimetable(year: Int, today: Date, force: Bool) async throws -> [Builder.TimetableSemester] {
+    func personalTimetable(year: Int, today: Date, force: Bool) async throws -> [Builder.TimetableSemester] {
         let current = Semester.current(date: today)
         let repository = ScheduleRepository(remote: RustScheduleRemoteDataSource(api: api), cache: scheduleCache)
         var result = [Builder.TimetableSemester]()
@@ -28,7 +28,7 @@ extension AnnualReportRepository {
                 }
             }
             guard let first, first <= today else { continue }
-            if let table = Self.graduateTerm(term, first: first, courses: courses, year: year) {
+            if let table = Self.personalTerm(term, first: first, courses: courses, year: year, postgraduate: user.isPostgraduate) {
                 result.append(table)
             }
         }
@@ -36,13 +36,14 @@ extension AnnualReportRepository {
         return result
     }
 
-    static func graduateTerm(_ term: Semester, first: Date, courses: [Course], year: Int) -> Builder.TimetableSemester? {
+    static func personalTerm(_ term: Semester, first: Date, courses: [Course], year: Int, postgraduate: Bool) -> Builder.TimetableSemester? {
         let calendar = ScheduleCalendar.campus
         let activities = courses.compactMap { course -> Builder.TimetableActivity? in
-            guard course.courseID.hasPrefix("gmis|"), (1...20).contains(course.startPeriod),
+            guard !course.isShared, course.courseID.hasPrefix("gmis|") == postgraduate, (1...20).contains(course.startPeriod),
                   (1...20).contains(course.duration), (1...7).contains(course.weekday),
                   let start = ScheduleCalendar.startTime(course: course, on: first) else { return nil }
-            let weeks = course.weekIndexes.filter { week in
+            guard !course.weekIndexes.isEmpty || (1...53).contains(course.endWeek) else { return nil }
+            let weeks = course.activeWeeks.filter { week in
                 guard (1...53).contains(week),
                       let day = ScheduleCalendar.date(week: week, weekday: course.weekday,
                                                       currentWeek: 1, referenceDate: first) else { return false }

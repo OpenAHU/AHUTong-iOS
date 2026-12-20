@@ -65,8 +65,8 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
                                         kind: .meal, balanceAfterFen: 8650, terminal: "sample", canteen: place,
                                         location: place + "一楼", name: place))
         }
-        if let semester = AnnualReportRepository.graduateTerm(.current(date: Self.monday), first: Self.monday,
-                                                               courses: Self.courses, year: 2026) {
+        if let semester = AnnualReportRepository.personalTerm(.current(date: Self.monday), first: Self.monday,
+                                                               courses: Self.courses, year: 2026, postgraduate: true) {
             builder.setTimetable([semester])
         }
         builder.setAttendance(records.map {
