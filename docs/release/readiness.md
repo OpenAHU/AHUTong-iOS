@@ -9,6 +9,24 @@
 - 从免登录版升级前，建议先在课表设置导出 JSON。校园版的体验账户可在课表设置中导入本学期或下学期的课表。
 - 对外分发时如实更新测试说明、账号访问方式和加密信息。重大功能更新按 [Apple 审核指南第 2.2 条](https://developer.apple.com/cn/app-store/review/guidelines/#beta-testing) 提交 TestFlight App 审核。
 
+### 本地导出 Transporter IPA
+
+1. 用 XcodeGen 重新生成工程。通过私密环境注入必吃榜配置，使用 `AHUTong-TestFlight`、`TestFlight` 和 `generic/platform=iOS` 执行 `xcodebuild archive`，保留签名归档和 dSYM。核对 App、Widget 的团队、版本、共享组及各自的 dSYM UUID。
+2. 将归档路径赋给 `ARCHIVE`，将独立的本地导出目录赋给 `OUT`。在临时的 `ExportOptions.plist` 设置 `method=app-store-connect`、`destination=export`、`signingStyle=automatic`，`teamID` 取归档的 `ApplicationProperties.Team`。布尔项 `manageAppVersionAndBuildNumber` 和 `testFlightInternalTestingOnly` 设为 false，`stripSwiftSymbols` 和 `uploadSymbols` 设为 true。
+3. 运行下列命令导出和验证。开发签名的归档可由 Xcode 在导出时重新签名。即使本地钥匙串只列出开发签名，也应实际尝试导出并检查最终签名。
+
+```bash
+xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$OUT" -exportOptionsPlist "$OPTIONS"
+CHECK="$(mktemp -d)"
+ditto -x -k "$OUT/安大通.ipa" "$CHECK"
+APP="$CHECK/Payload/AHUTong.app"
+codesign --verify --deep --strict "$APP"
+python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release
+python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
+```
+
+其中 `OPTIONS` 是上一步生成的 plist 路径。解包后核对 App 和 Widget 的版本号、构建号、Apple Distribution 签名及 App Store 描述文件。确认 `beta-reports-active` 为真、`get-task-allow` 为假或缺省，证书与描述文件匹配，并验证必吃榜配置与归档一致。校验通过后将 IPA 存为「下载/安大通-版本号-Build构建号.ipa」，核对 SHA-256，保留已有文件。只请求导出时，到此结束，交由用户用 Transporter 上传。
+
 ### 让旧版提示更新
 
 外测组确认可安装后，将[版本清单模板](testflight.example.json)中的 `version` 和 `build` 改为实际对外开放的版本号与整数构建号，`joinCode` 填入该组 Apple 公开链接 `https://testflight.apple.com/join/` 后的 8 位代码。仅使用可公开的外测组，不在清单中放置私密邀请或密钥。空代码会停用提示。
