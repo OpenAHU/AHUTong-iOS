@@ -177,6 +177,140 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(AcademicLoginFailurePolicy.error(for: "Invalid username or password"), .credentialsRejected)
     }
 
+    private typealias Portal = AcademicPortalFixture
+    private static let graduate = User(name: "模拟同学", studentID: "GRAD", isPostgraduate: true)
+
+    private func makeGraduateAPI(
+        _ fixture: Portal, coordinator: SessionRefreshCoordinator = SessionRefreshCoordinator()
+    ) async throws -> (RustCampusCoreAPI, CampusSessionStore, URLSession) {
+        let secure = InMemorySecureStore()
+        let store = CampusSessionStore(secureStore: secure)
+        let ticket = CampusCookie(name: "CASTGC", value: "test", domain: "one.ahu.edu.cn", path: "/cas", secure: true, httpOnly: true)
+        let saved = String(decoding: try JSONEncoder().encode([ticket]), as: UTF8.self)
+        try await store.save(.init(user: Self.graduate, cookiesJSON: saved))
+        let session = makeSession()
+        RecoveryURLProtocol.state.reset()
+        let api = RustCampusCoreAPI(session: session, sessionStore: store, credentialStore: CredentialStore(secureStore: secure),
+            refreshCoordinator: coordinator, academicSSO: AcademicSSOClient(transport: fixture),
+            authenticateGraduate: { _ in XCTFail("Opened a password form"); throw CampusCoreError.unauthorized },
+            authenticate: { _, _ in XCTFail("Wrong portal"); throw CampusCoreError.unauthorized })
+        await api.configureAcademics(postgraduate: true, graduateClient: nil)
+        return (api, store, session)
+    }
+
+    func testGraduateExpiredSessionRefreshesOnceAndRetriesTimetable() async throws {
+        let expired = Portal([.init(status: 401)])
+        let fixture = Portal(Portal.signIn + [Portal.terms, Portal.courses])
+        let (api, _, session) = try await makeGraduateAPI(fixture)
+        defer { session.invalidateAndCancel() }
+        let portal = try XCTUnwrap(GraduatePortal(index: URL(string: Portal.root + "/default/index")!))
+        let stale = GraduateAcademicClient(portal: portal, cookies: [], transport: expired)
+        await api.configureAcademics(postgraduate: true, graduateClient: stale)
+        let courses = try await api.schedule()
+        XCTAssertEqual(courses.first?.name, "矩阵分析")
+        let original = await expired.requests
+        let new = await fixture.requests
+        XCTAssertEqual(original.count, 1)
+        XCTAssertEqual(new.filter { $0.url == GraduatePortal.entry }.count, 1)
+        XCTAssertEqual(new.last?.url?.lastPathComponent, "py_kbcx_ew")
+    }
+
+    func testGraduateConcurrentReadsShareOneSignIn() async throws {
+        let fixture = Portal(Portal.signIn + [Portal.grades, Portal.grades])
+        let (api, _, session) = try await makeGraduateAPI(fixture)
+        defer { session.invalidateAndCancel() }
+        async let a = api.grades()
+        async let b = api.grades()
+        let reports = try await [a, b]
+        XCTAssertEqual(reports.map { $0.grades.first?.score }, ["90", "90"])
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.filter { $0.url == GraduatePortal.entry }.count, 1)
+    }
+
+    func testGraduateSwitchAccountDuringSSOCancelsBeforeNextRedirectOrWrite() async throws {
+        let coordinator = SessionRefreshCoordinator()
+        let fixture = Portal(Portal.signIn) { await coordinator.accountChanged() }
+        let (api, store, session) = try await makeGraduateAPI(fixture, coordinator: coordinator)
+        defer { session.invalidateAndCancel() }
+        let saved = try await store.load()
+        do {
+            _ = try await api.schedule()
+            XCTFail("Unexpected result for previous account")
+        } catch is CancellationError {}
+        let after = try await store.load()
+        let requests = await fixture.requests
+        XCTAssertEqual(after, saved)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/init"), 0)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/cookies/dump"), 0)
+    }
+
+    func testGraduateColdStartReusesCASForCoursesAndGradesWithoutPassword() async throws {
+        let fixture = Portal(Portal.signIn + [Portal.terms, Portal.courses, Portal.grades])
+        let (api, store, session) = try await makeGraduateAPI(fixture)
+        defer { session.invalidateAndCancel() }
+        let courses = try await api.schedule()
+        let grades = try await api.grades()
+        XCTAssertEqual(courses.first?.name, "矩阵分析")
+        XCTAssertEqual(grades.grades.first?.score, "90")
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.map(\.url).compactMap { $0 }.filter { $0 == GraduatePortal.entry }.count, 1)
+        XCTAssertEqual(requests.first(where: { $0.url?.host == "one.ahu.edu.cn" })?.value(forHTTPHeaderField: "Cookie"), "CASTGC=test")
+        XCTAssertTrue(requests.allSatisfy { $0.url?.scheme == "https" && $0.url?.host != "jw.ahu.edu.cn" })
+        XCTAssertTrue(requests.contains { $0.url?.absoluteString == AcademicPortalFixture.callback })
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/schedule/current-week"), 0)
+        let restored = try await store.load()
+        XCTAssertEqual(restored?.user, Self.graduate)
+    }
+
+    func testExpiredCASReturnsToGraduateLoginWithoutTryingUndergraduate() async throws {
+        let secure = InMemorySecureStore()
+        let store = CampusSessionStore(secureStore: secure)
+        let credentials = CredentialStore(secureStore: secure)
+        try await credentials.save(.init(studentID: Self.graduate.studentID, password: "test-only"))
+        let expired = CampusCookie(name: "CASTGC", value: "stale", domain: "one.ahu.edu.cn", path: "/cas", secure: true, httpOnly: true)
+        try await store.save(.init(user: Self.graduate, cookiesJSON: String(decoding: try JSONEncoder().encode([expired]), as: UTF8.self)))
+        let fixture = Portal([.init(status: 302, location: Portal.cas), .init("<input type=password>"), Portal.grades])
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        RecoveryURLProtocol.state.reset()
+        let graduateLogin = expectation(description: "Only one graduate login")
+        graduateLogin.assertForOverFulfill = true
+        let api = RustCampusCoreAPI(session: session, sessionStore: store, credentialStore: credentials,
+            refreshCoordinator: SessionRefreshCoordinator(), academicSSO: AcademicSSOClient(transport: fixture),
+            authenticateGraduate: { credentials in
+                graduateLogin.fulfill()
+                XCTAssertEqual(credentials.studentID, Self.graduate.studentID)
+                let portal = try XCTUnwrap(GraduatePortal(index: URL(string: Portal.root + "/default/index")!))
+                return .init(credentials: credentials, cookies: [], graduatePortal: portal)
+            },
+            authenticate: { _, _ in XCTFail("Wrong portal"); throw CampusCoreError.unauthorized })
+        await api.configureAcademics(postgraduate: true, graduateClient: nil)
+        let grades = try await api.grades()
+        XCTAssertEqual(grades.grades.first?.score, "90")
+        await fulfillment(of: [graduateLogin], timeout: 1)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertTrue(requests.allSatisfy { $0.httpBody == nil && $0.url?.host != "jw.ahu.edu.cn" })
+    }
+
+    func testGraduateVerificationRequestKeepsSessionAndRequiresSchoolPage() async throws {
+        let fixture = Portal([.init(status: 412)])
+        let (api, store, session) = try await makeGraduateAPI(fixture)
+        defer { session.invalidateAndCancel() }
+        let saved = try await store.load()
+        do {
+            _ = try await api.grades()
+            XCTFail("Expected a verification challenge")
+        } catch {
+            XCTAssertEqual(error as? GraduatePortalError, .verificationRequired)
+        }
+        let after = try await store.load()
+        XCTAssertEqual(after, saved)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.count, 1)
+    }
+
     func testGraduateRenewalDoesNotCallUndergraduateOrDeleteCredentialsOnOutage() async throws {
         let secure = InMemorySecureStore()
         let store = CampusSessionStore(secureStore: secure)

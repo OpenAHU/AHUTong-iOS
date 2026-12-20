@@ -108,16 +108,19 @@ final class GraduateAcademicTests: XCTestCase {
         XCTAssertNil(GraduatePortal(index: URL(string: "https://gmis.ahu.edu.cn.evil.test/gmis5/student/default/index")!))
     }
 
-    func testScheduleReadIsScopedToTheVerifiedStudentPathAndCookies() throws {
+    func testScheduleReadIsScopedToTheVerifiedStudentPathAndCookies() async throws {
         let client = GraduateAcademicClient(portal: try XCTUnwrap(GraduatePortal(index: studentURL)), cookies: [
             CampusCookie(name: "CAS", value: "fixture", domain: "one.ahu.edu.cn", path: "/", secure: true, httpOnly: true),
             CampusCookie(name: "GMIS", value: "fixture", domain: "gmis.ahu.edu.cn", path: "/", secure: true, httpOnly: true)
         ])
-        let request = try client.request(.schedule("term-1"))
+        let request = try await client.request(.schedule("term-1"))
         XCTAssertEqual(request.url?.absoluteString, "https://gmis.ahu.edu.cn/gmis5/(S(fixture))/student/pygl/py_kbcx_ew")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "GMIS=fixture")
         XCTAssertEqual(request.httpBody, Data("kblx=xs&termcode=term-1".utf8))
-        XCTAssertThrowsError(try client.request(.schedule("1&kblx=x")))
+        do {
+            _ = try await client.request(.schedule("1&kblx=x"))
+            XCTFail("Invalid semester code")
+        } catch { XCTAssertEqual(error as? CampusCoreError, .invalidResponse) }
     }
 
     func testAndroidResponseFixtureIsDecoded() throws {

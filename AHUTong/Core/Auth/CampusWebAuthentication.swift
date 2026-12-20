@@ -12,6 +12,19 @@ struct CampusWebAuthenticationResult: Sendable {
     let credentials: LoginCredentials?
     let cookies: [CampusCookie]
     var graduatePortal: GraduatePortal? = nil
+
+    func sessionCookies(merging existing: [CampusCookie]) -> [CampusCookie] {
+        guard graduatePortal != nil else { return CampusCookieMerger.merge(existing: existing, incoming: cookies) }
+        // This is a complete verified graduate session. Never resurrect an expired CAS
+        // or GMIS cookie from the previous snapshot. Keep unrelated services intact.
+        let otherServices = existing.filter {
+            !["one.ahu.edu.cn", GraduatePortal.host].contains(AcademicCookies.domain($0)) && $0.name != "CASTGC"
+        }
+        let persistent = cookies.filter {
+            $0.path?.range(of: "/(S(", options: .caseInsensitive) == nil
+        }
+        return CampusCookieMerger.merge(existing: otherServices, incoming: persistent)
+    }
 }
 
 @MainActor
@@ -312,6 +325,10 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private let replacedNavigations = NSHashTable<WKNavigation>.weakObjects()
     private var upgradedGraduateCallbacks = Set<URL>()
     private var resumedGraduateSSO = false
+    private let academicSSO: AcademicSSOClient
+    private var attemptedGraduateHandoff = false
+    private var graduateHandoff: Task<Void, Never>?
+    @Published private(set) var verifyingGraduate = false
     private var showingGraduateVerification = false
     private var graduatePageTask: Task<Void, Never>?
     private var finishingSuccessfully = false
@@ -319,11 +336,14 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
 
     init(
         mode: Mode,
+        academicSSO: AcademicSSOClient = AcademicSSOClient(),
+        makeWebView: (WKWebViewConfiguration) -> WKWebView = { WKWebView(frame: .zero, configuration: $0) },
         captchaRecognizer: any CampusCaptchaRecognizing = RemoteCampusCaptchaRecognizer(),
         captchaClient: CampusCardCaptchaClient = CampusCardCaptchaClient(),
         cardLoginClient: CampusCardLoginClient = CampusCardLoginClient()
     ) {
         self.mode = mode
+        self.academicSSO = academicSSO
         switch mode {
         case .visibleGraduate, .hiddenGraduate: usesGraduatePortal = true
         default: usesGraduatePortal = false
@@ -337,7 +357,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.applicationNameForUserAgent = "AHUTong/iOS"
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = makeWebView(configuration)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -427,7 +447,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
-        guard !completed else { return .cancel }
+        guard !completed, !verifyingGraduate else { return .cancel }
         if navigationAction.targetFrame?.isMainFrame == true,
            followGraduateRedirect(navigationAction.request, in: webView) {
             return .cancel
@@ -448,6 +468,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         _ webView: WKWebView,
         decidePolicyFor navigationResponse: WKNavigationResponse
     ) async -> WKNavigationResponsePolicy {
+        guard !completed, !verifyingGraduate else { return .cancel }
         guard let url = navigationResponse.response.url,
               CampusWebNavigationPolicy.isAllowed(url, scope: mode.scope) else {
             errorMessage = CampusWebAuthenticationError.blockedNavigation.localizedDescription
@@ -478,7 +499,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
-        guard !completed, !wasReplaced(navigation) else { return }
+        guard !completed, !verifyingGraduate, !wasReplaced(navigation) else { return }
         provisionalNavigation = nil
         progress = 1
         guard !showingGraduateVerification else { return }
@@ -524,7 +545,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-        guard !completed, !wasReplaced(navigation) else { return }
+        guard !completed, !verifyingGraduate, !wasReplaced(navigation) else { return }
         graduatePageTask?.cancel()
         graduatePageTask = nil
         provisionalNavigation = navigation
@@ -731,7 +752,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
                 succeeded = false
             }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.completed, !self.verifyingGraduate else { return }
                 guard succeeded else {
                     self.finish(throwing: CampusWebAuthenticationError.academicFormUnavailable)
                     return
@@ -794,18 +815,9 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         submittedCredentials.capture(credentials)
     }
 
-    private func currentCampusCardCookies() async -> [CampusCookie] {
-        let values = await withCheckedContinuation { continuation in
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
-                continuation.resume(returning: $0)
-            }
-        }
-        return CampusWebCookiePolicy.cookies(from: values, scope: .campusCard)
-    }
-
     private func submitCampusCardLogin(credentials: LoginCredentials, captcha: String) async {
         do {
-            let cookies = await currentCampusCardCookies()
+            let cookies = await currentSchoolCookies()
             guard !completed, !Task.isCancelled else { return }
             let authenticatedCookies = try await cardLoginClient.login(
                 credentials: credentials,
@@ -834,7 +846,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
                   webView.url?.path == "/index/tologin" else {
                 throw CampusWebAuthenticationError.campusCardPageChanged
             }
-            let cookies = await currentCampusCardCookies()
+            let cookies = await currentSchoolCookies()
             guard !completed, !Task.isCancelled else { return }
             let authenticatedCookies = try await CampusCardLoginFlow(
                 captchaClient: captchaClient, recognizer: captchaRecognizer, loginClient: cardLoginClient
@@ -871,6 +883,18 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     func followGraduateRedirect(_ request: URLRequest, in browser: WKWebView) -> Bool {
         guard usesGraduatePortal, !completed, request.httpMethod == "GET",
               let url = request.url else { return false }
+        let destination = GraduatePortal.upgradedCallback(url) ?? url
+        if GraduatePortal.isCallback(destination), AcademicSSOClient.hasTicket(destination) {
+            if upgradedGraduateCallbacks.contains(destination) {
+                finish(throwing: GraduatePortalError.redirectFailed)
+                return true
+            }
+            if let credentials = submittedCredentials.credentials, !attemptedGraduateHandoff {
+                upgradedGraduateCallbacks.insert(destination)
+                verifyGraduateCallback(destination, credentials: credentials)
+                return true
+            }
+        }
         if let secure = GraduatePortal.upgradedCallback(url) {
             guard upgradedGraduateCallbacks.count < 4, upgradedGraduateCallbacks.insert(secure).inserted else {
                 finish(throwing: GraduatePortalError.redirectFailed)
@@ -885,6 +909,53 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             return true
         }
         return false
+    }
+
+    // Keep the official CAS form in WebKit. A callback ticket belongs to one GET only.
+    private func verifyGraduateCallback(_ url: URL, credentials: LoginCredentials) {
+        attemptedGraduateHandoff = true
+        if let previous = provisionalNavigation { replacedNavigations.add(previous) }
+        provisionalNavigation = nil
+        verifyingGraduate = true
+        graduateHandoff = Task { [weak self] in
+            guard let self else { return }
+            defer { verifyingGraduate = false }
+            let cookies = await currentSchoolCookies()
+            guard !completed, !Task.isCancelled else { return }
+            do {
+                let session = try await academicSSO.open(.graduate, from: url, cookies: cookies)
+                guard !completed, !Task.isCancelled else { return }
+                if let session, let portal = session.graduatePortal {
+                    finish(returning: .init(credentials: credentials, cookies: session.cookies, graduatePortal: portal))
+                } else {
+                    // Let the school handle interactive checks using a fresh entry, never the consumed ticket.
+                    verifyingGraduate = false
+                    replaceGraduateNavigation(in: webView, with: GraduatePortal.entry)
+                }
+            } catch CampusWebAuthenticationError.interactionRequired where mode.isVisible {
+                guard !completed, !Task.isCancelled else { return }
+                verifyingGraduate = false
+                replaceGraduateNavigation(in: webView, with: GraduatePortal.entry)
+            } catch {
+                guard !completed, !Task.isCancelled else { return }
+                if case NetworkError.unacceptableStatusCode(let status) = error {
+                    finish(throwing: GraduatePortalError.service(status))
+                } else if let network = error as? URLError {
+                    finish(throwing: GraduatePortalError.loadFailed(network.errorCode))
+                } else {
+                    finish(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func currentSchoolCookies() async -> [CampusCookie] {
+        let values = await withCheckedContinuation { continuation in
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
+                continuation.resume(returning: $0)
+            }
+        }
+        return CampusWebCookiePolicy.cookies(from: values, scope: mode.scope)
     }
 
     private func tryGraduatePortal(after url: URL, status: Int) -> Bool {
@@ -938,14 +1009,9 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             credentials = submittedCredentials.credentials
         }
         guard !completed else { return }
-        let values = await withCheckedContinuation { continuation in
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
-                continuation.resume(returning: $0)
-            }
-        }
+        let cookies = await currentSchoolCookies()
         guard !completed else { return }
-        let cookies = CampusWebCookiePolicy.cookies(from: values, scope: mode.scope)
-        guard !cookies.isEmpty else {
+        guard !cookies.isEmpty || graduatePortal?.hasSessionPath == true else {
             finish(throwing: CampusWebAuthenticationError.invalidResponse)
             return
         }
@@ -961,7 +1027,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func handleNavigationFailure(_ error: Error, navigation: WKNavigation?) {
-        guard !completed, !wasReplaced(navigation) else { return }
+        guard !completed, !verifyingGraduate, !wasReplaced(navigation) else { return }
         if let urlError = error as? URLError {
             if urlError.code == .cancelled { return }
             if usesGraduatePortal, urlError.code == .timedOut {
@@ -1014,6 +1080,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func tearDown() {
+        graduateHandoff?.cancel()
+        graduateHandoff = nil
         graduatePageTask?.cancel()
         graduatePageTask = nil
         provisionalNavigation = nil
@@ -1110,7 +1178,13 @@ struct CampusWebLoginScreen: View {
         NavigationStack {
             ZStack {
                 CampusWebViewContainer(engine: engine)
-                if engine.progress < 1 {
+                    .allowsHitTesting(!engine.verifyingGraduate)
+                if engine.verifyingGraduate {
+                    ProgressView("正在验证研究生身份…")
+                        .padding()
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        .accessibilityIdentifier("login.graduate.verifying")
+                } else if engine.progress < 1 {
                     ProgressView(value: engine.progress)
                         .frame(maxWidth: 180)
                 }

@@ -142,6 +142,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     ) async throws -> CampusWebAuthenticationResult
     private var isPostgraduate = false
     private var graduateClient: GraduateAcademicClient?
+    private let academicSSO: AcademicSSOClient
     private let authenticateGraduate: @MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult
     private let gradeParser = CampusGradeParser()
     private let cardParser = CampusCardResponseParser()
@@ -154,6 +155,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         sessionStore: CampusSessionStore = CampusSessionStore(),
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
+        academicSSO: AcademicSSOClient = AcademicSSOClient(),
         authenticateGraduate: @escaping @MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult = {
             try await CampusWebAuthenticationService.shared.refreshGraduate(credentials: $0)
         },
@@ -176,6 +178,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         self.refreshCoordinator = refreshCoordinator
         self.authenticate = authenticate
         self.authenticateGraduate = authenticateGraduate
+        self.academicSSO = academicSSO
     }
 
     func configureAcademics(postgraduate: Bool, graduateClient: GraduateAcademicClient?) async {
@@ -187,11 +190,16 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         let databaseURL = GuiXuDataStore.applicationDatabaseURL()
         // /init merges into the existing Rust jar. Replace it when installing a student
         // session so a superseded root cookie cannot survive renewal or rollback.
-        if let flat = try? JSONDecoder().decode([CampusCookie].self, from: Data(cookiesJSON.utf8)),
-           let scoped = CampusCookieMerger.normalizedStudentCookies(flat) {
-            let seed = String(decoding: try JSONEncoder().encode(scoped), as: UTF8.self)
-            try await RustPersistenceCoordinator.shared.configure(databaseURL: databaseURL, replacingCookiesWith: seed)
-            return
+        if let flat = try? JSONDecoder().decode([CampusCookie].self, from: Data(cookiesJSON.utf8)) {
+            let scoped = CampusCookieMerger.normalizedStudentCookies(flat)
+            let hasAcademicCookies = flat.contains {
+                AcademicCookies.domain($0) == GraduatePortal.host || $0.name == "CASTGC"
+            }
+            if isPostgraduate || scoped != nil || hasAcademicCookies {
+                let seed = String(decoding: try JSONEncoder().encode(scoped ?? flat), as: UTF8.self)
+                try await RustPersistenceCoordinator.shared.configure(databaseURL: databaseURL, replacingCookiesWith: seed)
+                return
+            }
         }
         try await RustPersistenceCoordinator.shared.configure(databaseURL: databaseURL)
         let body = try JSONEncoder().encode(["cookies_json": cookiesJSON])
@@ -350,27 +358,42 @@ actor RustCampusCoreAPI: CampusCoreAPI {
 
     func refreshSession(scope: CampusSessionScope, allowsInteractiveLogin _: Bool) async throws {
         let revision = await refreshCoordinator.revision(scope: scope)
-        guard let snapshot = try await sessionStore.load(),
-              let credentials = try await credentialStore.credentials(for: snapshot.user.studentID) else {
+        guard let snapshot = try await sessionStore.load() else {
             try await refreshCoordinator.checkAccount(revision)
             if scope == .academic { await postNotification(.campusReauthenticationRequired) }
             throw CampusCoreError.credentialsUnavailable
         }
-        if scope == .campusCard {
-            let active = try await CampusForegroundReadiness.wait()
-            guard CampusCardAutomaticLoginPolicy.canAttempt(
-                snapshot: snapshot, credentials: credentials, isActive: active
-            ) else { throw CampusWebAuthenticationError.inactive }
-        }
-        try await refreshCoordinator.checkAccount(revision)
         let result: CampusWebAuthenticationResult
         do {
-            if scope == .academic && snapshot.user.isPostgraduate {
-                result = try await authenticateGraduate(credentials)
-                guard result.graduatePortal != nil else { throw GraduatePortalError.studentRequired }
+            try await refreshCoordinator.checkAccount(revision)
+            if scope == .academic, let resumed = try await academicSSO.resume(snapshot) {
+                result = resumed
             } else {
-                result = try await authenticate(scope, credentials)
+                try Task.checkCancellation()
+                try await refreshCoordinator.checkAccount(revision)
+                guard let credentials = try await credentialStore.credentials(for: snapshot.user.studentID) else {
+                    try await refreshCoordinator.checkAccount(revision)
+                    if scope == .academic { await postNotification(.campusReauthenticationRequired) }
+                    throw CampusCoreError.credentialsUnavailable
+                }
+                if scope == .campusCard {
+                    let active = try await CampusForegroundReadiness.wait()
+                    guard CampusCardAutomaticLoginPolicy.canAttempt(
+                        snapshot: snapshot, credentials: credentials, isActive: active
+                    ) else { throw CampusWebAuthenticationError.inactive }
+                }
+                try await refreshCoordinator.checkAccount(revision)
+                if scope == .academic && snapshot.user.isPostgraduate {
+                    result = try await authenticateGraduate(credentials)
+                } else {
+                    result = try await authenticate(scope, credentials)
+                }
             }
+            if scope == .academic, snapshot.user.isPostgraduate != (result.graduatePortal != nil) {
+                throw GraduatePortalError.studentRequired
+            }
+        } catch CampusWebAuthenticationError.interactionRequired where scope == .academic && snapshot.user.isPostgraduate {
+            throw GraduatePortalError.verificationRequired
         } catch CampusWebAuthenticationError.credentialsRejected where scope == .academic {
             try await refreshCoordinator.checkAccount(revision)
             guard (try await sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
@@ -393,7 +416,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             throw CancellationError()
         }
         let existing = try JSONDecoder().decode([CampusCookie].self, from: Data(current.cookiesJSON.utf8))
-        let merged = CampusCookieMerger.merge(existing: existing, incoming: result.cookies)
+        let merged = result.sessionCookies(merging: existing)
         let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
         do {
             try await initialize(cookiesJSON: cookies)
@@ -405,7 +428,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             try await sessionStore.save(CampusSessionSnapshot(user: expectedUser, cookiesJSON: validatedCookies))
             if scope == .academic, expectedUser.isPostgraduate, let portal = result.graduatePortal {
                 isPostgraduate = true
-                graduateClient = GraduateAcademicClient(portal: portal, cookies: result.cookies)
+                graduateClient = GraduateAcademicClient(portal: portal, cookies: result.cookies, transport: academicSSO.transport)
             }
         } catch {
             await restoreCurrentCookies()

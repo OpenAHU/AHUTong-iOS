@@ -1,21 +1,20 @@
 import Foundation
 import CommonCrypto
 
-struct GraduateAcademicClient: Sendable {
+/// One instance per verified student session. All rotated cookies stay in that session.
+actor GraduateAcademicClient {
     let portal: GraduatePortal
-    let cookies: [CampusCookie]
+    private var cookies: AcademicCookies
+    private let transport: any NetworkTransport
+    private var previousRead: Task<Void, Never>?
 
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 30
-        return URLSession(configuration: configuration)
-    }()
+    init(portal: GraduatePortal, cookies: [CampusCookie], transport: any NetworkTransport = AcademicHTTPTransport()) {
+        self.portal = portal
+        self.cookies = AcademicCookies(cookies)
+        self.transport = transport
+    }
 
-    enum Query {
+    enum Query: Sendable {
         case terms, schedule(String), grades
 
         var path: String {
@@ -38,8 +37,7 @@ struct GraduateAcademicClient: Sendable {
         request.httpShouldHandleCookies = false
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.setValue(portal.studentRoot.appending(path: query.referer).absoluteString, forHTTPHeaderField: "Referer")
-        let header = cookies.filter { $0.matches(url) }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        if !header.isEmpty { request.setValue(header, forHTTPHeaderField: "Cookie") }
+        cookies.attach(to: &request)
         if case let .schedule(term) = query {
             guard GraduateAcademicParser.validTermCode(term) else { throw CampusCoreError.invalidResponse }
             request.httpMethod = "POST"
@@ -50,11 +48,24 @@ struct GraduateAcademicClient: Sendable {
     }
 
     private func read(_ query: Query) async throws -> Data {
+        // Actor methods are reentrant across awaits. A later request must see the earlier Set-Cookie.
+        let previous = previousRead
+        let read = Task {
+            await previous?.value
+            try Task.checkCancellation()
+            return try await send(query)
+        }
+        previousRead = Task { _ = await read.result }
+        return try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: { read.cancel() }
+    }
+
+    private func send(_ query: Query) async throws -> Data {
         let request = try request(query)
-        // Session URLs, referers and grade bodies must not enter diagnostic network captures.
-        let (data, response) = try await Self.session.data(for: request, delegate: CampusRedirectBlockingDelegate())
+        let (data, http) = try await transport.data(for: request)
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse, http.url == request.url else {
+        guard let url = request.url, http.url == url else {
             throw CampusCoreError.invalidResponse
         }
         if [401, 403, 412].contains(http.statusCode) || (300..<400).contains(http.statusCode) {
@@ -63,7 +74,9 @@ struct GraduateAcademicClient: Sendable {
         guard http.statusCode == 200, data.count <= 4_000_000 else {
             throw CampusCoreError.campus("研究生教务暂不可用，请稍后重试")
         }
-        return try GraduateResponseCodec.decode(data)
+        let decoded = try GraduateResponseCodec.decode(data)
+        cookies.receive(http, for: url)
+        return decoded
     }
 
     func courses(next: Bool) async throws -> [Course] {
@@ -77,9 +90,8 @@ struct GraduateAcademicClient: Sendable {
 
     static func currentWeek() async throws -> Int {
         let url = URL(string: "https://inchangejiang.cn/open/ahu-week.json")!
-        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 8),
-                                                      delegate: CampusRedirectBlockingDelegate())
-        guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 16_384 else {
+        let (data, response) = try await AcademicHTTPTransport().data(for: URLRequest(url: url, timeoutInterval: 8))
+        guard response.url == url, response.statusCode == 200, data.count <= 16_384 else {
             throw CampusCoreError.campus("教学周历暂不可用")
         }
         return try GraduateAcademicParser.week(in: data, now: Date())

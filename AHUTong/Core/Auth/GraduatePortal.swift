@@ -4,6 +4,7 @@ enum GraduatePortalError: LocalizedError, Equatable {
     case redirectFailed
     case service(Int)
     case loadFailed(Int)
+    case verificationRequired
     case studentRequired
     case noTerm
     case timetableChanged
@@ -13,6 +14,7 @@ enum GraduatePortalError: LocalizedError, Equatable {
         case .redirectFailed: "研究生教务跳转未完成，请重新打开研究生登录"
         case .service(let status): "研究生登录服务暂不可用（HTTP \(status)），请稍后重试"
         case .loadFailed(let code): "研究生登录页未能载入（\(code)），请重新尝试"
+        case .verificationRequired: "校方需要验证身份，请从「研究生登录」完成验证"
         case .studentRequired: "未能确认研究生教务身份，请确认该账号能进入学生端后重试"
         case .noTerm: "研究生教务暂未提供该学期课表"
         case .timetableChanged: "部分课程缺少有效周次或节次，请在研究生教务核对课表"
@@ -25,6 +27,11 @@ struct GraduatePortal: Sendable {
     static let host = "gmis.ahu.edu.cn"
     static let entry = URL(string: "https://gmis.ahu.edu.cn/gmis5/oauthLogin/ahdx")!
     let studentRoot: URL
+
+    // GMIS also supports cookieless ASP.NET sessions, identified by the verified path.
+    var hasSessionPath: Bool {
+        studentRoot.path.range(of: "/(S(", options: .caseInsensitive) != nil
+    }
 
     private enum Route: String {
         case callback = "oauthLogin/ahdx"

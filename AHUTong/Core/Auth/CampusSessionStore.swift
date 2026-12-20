@@ -256,8 +256,9 @@ final class AppModel: ObservableObject {
         let existingCookies = sameAccount.flatMap {
             try? JSONDecoder().decode([CampusCookie].self, from: Data($0.cookiesJSON.utf8))
         } ?? []
-        let merged = CampusCookieMerger.merge(existing: existingCookies, incoming: result.cookies)
-        let cookies = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
+        let merged = result.sessionCookies(merging: existingCookies)
+        // An empty flat list would merge with the previous account in the SDK.
+        let cookies = merged.isEmpty ? "" : String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
         try await campusAPI.initialize(cookiesJSON: cookies)
         let graduateClient = result.graduatePortal.map { GraduateAcademicClient(portal: $0, cookies: result.cookies) }
         // GMIS has already proved access to its protected student frame. The undergraduate
