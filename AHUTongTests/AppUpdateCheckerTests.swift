@@ -30,6 +30,38 @@ final class AppUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(reopened.available?.message, "安大通 1.0.10 build 1 已发布。")
     }
 
+    @MainActor
+    func testMissingOrBrokenTestFlightManifestUsesShortRetryAndDoesNotLoseNextRelease() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = Data(#"{"version":"1.0.0","build":4,"joinCode":"abcdefgh"}"#.utf8)
+        let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [
+            (Data(), 404), (Data("unavailable".utf8), 200), (data, 200)
+        ]), defaults: defaults)
+        let current = ReleaseDiagnostics(version: "1.0.0", build: "3")
+        for seconds in [0, 240, 300, 590] {
+            await monitor.check(installed: current, now: now.addingTimeInterval(Double(seconds)))
+            XCTAssertNil(monitor.available)
+        }
+        await monitor.check(installed: current, now: now.addingTimeInterval(600))
+        XCTAssertEqual(monitor.available?.number, [1, 0, 0, 4])
+        XCTAssertNil(defaults.array(forKey: "updates.last-presented-testflight"))
+    }
+
+    @MainActor
+    func testLateAcknowledgementCannotLowerTestFlightMarker() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = TestFlightUpdateMonitor(defaults: defaults)
+        for build in [6, 4] {
+            let data = Data(#"{"version":"1.0.0","build":\#(build),"joinCode":"abcdefgh"}"#.utf8)
+            monitor.markPresented(try XCTUnwrap(TestFlightUpdate(data: data, installed: .init(version: "1", build: "3"))))
+        }
+        XCTAssertEqual(defaults.array(forKey: "updates.last-presented-testflight") as? [Int], [1, 0, 0, 6])
+    }
+
     func testTestFlightIgnoresSameOlderAndInvalidBuilds() {
         let installed = ReleaseDiagnostics(version: "1.0.0", build: "3")
         for json in [

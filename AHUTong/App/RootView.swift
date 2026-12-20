@@ -44,7 +44,7 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
-    #if AHUTONG_TESTFLIGHT
+    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
     @StateObject private var updateMonitor = TestFlightUpdateMonitor()
     @State private var updatePrompt: TestFlightUpdate?
     #else
@@ -137,18 +137,18 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        .modifier(TestFlightPrompt(update: $updatePrompt, acknowledged: updateMonitor.markPresented))
+        #else
         .alert("有可用更新", isPresented: Binding(
             get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }
         )) {
             if let update = updatePrompt {
-                #if AHUTONG_TESTFLIGHT
-                Button("前往 TestFlight") { openURL(update.destination) }
-                #else
                 Button("查看下载") { openURL(update.destination) }
-                #endif
             }
             Button("暂不更新", role: .cancel) { updatePrompt = nil }
         } message: { Text(updatePrompt?.message ?? "") }
+        #endif
         .onChange(of: onboardingModel.consent) { _, consent in
             if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
@@ -237,11 +237,13 @@ struct RootView: View {
         guard canPresentUpdate, !Task.isCancelled, updatePrompt == nil,
               let update = updateMonitor.available else { return }
         updatePrompt = update
+        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         updateMonitor.markPresented(update)
+        #endif
     }
 
     private var canPresentUpdate: Bool {
-        #if AHUTONG_TESTFLIGHT
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
         #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
