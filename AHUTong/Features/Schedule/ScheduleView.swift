@@ -123,6 +123,9 @@ final class ScheduleViewModel: ObservableObject {
         requestID = UUID()
         isPreviewingNext = previewNext
         if AppRuntime.isDemoSession {
+            if ProcessInfo.processInfo.arguments.contains("--demo-slow-schedule-refresh") {
+                try? await Task.sleep(for: .seconds(3))
+            }
             await load(demo: true, previewNext: previewNext)
         } else if accessMode == .experience {
             await loadExperience(previewNext: previewNext)
@@ -340,6 +343,7 @@ struct ScheduleView: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @StateObject private var model: ScheduleViewModel
     @StateObject private var shared: SharedScheduleModel
+    @State private var refresh = ToolbarRefresh()
     @State private var showSharing = false
     @State private var shareAfterSettings = false
     @State private var selectedWeek = 1
@@ -415,9 +419,8 @@ struct ScheduleView: View {
                 }
                 ScheduleWeekToolbar(weekWidth: max(44, geometry.size.width - (widthClass == .regular ? 230 : 184)),
                                     presentation: presentation, selectedWeek: $selectedWeek)
-                RefreshToolbar("刷新课表", disabled: model.state.isLoading, action: {
-                    await model.refresh(previewNext: previewNextSemester)
-                }) { refresh in
+                RefreshToolbar("刷新课表", disabled: model.state.isLoading, refresh: refresh,
+                               action: refreshSchedule) { refresh in
                     Button("回到当前周", systemImage: "location") {
                         if previewNextSemester { previewNextSemester = false }
                         else { withAnimation(.easeInOut(duration: 0.25)) { selectedWeek = currentDisplayWeek } }
@@ -537,6 +540,10 @@ struct ScheduleView: View {
         }
     }
 
+    private func refreshSchedule() async {
+        await model.refresh(previewNext: previewNextSemester)
+    }
+
     @ViewBuilder private var personalSchedule: some View {
         switch model.state {
         case .idle, .loading:
@@ -548,9 +555,14 @@ struct ScheduleView: View {
                     VStack(spacing: 12) {
                         Text("加载课表失败").font(.headline)
                         Text(error.message).font(.caption).multilineTextAlignment(.center)
-                        Button("重试") { Task { await model.refresh(previewNext: previewNextSemester) } }
+                        Button("重试") {
+                            refresh.start(disabled: model.state.isLoading, action: refreshSchedule)
+                        }
+                        .disabled(refresh.isRunning)
+                        .accessibilityIdentifier("schedule.retry")
                     }
                     .padding(24)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("schedule.error")
                 }
         case .empty:

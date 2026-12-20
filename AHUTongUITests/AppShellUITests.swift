@@ -269,6 +269,24 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testScheduleRetryDrivesToolbarAndBlocksOverlappingRefresh() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-session", "--demo-consent", "--demo-state=error", "--demo-slow-schedule-refresh"]
+        app.launch()
+        tabButton("schedule", app: app).tap()
+        let retry = app.buttons["schedule.retry"]
+        let toolbar = app.buttons["schedule.refresh"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        for button in [retry, toolbar] {
+            button.tap()
+            let busy = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "正在刷新"), object: toolbar)
+            wait(for: [busy], timeout: 1.5)
+            XCTAssertFalse(retry.isEnabled)
+            XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        }
+    }
+
+    @MainActor
     func testScheduleLoadingEmptyAndErrorStates() {
         let app = XCUIApplication()
         defer { app.terminate() }

@@ -5,11 +5,12 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     private let disabled: Bool
     private let action: @MainActor () async -> Void
     private let controls: (RefreshTrigger) -> Controls
-    @State private var animation: RefreshAnimation?
+    @State private var refresh: ToolbarRefresh
 
-    init(_ title: LocalizedStringKey, disabled: Bool = false,
+    init(_ title: LocalizedStringKey, disabled: Bool = false, refresh: ToolbarRefresh = .init(),
          action: @escaping @MainActor () async -> Void,
          @ViewBuilder controls: @escaping (RefreshTrigger) -> Controls = { $0 }) {
+        _refresh = State(initialValue: refresh)
         self.title = title
         self.disabled = disabled
         self.action = action
@@ -17,13 +18,21 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     }
 
     var body: some ToolbarContent {
-        ToolActionToolbar(animation: animation) {
-            controls(RefreshTrigger(title: title, disabled: disabled, busy: animation?.isRunning == true, action: refresh))
+        ToolActionToolbar(animation: refresh.animation) {
+            controls(RefreshTrigger(title: title, disabled: disabled, busy: refresh.isRunning) {
+                refresh.start(disabled: disabled, action: action)
+            })
         }
     }
+}
 
-    private func refresh() {
-        guard animation?.isRunning != true, !disabled else { return }
+@MainActor @Observable
+final class ToolbarRefresh {
+    private(set) var animation: RefreshAnimation?
+    var isRunning: Bool { animation?.isRunning == true }
+
+    func start(disabled: Bool, action: @escaping @MainActor () async -> Void) {
+        guard !isRunning, !disabled else { return }
         animation = RefreshAnimation(start: .now)
         Task { @MainActor in
             await action()
