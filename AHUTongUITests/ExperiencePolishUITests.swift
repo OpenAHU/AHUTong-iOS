@@ -82,10 +82,20 @@ final class ExperiencePolishUITests: XCTestCase {
         XCTAssertTrue(partner.waitForExistence(timeout: 5))
         XCTAssertTrue(own.exists)
         capture(app, "shared-timetable")
-        app.segmentedControls.buttons["对方"].tap()
+        XCTAssertFalse(app.segmentedControls.buttons["对方"].exists)
+        func select(_ name: String) {
+            settings.tap()
+            sharing.tap()
+            let picker = app.buttons["schedule.share.mode"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 4))
+            picker.tap()
+            app.buttons[name].firstMatch.tap()
+            app.buttons["schedule.share.done"].tap()
+        }
+        select("对方")
         XCTAssertTrue(own.waitForNonExistence(timeout: 3))
         XCTAssertTrue(partner.exists)
-        app.segmentedControls.buttons["我的"].tap()
+        select("我的")
         XCTAssertTrue(own.waitForExistence(timeout: 3))
         XCTAssertTrue(partner.waitForNonExistence(timeout: 3))
     }

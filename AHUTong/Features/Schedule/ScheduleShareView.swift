@@ -114,16 +114,24 @@ struct ScheduleShareView: View {
                             LabeledContent("导入时间") { Text(date, format: .dateTime.month().day().hour().minute()) }
                         }
                         if imported.semester == semester {
-                            Toggle("并列课表", isOn: Binding(
-                                get: { shared.mode == .together },
-                                set: { enabled in
+                            Picker("显示课表", selection: Binding(
+                                get: { showAllCourses ? .mine : shared.mode },
+                                set: { mode in
                                     Task {
-                                        await shared.changeMode(enabled ? .together : .mine)
-                                        if shared.mode == .together { showAllCourses = false; previewNext = false }
+                                        await shared.changeMode(mode)
+                                        if mode != .mine && shared.mode == mode {
+                                            showAllCourses = false
+                                            previewNext = false
+                                        }
                                     }
                                 }
-                            ))
-                            .accessibilityIdentifier("schedule.share.overlay")
+                            )) {
+                                ForEach(SharedScheduleMode.allCases, id: \.self) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("schedule.share.mode")
                         } else {
                             Text("已跨学期，请删除后重新导入。").foregroundStyle(.secondary)
                         }
@@ -148,7 +156,7 @@ struct ScheduleShareView: View {
                     } header: {
                         Text("导入对方的课表")
                     } footer: {
-                        Text("仅限本学期。导入后可在课表页切换查看。")
+                        Text("仅限本学期。导入后可在这里切换显示方式。")
                     }
                     .disabled(shared.busy)
                 }
@@ -159,7 +167,9 @@ struct ScheduleShareView: View {
             .navigationTitle("共享课表")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("schedule.share.done")
+                }
             }
             .confirmationDialog("删除后需重新获取分享码", isPresented: $confirmDeletion, titleVisibility: .visible) {
                 Button("删除", role: .destructive) { Task { await shared.clear() } }

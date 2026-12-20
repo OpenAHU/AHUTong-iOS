@@ -526,21 +526,6 @@ struct ScheduleView: View {
 
     @ViewBuilder
     private var content: some View {
-        if hasPartner {
-            Picker("查看课表", selection: Binding(
-                get: { sharedMode },
-                set: { mode in
-                    if mode != .mine { showAllCourses = false }
-                    Task { await shared.changeMode(mode) }
-                }
-            )) {
-                ForEach(SharedScheduleMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .disabled(shared.busy)
-            .accessibilityIdentifier("schedule.share.mode")
-        }
         if !showSharing, let error = shared.error {
             Text(error).font(.footnote).foregroundStyle(.secondary)
         }
