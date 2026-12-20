@@ -21,24 +21,18 @@ esac
 
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR}/rust-target"
 rustup target add "$rust_target"
-cargo rustc \
+cargo build \
   --manifest-path "$SRCROOT/Vendor/sdk/Cargo.toml" \
   --target "$rust_target" \
-  --release \
-  --features server \
-  -- \
-  --crate-type staticlib
+  --release --lib --features server
 
-source_library="$(
-  find "$CARGO_TARGET_DIR/$rust_target/release" \
-    -type f \
-    \( -name 'libahutong_rs.a' -o -name 'libahutong_rs-*.a' \) \
-    -print \
-    -quit
-)"
-if [[ -z "$source_library" ]]; then
-  echo "Rust static library was not found under $CARGO_TARGET_DIR/$rust_target/release" >&2
-  find "$CARGO_TARGET_DIR/$rust_target/release" -maxdepth 2 -type f -name '*ahutong*' -print >&2
-  exit 1
+release="$CARGO_TARGET_DIR/$rust_target/release"
+bridge="$SRCROOT/scripts/ios-campus-sdk.rs"
+library="$release/libahutong_ios.a"
+if [[ ! -f "$library" || "$bridge" -nt "$library" || "$release/libahutong_rs.rlib" -nt "$library" || "$0" -nt "$library" ]]; then
+  rustc --edition 2024 --target "$rust_target" --crate-type staticlib \
+    --extern "ahutong_rs=$release/libahutong_rs.rlib" -L "dependency=$release/deps" -L "dependency=$CARGO_TARGET_DIR/release/deps" \
+    -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols \
+    "$bridge" -o "$library"
 fi
-cp "$source_library" "$BUILT_PRODUCTS_DIR/libahutong_rs.a"
+cp "$library" "$BUILT_PRODUCTS_DIR/libahutong_rs.a"

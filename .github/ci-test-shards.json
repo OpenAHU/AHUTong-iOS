@@ -18,6 +18,7 @@
   "ui-services": [
     "StudentMailUITests",
     "AppShellUITests/testAndroidParityLoginAndReminderSystemStates",
+    "AppShellUITests/testNativeLoginFieldsAndGraduateSelection",
     "AppShellUITests/testScheduleRetryDrivesToolbarAndBlocksOverlappingRefresh",
     "AppShellUITests/testScheduleLoadingEmptyAndErrorStates",
     "AppShellUITests/testGradesLoadingEmptyAndErrorStates",

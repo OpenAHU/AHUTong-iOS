@@ -27,12 +27,6 @@ struct CampusWebAuthenticationResult: Sendable {
     }
 }
 
-@MainActor
-protocol CampusWebAuthenticating: AnyObject {
-    func refreshAcademic(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult
-    func refreshCampusCard(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult
-}
-
 enum CampusCookieMerger {
     // The student portal issues SESSION for /student/. Older flat snapshots can also
     // contain an unrelated root SESSION. Sending both makes login depend on jar order.
@@ -75,6 +69,7 @@ enum CampusWebAuthenticationError: LocalizedError, Equatable, Sendable {
     case blockedNavigation
     case credentialsUnavailable
     case credentialCaptureFailed
+    case deviceRejected
     case credentialsRejected
     case interactionRequired
     case academicFormUnavailable
@@ -96,6 +91,7 @@ enum CampusWebAuthenticationError: LocalizedError, Equatable, Sendable {
         case .blockedNavigation: "已阻止打开非校方登录页面"
         case .credentialsUnavailable: "本机没有可用的登录信息"
         case .credentialCaptureFailed: "校园登录已成功，但未能读取这次提交的账号密码，请返回重试"
+        case .deviceRejected: "校方未通过登录验证，请核对账号和密码，或使用校方网页登录"
         case .credentialsRejected: "账号或密码已失效，请重新登录"
         case .interactionRequired: "校方登录需要您继续操作"
         case .academicFormUnavailable: "教务登录页面暂未就绪，请稍后重试"
@@ -144,13 +140,6 @@ enum CampusWebNavigationPolicy {
         case .campusCard:
             return host == "adwmh.ahu.edu.cn"
         }
-    }
-
-    static func isAcademicLoginPage(_ url: URL?) -> Bool {
-        guard let url else { return false }
-        return url.scheme == "https"
-            && url.host?.lowercased() == "one.ahu.edu.cn"
-            && (url.path == "/cas/login" || url.path.hasPrefix("/cas/login/"))
     }
 
     static func isSuccess(_ url: URL?, scope: CampusSessionScope) -> Bool {
@@ -279,14 +268,12 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     enum Mode {
         case visibleAcademic
         case visibleGraduate
-        case hiddenGraduate(LoginCredentials)
-        case hiddenAcademic(LoginCredentials)
         case visibleCampusCard(LoginCredentials)
         case hiddenCampusCard(LoginCredentials)
 
         var scope: CampusSessionScope {
             switch self {
-            case .visibleAcademic, .hiddenAcademic, .visibleGraduate, .hiddenGraduate: .academic
+            case .visibleAcademic, .visibleGraduate: .academic
             case .visibleCampusCard, .hiddenCampusCard: .campusCard
             }
         }
@@ -296,7 +283,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         var isVisible: Bool {
             switch self {
             case .visibleAcademic, .visibleGraduate, .visibleCampusCard: true
-            case .hiddenAcademic, .hiddenGraduate, .hiddenCampusCard: false
+            case .hiddenCampusCard: false
             }
         }
     }
@@ -345,7 +332,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         self.mode = mode
         self.academicSSO = academicSSO
         switch mode {
-        case .visibleGraduate, .hiddenGraduate: usesGraduatePortal = true
+        case .visibleGraduate: usesGraduatePortal = true
         default: usesGraduatePortal = false
         }
         self.captchaRecognizer = captchaRecognizer
@@ -515,14 +502,6 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             return
         }
         switch mode {
-        case let .hiddenAcademic(credentials), let .hiddenGraduate(credentials):
-            guard CampusWebNavigationPolicy.isAcademicLoginPage(webView.url) else { return }
-            if attemptedAutomation {
-                detectRejectedCredentials()
-            } else {
-                attemptedAutomation = true
-                automateAcademicLogin(credentials)
-            }
         case let .visibleCampusCard(credentials):
             prefillCampusCardLogin(credentials)
         case let .hiddenCampusCard(credentials):
@@ -707,84 +686,6 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         controller.addUserScript(
             WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
-    }
-
-    private func automateAcademicLogin(_ credentials: LoginCredentials) {
-        submittedCredentials.capture(credentials)
-        let script = #"""
-        // CAS can mount the form after the navigation finishes. Wait for the
-        // controls on this document without submitting the credentials twice.
-        const ready = () => document.querySelector('#un') && document.querySelector('#pd')
-            && document.querySelector('#index_login_btn');
-        if (!ready()) {
-            await new Promise(resolve => {
-                const done = () => { observer.disconnect(); clearTimeout(timer); resolve(); };
-                const observer = new MutationObserver(() => { if (ready()) done(); });
-                const timer = setTimeout(done, 5000);
-                observer.observe(document.documentElement, {childList: true, subtree: true, attributes: true});
-            });
-        }
-        if (!ready() || location.origin !== 'https://one.ahu.edu.cn'
-            || !/^\/cas\/login(?:\/|$)/.test(location.pathname)) return false;
-        const usernameField = document.querySelector('#un');
-        const passwordField = document.querySelector('#pd');
-        const loginButton = document.querySelector('#index_login_btn');
-        usernameField.value = username;
-        passwordField.value = password;
-        usernameField.dispatchEvent(new Event('input', {bubbles: true}));
-        passwordField.dispatchEvent(new Event('input', {bubbles: true}));
-        loginButton.click();
-        return true;
-        """#
-        webView.callAsyncJavaScript(
-            script,
-            arguments: [
-                "username": credentials.studentID,
-                "password": credentials.password
-            ],
-            in: nil,
-            in: .page,
-            completionHandler: { [weak self] result in
-            let succeeded: Bool
-            if case let .success(value) = result {
-                succeeded = value as? Bool == true
-            } else {
-                succeeded = false
-            }
-            Task { @MainActor [weak self] in
-                guard let self, !self.completed, !self.verifyingGraduate else { return }
-                guard succeeded else {
-                    self.finish(throwing: CampusWebAuthenticationError.academicFormUnavailable)
-                    return
-                }
-            }
-        })
-    }
-
-    private func detectRejectedCredentials() {
-        let script = #"""
-        const error = document.querySelector('#errormsg');
-        if (!error) return '';
-        const style = window.getComputedStyle(error);
-        return style.display !== 'none' ? (error.textContent || '').trim() : '';
-        """#
-        webView.callAsyncJavaScript(
-            script,
-            arguments: [:],
-            in: nil,
-            in: .page,
-            completionHandler: { [weak self] result in
-            let message: String?
-            if case let .success(value) = result {
-                message = value as? String
-            } else {
-                message = nil
-            }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.finish(throwing: AcademicLoginFailurePolicy.error(for: message))
-            }
-        })
     }
 
     private func prefillCampusCardLogin(_ credentials: LoginCredentials) {
@@ -1096,16 +997,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
 }
 
 @MainActor
-final class CampusWebAuthenticationService: CampusWebAuthenticating {
+final class CampusWebAuthenticationService {
     static let shared = CampusWebAuthenticationService()
-
-    func refreshAcademic(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
-        try await refreshHidden(mode: .hiddenAcademic(credentials))
-    }
-
-    func refreshGraduate(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
-        try await refreshHidden(mode: .hiddenGraduate(credentials))
-    }
 
     func refreshCampusCard(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
         try await refreshHidden(mode: .hiddenCampusCard(credentials))

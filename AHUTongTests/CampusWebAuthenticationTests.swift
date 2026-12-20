@@ -4,9 +4,9 @@ import XCTest
 
 final class CampusWebAuthenticationTests: XCTestCase {
     @MainActor
-    func testBothSilentLoginModesUseOneMinuteWithoutExtendingVisibleNavigation() {
+    func testSilentCampusCardLoginUsesOneMinuteWithoutExtendingVisibleNavigation() {
         let credentials = LoginCredentials(studentID: "fixture", password: "test-only")
-        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenAcademic(credentials).timeout, 60)
+        XCTAssertEqual(CampusWebLoginEngine.Mode.visibleGraduate.timeout, 30)
         XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenCampusCard(credentials).timeout, 60)
         XCTAssertEqual(CampusWebLoginEngine.Mode.visibleAcademic.timeout, 30)
     }

@@ -237,7 +237,7 @@ final class AppModel: ObservableObject {
         await campusAPI.configureAcademics(postgraduate: false, graduateClient: nil)
     }
 
-    func completeWebLogin(_ result: CampusWebAuthenticationResult) async throws {
+    func completeAcademicLogin(_ result: CampusWebAuthenticationResult) async throws {
         sessionGeneration = UUID()
         guard let credentials = result.credentials else {
             throw CampusWebAuthenticationError.credentialsUnavailable

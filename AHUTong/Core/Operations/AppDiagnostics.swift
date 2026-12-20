@@ -30,7 +30,7 @@ enum DiagnosticFailure: String, CaseIterable, Sendable {
             case .blockedNavigation, .navigationFailed: .navigationFailed
             case .credentialsUnavailable, .credentialCaptureFailed: .credentialsUnavailable
             case .credentialsRejected: .credentialsRejected
-            case .interactionRequired: .interactionRequired
+            case .interactionRequired, .deviceRejected: .interactionRequired
             case .invalidResponse, .campusCardLoginResponseInvalid: .invalidResponse
             case .campusCardPageChanged: .campusCardPageChanged
             case .campusCardCaptchaRequestFailed(.network), .campusCardOCRFailed(.network): .network

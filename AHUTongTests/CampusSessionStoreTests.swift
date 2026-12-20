@@ -11,7 +11,7 @@ final class CampusSessionStoreTests: XCTestCase {
         await api.setDumpCookies(rotated)
         let model = AppModel(campusAPI: api, sessionStore: store, credentialStore: CredentialStore(secureStore: secure))
 
-        try await model.completeWebLogin(Self.webLoginResult())
+        try await model.completeAcademicLogin(Self.webLoginResult())
 
         let saved = try await store.load()
         XCTAssertEqual(saved?.cookiesJSON, rotated)
@@ -26,7 +26,7 @@ final class CampusSessionStoreTests: XCTestCase {
         let api = CampusCoreAPIStub()
         let model = AppModel(campusAPI: api, sessionStore: store, credentialStore: CredentialStore(secureStore: secure))
 
-        try await model.completeWebLogin(Self.webLoginResult())
+        try await model.completeAcademicLogin(Self.webLoginResult())
 
         let initialized = await api.lastInitializedCookies()
         XCTAssertFalse(initialized.contains("OLD_CARD"))
@@ -113,7 +113,7 @@ final class CampusSessionStoreTests: XCTestCase {
             credentialStore: CredentialStore(secureStore: secureStore)
         )
 
-        try await model.completeWebLogin(Self.webLoginResult())
+        try await model.completeAcademicLogin(Self.webLoginResult())
         XCTAssertEqual(model.sessionState, .authenticated(User(name: "AB220001", studentID: "AB220001")))
 
         let restored = AppModel(
@@ -137,7 +137,7 @@ final class CampusSessionStoreTests: XCTestCase {
             sessionStore: CampusSessionStore(secureStore: secureStore),
             credentialStore: CredentialStore(secureStore: secureStore)
         )
-        try await model.completeWebLogin(Self.webLoginResult())
+        try await model.completeAcademicLogin(Self.webLoginResult())
 
         await model.signOut()
 
@@ -373,7 +373,7 @@ final class CampusSessionStoreTests: XCTestCase {
         var result = Self.webLoginResult()
         result.graduatePortal = try XCTUnwrap(GraduatePortal(index: URL(string: "https://gmis.ahu.edu.cn/gmis5/student/default/index")!))
         await api.expireNextValidation()
-        try await model.completeWebLogin(result)
+        try await model.completeAcademicLogin(result)
         XCTAssertTrue(model.isPostgraduate)
         let snapshot = try await store.load()
         XCTAssertEqual(snapshot?.user.isPostgraduate, true)

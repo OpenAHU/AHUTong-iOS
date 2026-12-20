@@ -156,19 +156,8 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
         academicSSO: AcademicSSOClient = AcademicSSOClient(),
-        authenticateGraduate: @escaping @MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult = {
-            try await CampusWebAuthenticationService.shared.refreshGraduate(credentials: $0)
-        },
-        authenticate: @escaping @MainActor @Sendable (
-            CampusSessionScope, LoginCredentials
-        ) async throws -> CampusWebAuthenticationResult = { scope, credentials in
-            switch scope {
-            case .academic:
-                try await CampusWebAuthenticationService.shared.refreshAcademic(credentials: credentials)
-            case .campusCard:
-                try await CampusWebAuthenticationService.shared.refreshCampusCard(credentials: credentials)
-            }
-        }
+        authenticateGraduate: (@MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult)? = nil,
+        authenticate: (@MainActor @Sendable (CampusSessionScope, LoginCredentials) async throws -> CampusWebAuthenticationResult)? = nil
     ) {
         self.qrClient = qrClient
         self.server = server
@@ -176,8 +165,17 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         self.sessionStore = sessionStore
         self.credentialStore = credentialStore
         self.refreshCoordinator = refreshCoordinator
-        self.authenticate = authenticate
-        self.authenticateGraduate = authenticateGraduate
+        self.authenticate = authenticate ?? { scope, credentials in
+            switch scope {
+            case .academic:
+                try await academicSSO.signIn(credentials, target: .undergraduate)
+            case .campusCard:
+                try await CampusWebAuthenticationService.shared.refreshCampusCard(credentials: credentials)
+            }
+        }
+        self.authenticateGraduate = authenticateGraduate ?? { credentials in
+            try await academicSSO.signIn(credentials, target: .graduate)
+        }
         self.academicSSO = academicSSO
     }
 
@@ -392,8 +390,10 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             if scope == .academic, snapshot.user.isPostgraduate != (result.graduatePortal != nil) {
                 throw GraduatePortalError.studentRequired
             }
-        } catch CampusWebAuthenticationError.interactionRequired where scope == .academic && snapshot.user.isPostgraduate {
-            throw GraduatePortalError.verificationRequired
+        } catch let error as CampusWebAuthenticationError where scope == .academic &&
+            [.interactionRequired, .deviceRejected, .academicFormUnavailable].contains(error) {
+            if snapshot.user.isPostgraduate { throw GraduatePortalError.verificationRequired }
+            throw CampusCoreError.campus("需要校方验证，请在「设置」中选择「重新登录」并使用校方网页验证")
         } catch CampusWebAuthenticationError.credentialsRejected where scope == .academic {
             try await refreshCoordinator.checkAccount(revision)
             guard (try await sessionStore.load())?.user == snapshot.user else { throw CancellationError() }
@@ -401,8 +401,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             throw CampusCoreError.credentialsRejected
         }
 
-        // A failed web login has not modified the Rust jar. Never roll back a
-        // concurrent successful login just because the other web view failed.
+        // Authentication has its own cookie jar. Commit only to the original account.
         try Task.checkCancellation()
         try await refreshCoordinator.serializeCookieWrite(observed: revision, scope: scope) { [self] in
             try await installRenewedSession(result, scope: scope, expectedUser: snapshot.user)

@@ -188,6 +188,44 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testNativeLoginFieldsAndGraduateSelection() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--reset-onboarding", "--demo-consent", "-appearance.mode", "dark"]
+        app.launch()
+        let account = app.textFields["login.account"]
+        let password = app.secureTextFields["login.password"]
+        let submit = app.buttons["login.submit"]
+        let graduate = app.buttons["login.graduate"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(password.exists)
+        XCTAssertTrue(app.buttons["login.web"].exists)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["请输入学号"].waitForExistence(timeout: 3))
+        graduate.tap()
+        XCTAssertEqual(submit.label, "登录研究生教务")
+        account.tap()
+        account.typeText("GRAD01\n")
+        password.typeText("mock")
+        waitForRendering()
+        capture("login-password", app: app)
+        let visibility = app.buttons["login.visibility"]
+        visibility.tap()
+        XCTAssertTrue(app.textFields["login.password"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["login.password"].value as? String, "mock")
+        visibility.tap()
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        password.typeText("2")
+        visibility.tap()
+        XCTAssertTrue(app.textFields["login.password"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["login.password"].value as? String, "mock2")
+        visibility.tap()
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        graduate.tap()
+        XCTAssertEqual(submit.label, "登录")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
+
+    @MainActor
     func testAndroidParityLoginAndReminderSystemStates() {
         let app = XCUIApplication()
         app.launchArguments = ["--reset-onboarding", "--demo-consent"]

@@ -1,12 +1,16 @@
 import Foundation
 import libxml2
 
-/// Inspect the GMIS shell and its protected frame without running scripts or loading subresources.
-struct GraduateStudentPage {
+/// Inspect CAS and GMIS pages without running scripts or loading subresources.
+struct AcademicPortalPage {
     private(set) var title = ""
     private(set) var frames: [String] = []
     private(set) var body = ""
     private var blocked = false
+    private(set) var loginAction: String?
+    private(set) var loginToken: String?
+    private(set) var loginExecution: String?
+    private(set) var rejectionMessage: String?
 
     init(_ data: Data) throws {
         guard !data.isEmpty, data.count <= 4_000_000 else { throw CampusWebAuthenticationError.invalidResponse }
@@ -22,31 +26,42 @@ struct GraduateStudentPage {
         body = body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private mutating func read(_ node: xmlNodePtr, inBody: Bool) {
+    private mutating func read(_ node: xmlNodePtr, inBody: Bool, inLogin: Bool = false, inError: Bool = false) {
         let element = node.pointee
         if element.type == XML_TEXT_NODE, let text = element.content, inBody {
-            body += String(cString: text)
+            let value = String(cString: text)
+            body += value
+            if inError { rejectionMessage = (rejectionMessage ?? "") + value }
             return
         }
         guard element.type == XML_ELEMENT_NODE, let tag = element.name else { return }
         let name = String(cString: tag)
         if ["script", "style", "template", "noscript"].contains(name) { return }
+        var attributes: [String: String] = [:]
         var attribute = element.properties
         while let item = attribute?.pointee {
             defer { attribute = item.next }
             guard let key = item.name, let value = item.children?.pointee.content else { continue }
-            let text = String(cString: value)
-            switch String(cString: key) {
-            case "src" where name == "iframe" || name == "frame": frames.append(text)
-            case "id" where ["loginform", "errorinfo"].contains(text.lowercased()): blocked = true
-            case "type" where name == "input" && text.lowercased() == "password": blocked = true
+            attributes[String(cString: key)] = String(cString: value)
+        }
+        let id = attributes["id"]?.lowercased()
+        let login = name == "form" && id == "loginform"
+        if login { loginAction = attributes["action"] ?? "" }
+        if inLogin && name == "input" {
+            switch attributes["name"] {
+            case "lt": loginToken = attributes["value"]
+            case "execution": loginExecution = attributes["value"]
             default: break
             }
         }
+        if login || id == "errorinfo" || (name == "input" && attributes["type"]?.lowercased() == "password") {
+            blocked = true
+        }
+        if (name == "iframe" || name == "frame"), let src = attributes["src"] { frames.append(src) }
         if name == "title", let text = element.children?.pointee.content { title = String(cString: text) }
         var child = element.children
         while let item = child {
-            read(item, inBody: inBody || name == "body")
+            read(item, inBody: inBody || name == "body", inLogin: inLogin || login, inError: inError || id == "errormsg")
             child = item.pointee.next
         }
     }
