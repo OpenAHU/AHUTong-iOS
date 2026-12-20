@@ -1,4 +1,4 @@
-#if DEBUG || AHUTONG_ALPHA
+#if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
 import Foundation
 
 /// The preview owns no credentials and never calls the campus SDK.
@@ -8,6 +8,7 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
     static let morning = monday.addingTimeInterval(8 * 3600)
     let week: Int
     var clock = morning
+    var online = false
     var clockMinutes: Int { Int(clock.timeIntervalSince(ScheduleCalendar.campus.startOfDay(for: clock))) / 60 }
     var date: Date {
         ScheduleCalendar.date(week: week, weekday: 1, currentWeek: 1, referenceDate: Self.monday)!
@@ -54,7 +55,7 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
         """.utf8))
     }
 
-    func report(cardOnly: Bool) -> AnnualReportPayload {
+    func report() -> AnnualReportPayload {
         var builder = AnnualReportBuilder(year: 2026, postgraduate: true)
         builder.markCardAvailable()
         for index in 0..<40 {
@@ -64,17 +65,15 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
                                         kind: .meal, balanceAfterFen: 8650, terminal: "sample", canteen: place,
                                         location: place + "一楼", name: place))
         }
-        if !cardOnly {
-            if let semester = AnnualReportRepository.graduateTerm(.current(date: Self.monday), first: Self.monday,
-                                                                   courses: Self.courses, year: 2026) {
-                builder.setTimetable([semester])
-            }
-            builder.setAttendance(records.map {
-                .init(status: $0.status == 1 ? .normal : .late, courseName: $0.courseName,
-                      punchTime: ReportDates.timestamp($0.punchTime),
-                      classStart: ReportDates.timestamp("\($0.classDate) \($0.startTime)"), building: $0.building)
-            })
+        if let semester = AnnualReportRepository.graduateTerm(.current(date: Self.monday), first: Self.monday,
+                                                               courses: Self.courses, year: 2026) {
+            builder.setTimetable([semester])
         }
+        builder.setAttendance(records.map {
+            .init(status: $0.status == 1 ? .normal : .late, courseName: $0.courseName,
+                  punchTime: ReportDates.timestamp($0.punchTime),
+                  classStart: ReportDates.timestamp("\($0.classDate) \($0.startTime)"), building: $0.building)
+        })
         return builder.build()
     }
 
@@ -85,6 +84,6 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
     func dumpCookies() -> String { "[]" }
     func cookiesFlat() -> String { "[]" }
     func cardBalance() -> Double { 86.5 }
-    func cardQRCode() throws -> String { throw CampusCoreError.invalidResponse }
+    func cardQRCode() -> String { "AHUTONG-SAMPLE-NOT-FOR-PAYMENT" }
 }
 #endif

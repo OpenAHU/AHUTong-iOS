@@ -48,6 +48,7 @@
   "ui-settings": [
     "AppShellUITests/testTenTapsRevealDebugPanelAndSimulateUpdate",
     "AppShellUITests/testGraduatePreviewReturnsToOriginalAccount",
+    "AppShellUITests/testGraduatePreviewFloatingControlAndCardAndPublicTools",
     "SettingsExperienceUITests",
     "StartupScheduleUITests",
     "ExperiencePolishUITests/testCampusCodeExpandsWithLargerSquareAndCollapses",

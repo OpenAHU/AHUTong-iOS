@@ -78,7 +78,7 @@ struct AttendanceView: View {
     @StateObject private var model: AttendanceViewModel
     @State private var status = 0
     private var demo = AppRuntime.isDemoSession
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     init(sample: GraduateSample) {
         demo = false
         _model = StateObject(wrappedValue: AttendanceViewModel(remote: sample))

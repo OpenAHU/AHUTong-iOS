@@ -48,7 +48,7 @@ struct TestFlightUpdate: Equatable, Sendable {
         message = (simulated ? "【模拟】" : "") + "安大通 \(release.version) build \(release.build) 已发布。"
     }
 
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     static func preview(installed: ReleaseDiagnostics = .current()) -> Self? {
         guard let build = Int(installed.build), build < Int.max else { return nil }
         return Self(.init(version: installed.version, build: build + 1, joinCode: ""), installed: installed, simulated: true)

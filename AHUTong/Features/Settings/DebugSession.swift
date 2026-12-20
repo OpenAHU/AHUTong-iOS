@@ -1,4 +1,4 @@
-#if DEBUG || AHUTONG_ALPHA
+#if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
 import SwiftUI
 import UserNotifications
 

@@ -7,9 +7,8 @@ struct AnnualReportView: View {
     @ObservedObject var appModel: AppModel
     let user: User
     let onOpenSchedule: () -> Void
-    #if DEBUG || AHUTONG_ALPHA
-    var preview: AnnualReportPayload?
-    var previewOnline = false
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+    private var preview: GraduateSample? { appModel.campusAPI as? GraduateSample }
     #endif
 
     @State private var preparing = true
@@ -141,7 +140,7 @@ struct AnnualReportView: View {
     }
 
     private func open(_ source: ReportEvent.Source) {
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         if preview != nil && source != .timetable {
             message = "预览模式不会绑定账号或请求真实数据。"
             return
@@ -160,9 +159,9 @@ struct AnnualReportView: View {
     private func load(_ id: Int) async {
         guard appModel.sessionState == .authenticated(user) else { dismiss(); return }
         progress = ReportProgress(postgraduate: user.isPostgraduate)
-        #if DEBUG || AHUTONG_ALPHA
-        let localReport = preview ?? (AppRuntime.isDemoSession ? Self.example(postgraduate: user.isPostgraduate) : nil)
-        let loadPage = preview != nil ? previewOnline && !AppRuntime.usesIsolatedUITestStorage : !AppRuntime.isDemoSession
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        let localReport = preview?.report() ?? (AppRuntime.isDemoSession ? Self.example(postgraduate: user.isPostgraduate) : nil)
+        let loadPage = preview.map { $0.online && !AppRuntime.usesIsolatedUITestStorage } ?? !AppRuntime.isDemoSession
         #else
         let localReport: AnnualReportPayload? = nil
         let loadPage = true

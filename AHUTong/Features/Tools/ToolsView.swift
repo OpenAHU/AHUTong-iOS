@@ -40,7 +40,7 @@ struct ToolsView: View {
                         }
                     }
                 }
-                if query.isEmpty {
+                if query.isEmpty && !appModel.isGraduatePreview {
                     Button {
                         showsWidgetGuide = true
                     } label: {

@@ -564,6 +564,8 @@ final class AppShellUITests: XCTestCase {
     func testTenTapsRevealDebugPanelAndSimulateUpdate() {
         let app = openDebugPanel()
         defer { app.terminate() }
+        XCTAssertFalse(app.buttons["debug.update.check"].exists)
+        XCTAssertFalse(app.switches["年报仅使用校园卡数据"].exists)
         let fps = app.switches["debug.fps"]
         XCTAssertTrue(fps.isHittable)
         fps.tapNativeSwitch()
@@ -577,6 +579,10 @@ final class AppShellUITests: XCTestCase {
         alert.buttons["暂不更新"].tap()
         fps.tapNativeSwitch()
         XCTAssertTrue(app.staticTexts["debug.fps.value"].waitForNonExistence(timeout: 3))
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["设备型号"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["最高刷新率"].exists)
+        capture("debug-device-info", app: app)
     }
 
     @MainActor
@@ -588,22 +594,59 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(exit.waitForExistence(timeout: 5))
         waitForRendering()
         capture("graduate-preview", app: app)
-        app.buttons["debug.graduate.annual"].tap()
-        XCTAssertTrue(app.staticTexts["全年支出"].waitForExistence(timeout: 5))
-        app.buttons["annual.close"].tap()
+        XCTAssertTrue(app.buttons["campus-card.balance"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["home.payment.bathroom"].firstMatch.exists)
         app.tabBars.buttons["debug.tab.schedule"].tap()
         XCTAssertTrue(app.buttons["schedule.week.8"].waitForExistence(timeout: 5))
         capture("graduate-timetable", app: app)
         app.tabBars.buttons["debug.tab.tools"].tap()
-        app.buttons["debug.graduate.grade"].tap()
+        app.buttons["tools.grade"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["矩阵分析"].waitForExistence(timeout: 4))
-        app.tabBars.buttons["debug.tab.home"].tap()
-        app.buttons["debug.graduate.attendance"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["tools.attendance"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["教务考勤"].firstMatch.waitForExistence(timeout: 4))
         exit.tap()
         XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 4))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["AB220001"].waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testGraduatePreviewFloatingControlAndCardAndPublicTools() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        app.buttons["debug.graduate"].tap()
+        let exit = app.buttons["debug.graduate.exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 4))
+        let card = app.buttons["campus-card.balance"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 4))
+        let top = card.frame.minY
+        let origin = exit.coordinate(withNormalizedOffset: CGVector(dx: -1, dy: 0.5))
+        origin.press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: 155, dy: -90)))
+        XCTAssertEqual(card.frame.minY, top, accuracy: 1)
+        XCTAssertGreaterThan(exit.frame.midX, app.frame.midX)
+        card.tap()
+        let expand = app.buttons["campus-card.qr-expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["模拟码"].exists)
+        capture("graduate-qr", app: app)
+        expand.tap()
+        let close = app.buttons["campus-card.qr-fullscreen-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["campus-card.fullscreen.qr-refresh"].firstMatch.label.contains("不可支付"))
+        close.tap()
+        app.buttons["campus-card.qr-collapse"].firstMatch.tap()
+        app.tabBars.buttons["debug.tab.tools"].tap()
+        let canteen = app.buttons["tools.canteen"].firstMatch
+        XCTAssertTrue(canteen.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["tools.identity-code"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["tools.exam"].exists)
+        capture("graduate-tools", app: app)
+        canteen.tap()
+        XCTAssertTrue(app.segmentedControls["canteen.period"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["canteen.my-records"].exists)
+        exit.tap()
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 4))
     }
 
     @MainActor

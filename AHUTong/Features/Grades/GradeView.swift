@@ -178,7 +178,7 @@ struct GradeView: View {
     @StateObject private var model: GradeViewModel
     private let isPostgraduate: Bool
     private var demo = AppRuntime.isDemoSession
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     init(sample: GraduateSample) {
         isPostgraduate = true
         demo = false

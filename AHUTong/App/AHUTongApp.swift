@@ -9,7 +9,7 @@ struct AHUTongApp: App {
     @State private var liveActivityFixtureStatus = ""
     #endif
     init() {
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         DebugSession.shared.registerNotifications()
         #endif
         RetiredPreferenceCleaner.clean()

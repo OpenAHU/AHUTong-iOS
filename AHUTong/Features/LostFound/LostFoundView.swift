@@ -41,12 +41,12 @@ final class LostFoundViewModel: ObservableObject {
     private let pageSize = 20
 
     init(appModel: AppModel) {
-        demo = AppRuntime.isDemoSession
+        demo = appModel.isGraduatePreview || AppRuntime.isDemoSession
         campusAPI = appModel.campusAPI
         remote = demo ? DemoLostFoundRemote() : CampusLostFoundRemote(campusAPI: appModel.campusAPI)
         if case let .authenticated(user) = appModel.sessionState { currentUserID = user.studentID } else { currentUserID = "" }
         let scoped = UserScopedStore(
-            store: AppPersistence.migratingFileCache(),
+            store: appModel.isGraduatePreview ? appModel.scheduleStore : AppPersistence.migratingFileCache(),
             userID: currentUserID.isEmpty ? "demo" : currentUserID
         )
         itemCache = scoped

@@ -93,7 +93,7 @@ final class AppModel: ObservableObject {
         self.accountCacheCleaner = accountCacheCleaner
     }
 
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     convenience init(graduatePreview sample: GraduateSample) {
         let secure = InMemorySecureStore()
         let store = InMemoryDataStore()
@@ -104,6 +104,14 @@ final class AppModel: ObservableObject {
         sessionState = .authenticated(GraduateSample.user)
     }
     #endif
+
+    var isGraduatePreview: Bool {
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        campusAPI is GraduateSample
+        #else
+        false
+        #endif
+    }
 
     var isPostgraduate: Bool {
         if case let .authenticated(user) = sessionState { return user.isPostgraduate }

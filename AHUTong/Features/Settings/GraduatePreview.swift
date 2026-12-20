@@ -1,4 +1,4 @@
-#if DEBUG || AHUTONG_ALPHA
+#if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
 import SwiftUI
 
 struct GraduatePreview: View {
@@ -7,86 +7,72 @@ struct GraduatePreview: View {
     @State private var tab: AppTab = .home
     @State private var selectedWeek: Int
     @State private var course: Course?
-    @State private var showReport = false
+    @State private var showCode = false
+    @State private var search = ""
+    @State private var searching = false
     private let sample: GraduateSample
-    private let cardOnly: Bool
-    private let online: Bool
 
-    init(week: Int, clock: Date, cardOnly: Bool, online: Bool) {
-        let data = GraduateSample(week: week, clock: clock)
+    init(week: Int, clock: Date, online: Bool) {
+        let data = GraduateSample(week: week, clock: clock, online: online)
         sample = data
         _previewModel = StateObject(wrappedValue: AppModel(graduatePreview: data))
-        self.cardOnly = cardOnly
-        self.online = online
         _selectedWeek = State(initialValue: week)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("研究生模拟 · \(ScheduleWeekGrid.clock(sample.clockMinutes))", systemImage: "graduationcap.fill")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Button("退出预览") { dismiss() }
-                    .accessibilityIdentifier("debug.graduate.exit")
-            }
-            .padding(.horizontal, 20).frame(minHeight: 46)
-            TabView(selection: $tab) {
-                ForEach(AppTab.allCases) { item in
-                    NavigationStack {
+        TabView(selection: $tab) {
+            ForEach(AppTab.allCases) { item in
+                NavigationStack {
+                    Group {
                         switch item {
-                        case .home: home
+                        case .home:
+                            HomeView(appModel: previewModel, showsFullQRCode: $showCode, onFullQRCodeDismiss: {}) {
+                                tab = .schedule
+                            }
                         case .schedule: timetable
-                        case .tools: tools
+                        case .tools:
+                            ToolsView(appModel: previewModel, searchText: $search, searchPresented: $searching)
                         case .settings: profile
                         }
                     }
-                    .tabItem {
-                        Label { Text(item.title) } icon: {
-                            Image(item.iconAssetName).renderingMode(.template)
-                        }
-                        .accessibilityIdentifier("debug.tab." + item.rawValue)
+                    .navigationDestination(for: ToolItem.self) { tool in
+                        destination(tool)
+                            .navigationTitle(tool.title)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar(.visible, for: .navigationBar)
                     }
-                    .tag(item)
                 }
+                .tabItem {
+                    Label { Text(item.title) } icon: {
+                        Image(item.iconAssetName).renderingMode(.template)
+                    }
+                    .accessibilityIdentifier("debug.tab." + item.rawValue)
+                }
+                .tag(item)
             }
         }
+        .overlay { PreviewControl(clock: ScheduleWeekGrid.clock(sample.clockMinutes)) { dismiss() } }
         .overlay { DebugFPSOverlay() }
-        .fullScreenCover(isPresented: $showReport) {
-            AnnualReportView(appModel: previewModel, user: GraduateSample.user, onOpenSchedule: { tab = .schedule },
-                             preview: sample.report(cardOnly: cardOnly), previewOnline: online)
-        }
     }
 
-    private var home: some View {
-        let today = GraduateSample.courses.filter { $0.weekday == 1 && $0.occurs(inWeek: sample.week) }
-        return AndroidScreen {
-            ScrollView {
-                VStack(spacing: 22) {
-                    HomeDayHeader(referenceDate: sample.date, summary: .make(courses: today, now: sample.date, calendar: ScheduleCalendar.campus),
-                                  refreshAnimation: 0, onOpenSchedule: { tab = .schedule }) {
-                        Button { showReport = true } label: {
-                            Label("年度报告", systemImage: "paperplane.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14).padding(.vertical, 10)
-                                .componentCapsule(fill: .thinMaterial)
-                        }
-                        .accessibilityIdentifier("debug.graduate.annual")
-                    }
-                    if !today.isEmpty {
-                        HomeDayCourses(todayCourses: today, referenceDate: sample.date) { tab = .schedule }
-                    }
-                    HStack {
-                        Label("校园卡余额", systemImage: "creditcard")
-                        Spacer()
-                        Text("¥86.50").font(.title3.bold().monospacedDigit())
-                    }
-                    .padding(18).componentSurface(24, fill: Color(uiColor: .secondarySystemGroupedBackground))
-                    .padding(.horizontal)
-                    toolGrid
-                }
-                .padding(.vertical)
+    @ViewBuilder
+    private func destination(_ tool: ToolItem) -> some View {
+        switch tool {
+        case .grade: GradeView(sample: sample)
+        case .attendance: AttendanceView(sample: sample)
+        case .studentMail: StudentMailView(appModel: previewModel)
+        case .lostFound: LostFoundView(appModel: previewModel)
+        case .cardBilling: CardBillingView(appModel: previewModel)
+        case .identityCode, .phoneBook, .schoolCalendar, .studyRepository, .weather, .canteen:
+            if sample.online || tool == .phoneBook {
+                ToolDestination(tool: tool, appModel: previewModel)
+            } else {
+                ContentUnavailableView("请先同意隐私政策", systemImage: "hand.raised")
             }
+        case .bathroom, .electricity, .networkRecharge:
+            ContentUnavailableView("模拟模式不支持缴费", systemImage: "creditcard")
+        case .exam, .programCompletion, .freeClassroom:
+            ContentUnavailableView("研究生教务暂不支持", systemImage: "graduationcap")
         }
     }
 
@@ -113,33 +99,6 @@ struct GraduatePreview: View {
         .sheet(item: $course) { CourseDetailView(course: $0) }
     }
 
-    private var toolGrid: some View {
-        LazyVGrid(columns: [.init(.adaptive(minimum: 148), spacing: 12)], spacing: 12) {
-            ForEach([ToolItem.grade, .attendance].filter { $0.isAvailable(postgraduate: true) }) { tool in
-                NavigationLink {
-                    if tool == .grade { GradeView(sample: sample) }
-                    else { AttendanceView(sample: sample) }
-                } label: {
-                    ToolCard(title: tool.title) { ToolIcon(tool: tool) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("debug.graduate." + tool.rawValue)
-            }
-        }
-        .padding(.horizontal)
-    }
-
-    private var tools: some View {
-        AndroidScreen {
-            ScrollView {
-                toolGrid.padding(.top)
-                Text("仅展示可交互的模拟教务工具。")
-                    .font(.footnote).foregroundStyle(.secondary).padding()
-            }
-        }
-        .navigationTitle("小工具")
-    }
-
     private var profile: some View {
         ComponentForm {
             Section("研究生教务") {
@@ -151,10 +110,46 @@ struct GraduatePreview: View {
             }
             Section {
                 Button("退出预览") { dismiss() }
-            } footer: { Text("此处仅使用演示数据，没有切换你的账号。") }
+            } footer: { Text("模拟数据，不影响真实账号。") }
         }
         .navigationTitle("设置")
     }
 }
 
+private struct PreviewControl: View {
+    let clock: String
+    let exit: () -> Void
+    @State private var position = UnitPoint.bottomLeading
+    @GestureState private var movement = CGSize.zero
+    @State private var size = CGSize(width: 134, height: 44)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(0, geometry.size.width - size.width - 24)
+            let height = max(0, geometry.size.height - size.height - 88)
+            HStack(spacing: 0) {
+                Label("模拟 \(clock)", systemImage: "graduationcap.fill")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .padding(.leading, 12)
+                Button(action: exit) {
+                    Image(systemName: "xmark").font(.caption.bold()).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("退出预览")
+                .accessibilityIdentifier("debug.graduate.exit")
+            }
+            .fixedSize()
+            .componentCapsule(fill: .regularMaterial)
+            .shadow(color: .black.opacity(0.1), radius: 5, y: 2)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .offset(x: 12 + min(width, max(0, position.x * width + movement.width)),
+                    y: 6 + min(height, max(0, position.y * height + movement.height)))
+            .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .updating($movement) { value, delta, _ in delta = value.translation }
+                .onEnded { value in
+                    position = UnitPoint(x: min(1, max(0, position.x + value.translation.width / max(1, width))),
+                                         y: min(1, max(0, position.y + value.translation.height / max(1, height))))
+                })
+        }
+    }
+}
 #endif

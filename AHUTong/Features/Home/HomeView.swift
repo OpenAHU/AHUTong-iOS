@@ -150,6 +150,17 @@ final class HomeViewModel: ObservableObject {
                 if Task.isCancelled && needsScheduleData { nextRefresh = now() }
             }
         }
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        if let sample = api as? GraduateSample {
+            isDemo = true
+            hasCourseList = true
+            currentWeekIsKnown = true
+            courses = sample.schedule()
+            currentWeek = sample.week
+            referenceDate = sample.date
+            return
+        }
+        #endif
         if demo {
             hasCourseList = true
             currentWeekIsKnown = true
@@ -313,6 +324,7 @@ struct HomeView: View {
     @AppStorage("weather.home.show-condition") private var weatherHomeShowsCondition = true
     @AppStorage("weather.home.show-air-quality") private var weatherHomeShowsAirQuality = true
     @State private var showsCardRecharge = false
+    @State private var previewRecharge = false
     @State private var annualEntry = false
     @State private var annualConsent = false
     @State private var annualUser: User?
@@ -339,7 +351,7 @@ struct HomeView: View {
         if case let .authenticated(user) = appModel.sessionState { userID = user.studentID } else { userID = "guest" }
         _model = StateObject(wrappedValue: HomeViewModel(api: appModel.campusAPI, userID: userID, store: appModel.scheduleStore))
         layoutStore = JSONStore(
-            store: UserScopedStore(store: AppPersistence.migratingDefaults(), userID: userID),
+            store: UserScopedStore(store: appModel.scheduleStore, userID: userID),
             key: "home.widget-layout.v2"
         )
         _layout = State(initialValue: HomeWidgetLayout())
@@ -358,6 +370,10 @@ struct HomeView: View {
                     }
                     .refreshable {
                         refreshAnimation += 1
+                        if appModel.isGraduatePreview {
+                            await model.load(demo: true, refresh: true)
+                            return
+                        }
                         NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                         async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
                         async let weather: Void = weatherModel.refresh()
@@ -377,6 +393,9 @@ struct HomeView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .alert("模拟模式不支持充值", isPresented: $previewRecharge) {
+            Button("好", role: .cancel) {}
+        }
         .alert("2026 年度报告", isPresented: $annualConsent) {
             Button("取消", role: .cancel) {}
             Button("进入") {
@@ -394,6 +413,12 @@ struct HomeView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+            if let sample = appModel.campusAPI as? GraduateSample, !sample.online {
+                annualEntry = false
+                return
+            }
+            #endif
             if AppRuntime.usesIsolatedUITestStorage {
                 annualEntry = demo && ProcessInfo.processInfo.arguments.contains("--demo-annual")
             } else if case .authenticated = appModel.sessionState {
@@ -406,10 +431,13 @@ struct HomeView: View {
             CardRechargeView(appModel: appModel).androidDetailScreen()
         }
         .task {
-            await loadLayout()
-            await weatherModel.start()
+            if !appModel.isGraduatePreview {
+                await loadLayout()
+                await weatherModel.start()
+            }
         }
         .retryOnReconnect {
+            guard !appModel.isGraduatePreview else { return }
             await model.recoverIfNeeded()
             if effectiveShowWeatherOnHome { await weatherModel.recoverIfNeeded() }
         }
@@ -420,6 +448,10 @@ struct HomeView: View {
         .sensoryFeedback(.selection, trigger: isRemoveTargeted) { _, targeted in targeted }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            if appModel.isGraduatePreview {
+                await model.load(demo: true)
+                return
+            }
             while !Task.isCancelled {
                 async let schedule: Void = model.refreshOnEntry(demo: AppRuntime.isDemoSession)
                 async let weather: Void = refreshHomeWeatherIfNeeded()
@@ -429,7 +461,7 @@ struct HomeView: View {
             }
         }
         .onAppear {
-            if requestEdit {
+            if requestEdit && !appModel.isGraduatePreview {
                 beginEditing()
                 requestEdit = false
             }
@@ -501,12 +533,13 @@ struct HomeView: View {
             let row = stack ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
             row {
                 CampusCardPanel(
-                    api: appModel.campusAPI, userID: userID, demo: demo,
-                    paymentCodeRequestID: paymentCodeRequestID,
+                    api: appModel.campusAPI, userID: userID, demo: demo && !appModel.isGraduatePreview,
+                    preview: appModel.isGraduatePreview, paymentCodeRequestID: paymentCodeRequestID,
                     showsFullQRCode: $showsFullQRCode,
                     onFullQRCodeDismiss: onFullQRCodeDismiss
                 ) {
-                    showsCardRecharge = true
+                    if appModel.isGraduatePreview { previewRecharge = true }
+                    else { showsCardRecharge = true }
                 }
                     .frame(maxWidth: .infinity)
 
@@ -664,7 +697,7 @@ struct HomeView: View {
     }
 
     private var effectiveShowWeatherOnHome: Bool {
-        showWeatherOnHome || demoForcesCompactWeather
+        !appModel.isGraduatePreview && (showWeatherOnHome || demoForcesCompactWeather)
     }
 
     private var effectiveWeatherHomeMode: WeatherHomeMode {

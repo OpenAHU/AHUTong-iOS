@@ -18,7 +18,7 @@ struct SettingsView: View {
     @State private var isCheckingUpdate = false
     #endif
     @State private var showsPrivacyConsent = false
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     @State private var taps = VersionTapSequence()
     @State private var showDiagnostics = false
     #endif
@@ -78,7 +78,7 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.large)
         .toolbar(.visible, for: .navigationBar)
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         .navigationDestination(isPresented: $showDiagnostics) {
             DebugPanel(online: onboardingModel.consent.privacyDecision == .accepted).androidDetailScreen()
         }
@@ -162,7 +162,7 @@ struct SettingsView: View {
         .padding(.horizontal, 24).padding(.vertical, 16)
 
         .componentSurface(26, fill: AndroidParityPalette.primaryContainer(colorScheme))
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         .contentShape(Rectangle())
         .onTapGesture {
             if taps.register(at: ProcessInfo.processInfo.systemUptime) {

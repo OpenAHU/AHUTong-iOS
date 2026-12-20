@@ -62,18 +62,15 @@ final class DebugSessionTests: XCTestCase {
         XCTAssertEqual(HomeCourseSummary.make(courses: courses, now: duringClass.date, calendar: ScheduleCalendar.campus).title, "正在上课")
     }
 
-    func testGraduateSampleScenariosBuildDifferentReportsWithoutExamRecords() {
+    func testGraduateSampleContainsOnlySupportedSources() {
         let sample = GraduateSample(week: 8)
-        let report = sample.report(cardOnly: false)
+        let report = sample.report()
         XCTAssertNil(report.exam)
         XCTAssertNotNil(report.attendance)
         XCTAssertNotNil(report.timetable)
         XCTAssertEqual(report.bill?.expenseCount, 40)
-        let partial = sample.report(cardOnly: true)
-        XCTAssertNil(partial.timetable)
-        XCTAssertNil(partial.attendance)
-        XCTAssertTrue(partial.hasData)
-        XCTAssertEqual(partial.missingSources.map(\.id), ["attendance", "timetable"])
+        XCTAssertTrue(report.hasData)
+        XCTAssertTrue(report.missingSources.isEmpty)
     }
 }
 #endif

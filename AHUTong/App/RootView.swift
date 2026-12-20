@@ -44,7 +44,7 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
-    #if DEBUG || AHUTONG_ALPHA
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     @ObservedObject private var debug = DebugSession.shared
     #endif
     #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
@@ -140,7 +140,7 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         .overlay { DebugFPSOverlay() }
         .modifier(TestFlightPrompt(update: $debug.prompt))
         #endif
@@ -250,7 +250,7 @@ struct RootView: View {
     }
 
     private var canPresentUpdate: Bool {
-        #if DEBUG || AHUTONG_ALPHA
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         if debug.prompt != nil { return false }
         #endif
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
