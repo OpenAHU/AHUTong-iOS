@@ -4,13 +4,13 @@ import CommonCrypto
 /// One instance per verified student session. All rotated cookies stay in that session.
 actor GraduateAcademicClient {
     let portal: GraduatePortal
-    private var cookies: AcademicCookies
+    private var cookies: CampusCookieJar
     private let transport: any NetworkTransport
     private var previousRead: Task<Void, Never>?
 
     init(portal: GraduatePortal, cookies: [CampusCookie], transport: any NetworkTransport = AcademicHTTPTransport()) {
         self.portal = portal
-        self.cookies = AcademicCookies(cookies)
+        self.cookies = CampusCookieJar(cookies)
         self.transport = transport
     }
 

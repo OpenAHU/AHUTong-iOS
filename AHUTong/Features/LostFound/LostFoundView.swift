@@ -101,7 +101,11 @@ final class LostFoundViewModel: ObservableObject {
         isLoggingIntoCampus = true
         defer { isLoggingIntoCampus = false }
         do {
-            try await campusAPI.refreshSession(scope: .campusCard)
+            let coordinator = SessionRefreshCoordinator.shared
+            let observed = await coordinator.revision(scope: .campusCard)
+            try await coordinator.refresh(scope: .campusCard, observedRevision: observed) { [campusAPI] in
+                try await campusAPI.refreshSession(scope: .campusCard)
+            }
             needsCampusLogin = false
             await load()
         } catch {

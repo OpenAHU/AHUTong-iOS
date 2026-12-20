@@ -56,7 +56,7 @@ targetTemplates:
     settings:
       base:
         MARKETING_VERSION: &tfVersion 1.0.0
-        CURRENT_PROJECT_VERSION: &tfBuild 4
+        CURRENT_PROJECT_VERSION: &tfBuild 6
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LOCAL_SCHEDULE"
         AHUTONG_SCHEDULE_ID: &tfID org.openahu.ahutong
         AHUTONG_APP_GROUP: group.$(AHUTONG_SCHEDULE_ID).shared

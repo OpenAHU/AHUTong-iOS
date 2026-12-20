@@ -156,6 +156,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         credentialStore: CredentialStore = CredentialStore(),
         refreshCoordinator: SessionRefreshCoordinator = .shared,
         academicSSO: AcademicSSOClient = AcademicSSOClient(),
+        campusCardLogin: CampusCardLoginFlow = .shared,
         authenticateGraduate: (@MainActor @Sendable (LoginCredentials) async throws -> CampusWebAuthenticationResult)? = nil,
         authenticate: (@MainActor @Sendable (CampusSessionScope, LoginCredentials) async throws -> CampusWebAuthenticationResult)? = nil
     ) {
@@ -170,7 +171,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
             case .academic:
                 try await academicSSO.signIn(credentials, target: .undergraduate)
             case .campusCard:
-                try await CampusWebAuthenticationService.shared.refreshCampusCard(credentials: credentials)
+                try await campusCardLogin.renew(credentials: credentials)
             }
         }
         self.authenticateGraduate = authenticateGraduate ?? { credentials in
@@ -191,7 +192,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
         if let flat = try? JSONDecoder().decode([CampusCookie].self, from: Data(cookiesJSON.utf8)) {
             let scoped = CampusCookieMerger.normalizedStudentCookies(flat)
             let hasAcademicCookies = flat.contains {
-                AcademicCookies.domain($0) == GraduatePortal.host || $0.name == "CASTGC"
+                CampusCookieJar.domain($0) == GraduatePortal.host || $0.name == "CASTGC"
             }
             if isPostgraduate || scoped != nil || hasAcademicCookies {
                 let seed = String(decoding: try JSONEncoder().encode(scoped ?? flat), as: UTF8.self)
@@ -375,7 +376,7 @@ actor RustCampusCoreAPI: CampusCoreAPI {
                     throw CampusCoreError.credentialsUnavailable
                 }
                 if scope == .campusCard {
-                    let active = try await CampusForegroundReadiness.wait()
+                    let active = try await CampusForegroundReadiness.waitForActiveApp()
                     guard CampusCardAutomaticLoginPolicy.canAttempt(
                         snapshot: snapshot, credentials: credentials, isActive: active
                     ) else { throw CampusWebAuthenticationError.inactive }

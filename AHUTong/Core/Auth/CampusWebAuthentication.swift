@@ -3,130 +3,10 @@ import SwiftUI
 import UIKit
 import WebKit
 
-enum CampusSessionScope: String, Codable, Hashable, Sendable {
-    case academic
-    case campusCard
-}
-
-struct CampusWebAuthenticationResult: Sendable {
-    let credentials: LoginCredentials?
-    let cookies: [CampusCookie]
-    var graduatePortal: GraduatePortal? = nil
-
-    func sessionCookies(merging existing: [CampusCookie]) -> [CampusCookie] {
-        guard graduatePortal != nil else { return CampusCookieMerger.merge(existing: existing, incoming: cookies) }
-        // This is a complete verified graduate session. Never resurrect an expired CAS
-        // or GMIS cookie from the previous snapshot. Keep unrelated services intact.
-        let otherServices = existing.filter {
-            !["one.ahu.edu.cn", GraduatePortal.host].contains(AcademicCookies.domain($0)) && $0.name != "CASTGC"
-        }
-        let persistent = cookies.filter {
-            $0.path?.range(of: "/(S(", options: .caseInsensitive) == nil
-        }
-        return CampusCookieMerger.merge(existing: otherServices, incoming: persistent)
-    }
-}
-
-enum CampusCookieMerger {
-    // The student portal issues SESSION for /student/. Older flat snapshots can also
-    // contain an unrelated root SESSION. Sending both makes login depend on jar order.
-    static func normalizedStudentCookies(_ cookies: [CampusCookie]) -> [CampusCookie]? {
-        func isJWSession(_ cookie: CampusCookie) -> Bool {
-            cookie.name == "SESSION" && normalizedDomain(cookie.domain) == "jw.ahu.edu.cn"
-        }
-        guard let student = cookies.last(where: {
-            isJWSession($0) && ($0.path == "/student/" || $0.path == "/student") && !$0.value.isEmpty
-        }) else { return nil }
-        return cookies.filter { cookie in
-            guard isJWSession(cookie) else { return true }
-            let path = CampusCookie.normalizedPath(cookie.path)
-            return path != "/" && path != "/student" && path != "/student/"
-        } + [student]
-    }
-
-    static func merge(existing: [CampusCookie], incoming: [CampusCookie]) -> [CampusCookie] {
-        var result = existing
-        for cookie in incoming {
-            result.removeAll {
-                $0.name == cookie.name
-                    && normalizedDomain($0.domain) == normalizedDomain(cookie.domain)
-                    && CampusCookie.normalizedPath($0.path) == CampusCookie.normalizedPath(cookie.path)
-            }
-            result.append(cookie)
-        }
-        return result
-    }
-
-    private static func normalizedDomain(_ value: String) -> String {
-        value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-    }
-}
-
-enum CampusWebAuthenticationError: LocalizedError, Equatable, Sendable {
-    case cancelled
-    case inactive
-    case timedOut
-    case blockedNavigation
-    case credentialsUnavailable
-    case credentialCaptureFailed
-    case deviceRejected
-    case credentialsRejected
-    case interactionRequired
-    case academicFormUnavailable
-    case invalidResponse
-    case navigationFailed
-    case campusCardPageChanged
-    case campusCardCaptchaRequestFailed(CampusCardCaptchaFetchError)
-    case campusCardOCRFailed(CampusCaptchaRecognitionError)
-    case campusCardSchoolSessionMissing
-    case campusCardCaptchaRejected
-    case campusCardLoginResponseInvalid
-    case campusCardSchoolRejected
-
-    var errorDescription: String? {
-        switch self {
-        case .cancelled: "已取消登录"
-        case .inactive: "请回到 App 前台后重试登录"
-        case .timedOut: "校方登录超时，请重试"
-        case .blockedNavigation: "已阻止打开非校方登录页面"
-        case .credentialsUnavailable: "本机没有可用的登录信息"
-        case .credentialCaptureFailed: "校园登录已成功，但未能读取这次提交的账号密码，请返回重试"
-        case .deviceRejected: "校方未通过登录验证，请核对账号和密码，或使用校方网页登录"
-        case .credentialsRejected: "账号或密码已失效，请重新登录"
-        case .interactionRequired: "校方登录需要您继续操作"
-        case .academicFormUnavailable: "教务登录页面暂未就绪，请稍后重试"
-        case .invalidResponse: "校方登录页返回了无法识别的结果"
-        case .navigationFailed: "校方登录页加载失败，请检查网络"
-        case .campusCardPageChanged: "校方登录页面结构或地址已变化"
-        case let .campusCardCaptchaRequestFailed(reason): reason.localizedDescription
-        case let .campusCardOCRFailed(reason): reason.localizedDescription
-        case .campusCardSchoolSessionMissing: "校方验证码会话 Cookie 缺失或失效"
-        case .campusCardCaptchaRejected: "校方拒绝本次验证码（识别结果可能不正确）"
-        case .campusCardLoginResponseInvalid: "校方登录接口返回异常或网络失败"
-        case .campusCardSchoolRejected: "校方未接受自动登录（验证码或账号信息）"
-        }
-    }
-}
-
-enum AcademicLoginFailurePolicy {
-    /// A CAPTCHA, a locked account or a transient CAS error is not proof that
-    /// the password is wrong. Never delete credentials for an arbitrary banner.
-    static func error(for message: String?) -> CampusWebAuthenticationError {
-        let text = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let explicitRejections = [
-            "用户名或密码错误", "用户名或密码不正确", "用户名或密码有误",
-            "账号或密码错误", "帐号或密码错误", "invalid username or password"
-        ]
-        return explicitRejections.contains(where: text.contains)
-            ? .credentialsRejected : .interactionRequired
-    }
-}
-
 enum CampusWebNavigationPolicy {
     static let academicEntryURL = URL(string: "https://jw.ahu.edu.cn/student/sso/login")!
-    static let campusCardEntryURL = URL(string: "https://adwmh.ahu.edu.cn/index/tologin")!
 
-    static func isAllowed(_ url: URL, scope: CampusSessionScope) -> Bool {
+    static func isAllowed(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               url.port == nil || url.port == 443,
               url.user == nil,
@@ -134,24 +14,13 @@ enum CampusWebNavigationPolicy {
               let host = url.host?.lowercased() else {
             return false
         }
-        switch scope {
-        case .academic:
-            return host == "one.ahu.edu.cn" || host == "jw.ahu.edu.cn" || host == GraduatePortal.host
-        case .campusCard:
-            return host == "adwmh.ahu.edu.cn"
-        }
+        return host == "one.ahu.edu.cn" || host == "jw.ahu.edu.cn" || host == GraduatePortal.host
     }
 
-    static func isSuccess(_ url: URL?, scope: CampusSessionScope) -> Bool {
-        guard let url, isAllowed(url, scope: scope) else { return false }
-        switch scope {
-        case .academic:
-            return url.host?.lowercased() == "jw.ahu.edu.cn"
-                && (url.path == "/student/home" || url.path.hasPrefix("/student/home/"))
-        case .campusCard:
-            return url.host?.lowercased() == "adwmh.ahu.edu.cn"
-                && url.path == "/index/user/success"
-        }
+    static func isSuccess(_ url: URL?) -> Bool {
+        guard let url, isAllowed(url) else { return false }
+        return url.host?.lowercased() == "jw.ahu.edu.cn"
+            && (url.path == "/student/home" || url.path.hasPrefix("/student/home/"))
     }
 }
 
@@ -160,12 +29,11 @@ enum CampusWebDialogPolicy {
         _ value: String,
         scheme: String,
         host: String,
-        isMainFrame: Bool,
-        scope: CampusSessionScope
+        isMainFrame: Bool
     ) -> String? {
         guard isMainFrame,
               let url = URL(string: "\(scheme)://\(host)/"),
-              CampusWebNavigationPolicy.isAllowed(url, scope: scope) else {
+              CampusWebNavigationPolicy.isAllowed(url) else {
             return nil
         }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,16 +48,6 @@ enum CampusCredentialCapturePolicy {
             && scheme.lowercased() == "https"
             && host.lowercased() == "one.ahu.edu.cn"
             && (path == "/cas/login" || path.hasPrefix("/cas/login/"))
-    }
-}
-
-enum CampusCardAutomaticLoginPolicy {
-    static func canAttempt(
-        snapshot: CampusSessionSnapshot?,
-        credentials: LoginCredentials?,
-        isActive: Bool
-    ) -> Bool {
-        snapshot != nil && credentials != nil && isActive
     }
 }
 
@@ -232,20 +90,13 @@ final class SubmittedCredentialsCollector {
 }
 
 enum CampusWebCookiePolicy {
-    static func cookies(from values: [HTTPCookie], scope: CampusSessionScope) -> [CampusCookie] {
+    static func cookies(from values: [HTTPCookie]) -> [CampusCookie] {
         values.compactMap { value in
             let domain = value.domain
                 .trimmingCharacters(in: CharacterSet(charactersIn: "."))
                 .lowercased()
-            let allowed: Bool
-            switch scope {
-            case .academic:
-                allowed = domain == "one.ahu.edu.cn" || domain == "jw.ahu.edu.cn"
-                    || domain == GraduatePortal.host || domain == "ahu.edu.cn"
-            case .campusCard:
-                allowed = domain == "adwmh.ahu.edu.cn" || domain == "ahu.edu.cn"
-            }
-            guard allowed else { return nil }
+            guard ["one.ahu.edu.cn", "jw.ahu.edu.cn", GraduatePortal.host, "ahu.edu.cn"].contains(domain)
+                else { return nil }
             return CampusCookie(
                 name: value.name,
                 value: value.value,
@@ -268,46 +119,21 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     enum Mode {
         case visibleAcademic
         case visibleGraduate
-        case visibleCampusCard(LoginCredentials)
-        case hiddenCampusCard(LoginCredentials)
-
-        var scope: CampusSessionScope {
-            switch self {
-            case .visibleAcademic, .visibleGraduate: .academic
-            case .visibleCampusCard, .hiddenCampusCard: .campusCard
-            }
-        }
-
-        var timeout: TimeInterval { isVisible ? 30 : 60 }
-
-        var isVisible: Bool {
-            switch self {
-            case .visibleAcademic, .visibleGraduate, .visibleCampusCard: true
-            case .hiddenCampusCard: false
-            }
-        }
     }
+
+    static let navigationTimeout: TimeInterval = 30
 
     @Published private(set) var usesGraduatePortal: Bool
     @Published private(set) var errorMessage: String?
     @Published private(set) var progress = 0.0
     @Published private(set) var schoolAlertMessage: String?
-    @Published private(set) var isSubmittingCampusCard = false
     let webView: WKWebView
 
     private static let captureHandler = "campusCredentialCapture"
-    private static let campusServiceStatusHandler = "campusServiceStatus"
     private let mode: Mode
-    private let captchaRecognizer: any CampusCaptchaRecognizing
-    private let captchaClient: CampusCardCaptchaClient
-    private let cardLoginClient: CampusCardLoginClient
     private var continuation: CheckedContinuation<CampusWebAuthenticationResult, Error>?
-    private var timeoutTask: Task<Void, Never>?
-    private var campusBindTimeoutTask: Task<Void, Never>?
-    private var campusLoginTask: Task<Void, Never>?
     private var schoolAlertCompletion: (@MainActor @Sendable () -> Void)?
     private let submittedCredentials = SubmittedCredentialsCollector()
-    private var attemptedAutomation = false
     private var provisionalNavigation: WKNavigation?
     private let replacedNavigations = NSHashTable<WKNavigation>.weakObjects()
     private var upgradedGraduateCallbacks = Set<URL>()
@@ -324,20 +150,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     init(
         mode: Mode,
         academicSSO: AcademicSSOClient = AcademicSSOClient(),
-        makeWebView: (WKWebViewConfiguration) -> WKWebView = { WKWebView(frame: .zero, configuration: $0) },
-        captchaRecognizer: any CampusCaptchaRecognizing = RemoteCampusCaptchaRecognizer(),
-        captchaClient: CampusCardCaptchaClient = CampusCardCaptchaClient(),
-        cardLoginClient: CampusCardLoginClient = CampusCardLoginClient()
+        makeWebView: (WKWebViewConfiguration) -> WKWebView = { WKWebView(frame: .zero, configuration: $0) }
     ) {
         self.mode = mode
         self.academicSSO = academicSSO
-        switch mode {
-        case .visibleGraduate: usesGraduatePortal = true
-        default: usesGraduatePortal = false
-        }
-        self.captchaRecognizer = captchaRecognizer
-        self.captchaClient = captchaClient
-        self.cardLoginClient = cardLoginClient
+        usesGraduatePortal = mode == .visibleGraduate
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.limitsNavigationsToAppBoundDomains = true
@@ -348,52 +165,29 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = mode.isVisible
+        webView.allowsBackForwardNavigationGestures = true
         configureScripts()
-    }
-
-    deinit {
-        timeoutTask?.cancel()
-        campusBindTimeoutTask?.cancel()
-        campusLoginTask?.cancel()
     }
 
     func start() async throws -> CampusWebAuthenticationResult {
         guard continuation == nil, !completed else {
             throw CampusWebAuthenticationError.invalidResponse
         }
-        if !mode.isVisible, UIApplication.shared.applicationState != .active {
-            throw CampusWebAuthenticationError.inactive
-        }
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
-            let entryURL = mode.scope == .campusCard ? CampusWebNavigationPolicy.campusCardEntryURL
-                : (usesGraduatePortal ? GraduatePortal.entry : CampusWebNavigationPolicy.academicEntryURL)
+            let entryURL = usesGraduatePortal ? GraduatePortal.entry : CampusWebNavigationPolicy.academicEntryURL
             var request = URLRequest(
                 url: entryURL,
                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                timeoutInterval: mode.timeout
+                timeoutInterval: Self.navigationTimeout
             )
             request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             webView.load(request)
-            if !mode.isVisible {
-                let timeout = Duration.seconds(mode.timeout)
-                timeoutTask = Task { [weak self] in
-                    try? await Task.sleep(for: timeout)
-                    guard !Task.isCancelled else { return }
-                    self?.finish(throwing: CampusWebAuthenticationError.timedOut)
-                }
-            }
         }
     }
 
     func cancel() {
         finish(throwing: CampusWebAuthenticationError.cancelled)
-    }
-
-    func deferUntilForeground() {
-        guard !mode.isVisible else { return }
-        finish(throwing: CampusWebAuthenticationError.inactive)
     }
 
     func dismissSchoolAlert() {
@@ -413,16 +207,9 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             message,
             scheme: frame.securityOrigin.protocol,
             host: frame.securityOrigin.host,
-            isMainFrame: frame.isMainFrame,
-            scope: mode.scope
+            isMainFrame: frame.isMainFrame
         ) else {
             completionHandler()
-            return
-        }
-        stopCampusBindFeedback()
-        if !mode.isVisible {
-            completionHandler()
-            finish(throwing: CampusWebAuthenticationError.interactionRequired)
             return
         }
         dismissSchoolAlert()
@@ -440,7 +227,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             return .cancel
         }
         guard let url = navigationAction.request.url,
-              CampusWebNavigationPolicy.isAllowed(url, scope: mode.scope) else {
+              CampusWebNavigationPolicy.isAllowed(url) else {
             errorMessage = CampusWebAuthenticationError.blockedNavigation.localizedDescription
             return .cancel
         }
@@ -457,7 +244,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     ) async -> WKNavigationResponsePolicy {
         guard !completed, !verifyingGraduate else { return .cancel }
         guard let url = navigationResponse.response.url,
-              CampusWebNavigationPolicy.isAllowed(url, scope: mode.scope) else {
+              CampusWebNavigationPolicy.isAllowed(url) else {
             errorMessage = CampusWebAuthenticationError.blockedNavigation.localizedDescription
             return .cancel
         }
@@ -468,15 +255,11 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             }
             if usesGraduatePortal, navigationResponse.isForMainFrame {
                 if response.statusCode == 412 {
-                    if mode.isVisible {
-                        showingGraduateVerification = true
-                        errorMessage = "请在校方页面完成验证后继续"
-                        return .allow
-                    }
-                    finish(throwing: CampusWebAuthenticationError.interactionRequired)
-                } else {
-                    finish(throwing: GraduatePortalError.service(response.statusCode))
+                    showingGraduateVerification = true
+                    errorMessage = "请在校方页面完成验证后继续"
+                    return .allow
                 }
+                finish(throwing: GraduatePortalError.service(response.statusCode))
             } else {
                 errorMessage = CampusWebAuthenticationError.navigationFailed.localizedDescription
             }
@@ -496,30 +279,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             return
         }
         if let url = webView.url, tryGraduatePortal(after: url, status: 200) { return }
-        if !usesGraduatePortal && CampusWebNavigationPolicy.isSuccess(webView.url, scope: mode.scope) {
-            stopCampusBindFeedback()
+        if !usesGraduatePortal && CampusWebNavigationPolicy.isSuccess(webView.url) {
             Task { await finishSuccessfully() }
-            return
-        }
-        switch mode {
-        case let .visibleCampusCard(credentials):
-            prefillCampusCardLogin(credentials)
-        case let .hiddenCampusCard(credentials):
-            guard webView.url?.host?.lowercased() == "adwmh.ahu.edu.cn",
-                  webView.url?.path == "/index/tologin" else {
-                finish(throwing: CampusWebAuthenticationError.campusCardPageChanged)
-                return
-            }
-            guard !attemptedAutomation else {
-                finish(throwing: CampusWebAuthenticationError.campusCardPageChanged)
-                return
-            }
-            attemptedAutomation = true
-            campusLoginTask = Task { [weak self] in
-                await self?.automateCampusCardLogin(credentials)
-            }
-        case .visibleAcademic, .visibleGraduate:
-            break
         }
     }
 
@@ -529,7 +290,6 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         graduatePageTask = nil
         provisionalNavigation = navigation
         showingGraduateVerification = false
-        stopCampusBindFeedback()
         progress = 0
         errorMessage = nil
     }
@@ -551,10 +311,6 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == Self.campusServiceStatusHandler {
-            handleCampusServiceStatus(message)
-            return
-        }
         guard message.name == Self.captureHandler,
               let body = message.body as? [String: Any],
               let path = body["path"] as? String,
@@ -573,49 +329,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         submittedCredentials.capture(LoginCredentials(studentID: canonicalID, password: password))
     }
 
-    private func handleCampusServiceStatus(_ message: WKScriptMessage) {
-        guard case let .visibleCampusCard(credentials) = mode,
-              message.frameInfo.isMainFrame,
-              message.frameInfo.securityOrigin.protocol.lowercased() == "https",
-              message.frameInfo.securityOrigin.host.lowercased() == "adwmh.ahu.edu.cn",
-              let body = message.body as? [String: Any],
-              body["path"] as? String == "/index/tologin",
-              let kind = body["kind"] as? String else { return }
-
-        switch kind {
-        case "submit":
-            guard !isSubmittingCampusCard else { return }
-            errorMessage = nil
-            isSubmittingCampusCard = true
-            campusBindTimeoutTask?.cancel()
-            campusBindTimeoutTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(25))
-                guard !Task.isCancelled, let self, !self.completed,
-                      self.webView.url?.path == "/index/tologin" else { return }
-                self.isSubmittingCampusCard = false
-                self.errorMessage = "校方登录请求尚未完成，请检查网络后重试"
-            }
-            let captcha = body["captcha"] as? String ?? ""
-            campusLoginTask = Task { [weak self] in
-                await self?.submitCampusCardLogin(credentials: credentials, captcha: captcha)
-            }
-        default:
-            break
-        }
-    }
-
-    private func stopCampusBindFeedback() {
-        campusBindTimeoutTask?.cancel()
-        campusBindTimeoutTask = nil
-        isSubmittingCampusCard = false
-    }
-
     private func configureScripts() {
-        if case .visibleCampusCard = mode {
-            configureCampusCardScripts()
-            return
-        }
-        guard mode.scope == .academic && mode.isVisible else { return }
         let script = #"""
         (() => {
           const capture = () => {
@@ -654,119 +368,6 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         )
     }
 
-    private func configureCampusCardScripts() {
-        let script = #"""
-        (() => {
-          const isLoginPage = () => location.protocol === 'https:'
-              && location.hostname === 'adwmh.ahu.edu.cn'
-              && location.pathname === '/index/tologin';
-          document.addEventListener('click', event => {
-            if (!isLoginPage() || !(event.target instanceof Element)
-                || !event.target.closest('#btnlogin')) return;
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            const captcha = document.querySelector('#imgcode')?.value || '';
-            window.webkit.messageHandlers.campusServiceStatus.postMessage({
-              kind: 'submit', captcha, path: location.pathname
-            });
-          }, true);
-          document.addEventListener('DOMContentLoaded', () => {
-            if (!isLoginPage()) return;
-            const button = document.querySelector('#btnlogin');
-            if (button) button.textContent = '登录校园服务';
-            const description = document.querySelector('.weui-cells__title.title');
-            if (description && description.textContent.includes('进行绑定')) {
-              description.textContent = '使用已保存的校园账号登录，请填写图形验证码';
-            }
-          }, {once: true});
-        })();
-        """#
-        let controller = webView.configuration.userContentController
-        controller.add(self, name: Self.campusServiceStatusHandler)
-        controller.addUserScript(
-            WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
-    }
-
-    private func prefillCampusCardLogin(_ credentials: LoginCredentials) {
-        guard !attemptedAutomation else { return }
-        attemptedAutomation = true
-        let script = #"""
-        const usernameField = document.querySelector('#username');
-        const passwordField = document.querySelector('#pwd');
-        if (!usernameField || !passwordField) return false;
-        usernameField.value = username;
-        passwordField.value = password;
-        usernameField.readOnly = true;
-        passwordField.readOnly = true;
-        usernameField.dispatchEvent(new Event('input', {bubbles: true}));
-        passwordField.dispatchEvent(new Event('input', {bubbles: true}));
-        return true;
-        """#
-        webView.callAsyncJavaScript(
-            script,
-            arguments: [
-                "username": credentials.studentID,
-                "password": credentials.password
-            ],
-            in: nil,
-            in: .page,
-            completionHandler: nil
-        )
-        submittedCredentials.capture(credentials)
-    }
-
-    private func submitCampusCardLogin(credentials: LoginCredentials, captcha: String) async {
-        do {
-            let cookies = await currentSchoolCookies()
-            guard !completed, !Task.isCancelled else { return }
-            let authenticatedCookies = try await cardLoginClient.login(
-                credentials: credentials,
-                captcha: captcha,
-                cookies: cookies
-            )
-            guard !completed, !Task.isCancelled else { return }
-            submittedCredentials.capture(credentials)
-            finish(returning: CampusWebAuthenticationResult(
-                credentials: credentials,
-                cookies: authenticatedCookies
-            ))
-        } catch {
-            guard !completed, !Task.isCancelled else { return }
-            stopCampusBindFeedback()
-            errorMessage = error is URLError
-                ? "校方登录请求失败，请检查网络后重试"
-                : error.localizedDescription
-        }
-    }
-
-    private func automateCampusCardLogin(_ credentials: LoginCredentials) async {
-        do {
-            guard webView.url?.scheme == "https",
-                  webView.url?.host?.lowercased() == "adwmh.ahu.edu.cn",
-                  webView.url?.path == "/index/tologin" else {
-                throw CampusWebAuthenticationError.campusCardPageChanged
-            }
-            let cookies = await currentSchoolCookies()
-            guard !completed, !Task.isCancelled else { return }
-            let authenticatedCookies = try await CampusCardLoginFlow(
-                captchaClient: captchaClient, recognizer: captchaRecognizer, loginClient: cardLoginClient
-            ).login(credentials: credentials, cookies: cookies)
-            guard !completed, !Task.isCancelled else { return }
-            submittedCredentials.capture(credentials)
-            finish(returning: CampusWebAuthenticationResult(
-                credentials: credentials,
-                cookies: authenticatedCookies
-            ))
-        } catch let error as CampusWebAuthenticationError {
-            guard !completed else { return }
-            finish(throwing: error)
-        } catch {
-            guard !completed else { return }
-            finish(throwing: CampusWebAuthenticationError.campusCardLoginResponseInvalid)
-        }
-    }
-
     private func wasReplaced(_ navigation: WKNavigation?) -> Bool {
         guard let navigation else { return false }
         return replacedNavigations.contains(navigation)
@@ -776,7 +377,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         // Cancelling a redirect can deliver WebKit error 102 for the old load after
         // the HTTPS load has started. Only retire that specific navigation.
         if let previous = provisionalNavigation { replacedNavigations.add(previous) }
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: mode.timeout)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.navigationTimeout)
         provisionalNavigation = browser.load(request)
         if provisionalNavigation == nil { finish(throwing: GraduatePortalError.redirectFailed) }
     }
@@ -833,7 +434,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
                     verifyingGraduate = false
                     replaceGraduateNavigation(in: webView, with: GraduatePortal.entry)
                 }
-            } catch CampusWebAuthenticationError.interactionRequired where mode.isVisible {
+            } catch CampusWebAuthenticationError.interactionRequired {
                 guard !completed, !Task.isCancelled else { return }
                 verifyingGraduate = false
                 replaceGraduateNavigation(in: webView, with: GraduatePortal.entry)
@@ -856,7 +457,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
                 continuation.resume(returning: $0)
             }
         }
-        return CampusWebCookiePolicy.cookies(from: values, scope: mode.scope)
+        return CampusWebCookiePolicy.cookies(from: values)
     }
 
     private func tryGraduatePortal(after url: URL, status: Int) -> Bool {
@@ -903,12 +504,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private func finishSuccessfully(graduatePortal: GraduatePortal? = nil) async {
         guard !finishingSuccessfully, !completed else { return }
         finishingSuccessfully = true
-        let credentials: LoginCredentials?
-        if mode.scope == .academic {
-            credentials = await submittedCredentials.wait()
-        } else {
-            credentials = submittedCredentials.credentials
-        }
+        let credentials = await submittedCredentials.wait()
         guard !completed else { return }
         let cookies = await currentSchoolCookies()
         guard !completed else { return }
@@ -916,7 +512,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             finish(throwing: CampusWebAuthenticationError.invalidResponse)
             return
         }
-        if mode.scope == .academic, credentials == nil {
+        if credentials == nil {
             finish(throwing: CampusWebAuthenticationError.credentialCaptureFailed)
             return
         }
@@ -938,9 +534,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
             if urlError.code == .appTransportSecurityRequiresSecureConnection, let url = urlError.failingURL,
                followGraduateRedirect(URLRequest(url: url), in: webView) { return }
         }
-        if !mode.isVisible, let urlError = error as? URLError {
-            finish(throwing: URLError(urlError.code))
-        } else if usesGraduatePortal {
+        if usesGraduatePortal {
             finish(throwing: GraduatePortalError.loadFailed((error as NSError).code))
         } else {
             finish(throwing: CampusWebAuthenticationError.navigationFailed)
@@ -950,13 +544,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private func finish(returning result: CampusWebAuthenticationResult) {
         guard !completed else { return }
         completed = true
-        campusLoginTask?.cancel()
-        campusLoginTask = nil
-        stopCampusBindFeedback()
         dismissSchoolAlert()
         submittedCredentials.cancel()
-        timeoutTask?.cancel()
-        timeoutTask = nil
         webView.stopLoading()
         continuation?.resume(returning: result)
         continuation = nil
@@ -966,13 +555,8 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
     private func finish(throwing error: Error) {
         guard !completed else { return }
         completed = true
-        campusLoginTask?.cancel()
-        campusLoginTask = nil
-        stopCampusBindFeedback()
         dismissSchoolAlert()
         submittedCredentials.cancel()
-        timeoutTask?.cancel()
-        timeoutTask = nil
         webView.stopLoading()
         errorMessage = error.localizedDescription
         continuation?.resume(throwing: error)
@@ -991,53 +575,7 @@ final class CampusWebLoginEngine: NSObject, ObservableObject, WKNavigationDelega
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.captureHandler)
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.campusServiceStatusHandler)
         webView.configuration.userContentController.removeAllUserScripts()
-    }
-}
-
-@MainActor
-final class CampusWebAuthenticationService {
-    static let shared = CampusWebAuthenticationService()
-
-    func refreshCampusCard(credentials: LoginCredentials) async throws -> CampusWebAuthenticationResult {
-        try await refreshHidden(mode: .hiddenCampusCard(credentials))
-    }
-
-    private func refreshHidden(mode: CampusWebLoginEngine.Mode) async throws -> CampusWebAuthenticationResult {
-        guard try await CampusForegroundReadiness.wait() else {
-            throw CampusWebAuthenticationError.inactive
-        }
-        let engine = CampusWebLoginEngine(mode: mode)
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow) else {
-            throw CampusWebAuthenticationError.inactive
-        }
-        let host = UIView(frame: CGRect(x: -2, y: -2, width: 1, height: 1))
-        host.alpha = 0.01
-        host.isUserInteractionEnabled = false
-        host.accessibilityElementsHidden = true
-        engine.webView.accessibilityElementsHidden = true
-        engine.webView.frame = host.bounds
-        host.addSubview(engine.webView)
-        window.addSubview(host)
-        let observer = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [weak engine] _ in
-            Task { @MainActor in engine?.deferUntilForeground() }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(observer)
-            host.removeFromSuperview()
-        }
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try await engine.start()
-        } onCancel: {
-            Task { @MainActor in engine.cancel() }
-        }
     }
 }
 
@@ -1097,11 +635,6 @@ struct CampusWebLoginScreen: View {
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(AndroidParityPalette.error)
-                        .padding(12)
-                        .frame(maxWidth: .infinity)
-                        .background(.regularMaterial)
-                } else if engine.isSubmittingCampusCard {
-                    ProgressView("正在提交校园服务登录…")
                         .padding(12)
                         .frame(maxWidth: .infinity)
                         .background(.regularMaterial)

@@ -37,7 +37,7 @@ struct CampusCASForm {
     }
 
     static func isLogin(_ url: URL) -> Bool {
-        CampusWebNavigationPolicy.isAllowed(url, scope: .academic) && url.host?.lowercased() == "one.ahu.edu.cn"
+        CampusWebNavigationPolicy.isAllowed(url) && url.host?.lowercased() == "one.ahu.edu.cn"
             && url.path(percentEncoded: true).range(of: #"^/cas/login(?:;jsessionid=[A-Za-z0-9._-]+)?/?$"#,
                                                     options: .regularExpression) != nil
     }
@@ -45,7 +45,7 @@ struct CampusCASForm {
     private static func isIntendedService(_ url: URL, target: AcademicSSOClient.Target) -> Bool {
         guard url.query == nil, url.fragment == nil else { return false }
         if target == .graduate { return GraduatePortal.isCallback(GraduatePortal.upgradedCallback(url) ?? url) }
-        return CampusWebNavigationPolicy.isAllowed(url, scope: .academic) &&
+        return CampusWebNavigationPolicy.isAllowed(url) &&
             url.host == target.entry.host && url.path == target.entry.path
     }
 
@@ -66,16 +66,5 @@ struct CampusCASForm {
         result["execution"] = execution
         result["_eventId"] = "submit"
         return result
-    }
-
-    static func body(_ fields: [String: String]) throws -> Data {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let encoded = try fields.sorted { $0.key < $1.key }.map { key, value in
-            guard let escaped = value.addingPercentEncoding(withAllowedCharacters: allowed) else {
-                throw CampusWebAuthenticationError.invalidResponse
-            }
-            return "\(key)=\(escaped)"
-        }
-        return Data(encoded.joined(separator: "&").utf8)
     }
 }

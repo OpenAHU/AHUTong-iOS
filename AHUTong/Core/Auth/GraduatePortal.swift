@@ -81,7 +81,7 @@ struct GraduatePortal: Sendable {
     // Known CAS landing pages can interpose a device or account guide after sign-in.
     static func isCASLanding(_ url: URL) -> Bool {
         guard url.host?.lowercased() == "one.ahu.edu.cn",
-              CampusWebNavigationPolicy.isAllowed(url, scope: .academic) else { return false }
+              CampusWebNavigationPolicy.isAllowed(url) else { return false }
         switch url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
         case "tp_tpass/h5":
             return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
@@ -93,7 +93,7 @@ struct GraduatePortal: Sendable {
     }
 
     static func shouldTryAfterUndergraduate(_ url: URL, status: Int) -> Bool {
-        guard url.host == "jw.ahu.edu.cn", CampusWebNavigationPolicy.isAllowed(url, scope: .academic) else { return false }
+        guard url.host == "jw.ahu.edu.cn", CampusWebNavigationPolicy.isAllowed(url) else { return false }
         return [401, 403, 412].contains(status)
             || (200..<300).contains(status) && ["/student/sso/error", "/student/error", "/error"].contains(url.path)
     }

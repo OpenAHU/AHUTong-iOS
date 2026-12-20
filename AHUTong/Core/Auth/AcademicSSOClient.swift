@@ -26,45 +26,6 @@ struct AcademicHTTPTransport: NetworkTransport {
     }
 }
 
-struct AcademicCookies: Sendable {
-    private(set) var values: [CampusCookie]
-
-    init(_ cookies: [CampusCookie]) { values = cookies }
-
-    func attach(to request: inout URLRequest) {
-        request.httpShouldHandleCookies = false
-        guard let url = request.url else { return }
-        let header = values.filter {
-            $0.matches(url) && ($0.name != "CASTGC" || url.host == "one.ahu.edu.cn")
-        }.sorted { ($0.path?.count ?? 0) > ($1.path?.count ?? 0) }
-            .map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        request.setValue(header.isEmpty ? nil : header, forHTTPHeaderField: "Cookie")
-    }
-
-    mutating func receive(_ response: HTTPURLResponse, for url: URL) {
-        guard let host = url.host?.lowercased(), response.url == url else { return }
-        let fields = response.allHeaderFields.reduce(into: [String: String]()) { result, field in
-            if let name = field.key as? String { result[name] = String(describing: field.value) }
-        }
-        let received = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        CampusCookieResponsePolicy.merge(received, into: &values, identityIsAllowed: { cookie in
-            if cookie.name == "CASTGC", host != "one.ahu.edu.cn" { return false }
-            let domain = Self.domain(cookie)
-            return domain == host || domain == "ahu.edu.cn" && host.hasSuffix(".ahu.edu.cn")
-        })
-        // Match the HTTPS-only policy used when importing WebKit cookies.
-        values = values.map { cookie in
-            guard cookie.secure != true else { return cookie }
-            return CampusCookie(name: cookie.name, value: cookie.value, domain: cookie.domain,
-                                path: cookie.path, secure: true, httpOnly: cookie.httpOnly)
-        }
-    }
-
-    static func domain(_ cookie: CampusCookie) -> String {
-        cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-    }
-}
-
 struct AcademicSSOClient: Sendable {
     enum Target: Sendable {
         case undergraduate, graduate
@@ -81,8 +42,8 @@ struct AcademicSSOClient: Sendable {
     func resume(_ snapshot: CampusSessionSnapshot) async throws -> CampusWebAuthenticationResult? {
         guard let saved = try? JSONDecoder().decode([CampusCookie].self, from: Data(snapshot.cookiesJSON.utf8)) else { return nil }
         let central = saved.filter {
-            AcademicCookies.domain($0) == "one.ahu.edu.cn"
-                || ($0.name == "CASTGC" && AcademicCookies.domain($0) == "ahu.edu.cn")
+            CampusCookieJar.domain($0) == "one.ahu.edu.cn"
+                || ($0.name == "CASTGC" && CampusCookieJar.domain($0) == "ahu.edu.cn")
         }
         guard central.contains(where: { $0.name == "CASTGC" && !$0.value.isEmpty && $0.matches(Self.casLogin) }) else { return nil }
         guard try await CampusForegroundReadiness.wait() else { throw CampusWebAuthenticationError.inactive }
@@ -110,8 +71,8 @@ struct AcademicSSOClient: Sendable {
               credentials: LoginCredentials? = nil, detectGraduate: Bool = false) async throws -> CampusWebAuthenticationResult? {
         var target = initial
         let host = target == .graduate ? GraduatePortal.host : "jw.ahu.edu.cn"
-        var jar = AcademicCookies(cookies.filter {
-            ["one.ahu.edu.cn", host, "ahu.edu.cn"].contains(AcademicCookies.domain($0))
+        var jar = CampusCookieJar(cookies.filter {
+            ["one.ahu.edu.cn", host, "ahu.edu.cn"].contains(CampusCookieJar.domain($0))
         })
         var url = start
         var resumed = false
@@ -121,7 +82,7 @@ struct AcademicSSOClient: Sendable {
         for _ in 0..<12 {
             try Task.checkCancellation()
             if target == .graduate, let secure = GraduatePortal.upgradedCallback(url) { url = secure }
-            guard CampusWebNavigationPolicy.isAllowed(url, scope: .academic) else {
+            guard CampusWebNavigationPolicy.isAllowed(url) else {
                 throw CampusWebAuthenticationError.blockedNavigation
             }
             if GraduatePortal.isCASLanding(url) {
@@ -132,7 +93,7 @@ struct AcademicSSOClient: Sendable {
             }
             let central = CampusCASForm.isLogin(url)
             let student = target == .graduate ? GraduatePortal(index: url) : nil
-            let bachelorHome = target == .undergraduate && CampusWebNavigationPolicy.isSuccess(url, scope: .academic)
+            let bachelorHome = target == .undergraduate && CampusWebNavigationPolicy.isSuccess(url)
             let canSwitch = detectGraduate && submitted && target == .undergraduate
             if canSwitch && GraduatePortal.shouldTryAfterUndergraduate(url, status: 200) {
                 target = .graduate
@@ -197,16 +158,16 @@ struct AcademicSSOClient: Sendable {
             } else if !bachelorHome { return nil }
             guard !jar.values.isEmpty || student?.hasSessionPath == true else { return nil }
             guard credentials == nil || submitted else { return nil }
-            let verified = jar.values.filter { student == nil || AcademicCookies.domain($0) != "jw.ahu.edu.cn" }
+            let verified = jar.values.filter { student == nil || CampusCookieJar.domain($0) != "jw.ahu.edu.cn" }
             return CampusWebAuthenticationResult(credentials: credentials, cookies: verified, graduatePortal: student)
         }
         throw CampusWebAuthenticationError.invalidResponse
     }
 
-    private func verifyDevice(_ fields: CampusCASForm.Fields, jar: inout AcademicCookies,
+    private func verifyDevice(_ fields: CampusCASForm.Fields, jar: inout CampusCookieJar,
                               deadline: ContinuousClock.Instant) async throws {
         struct Reply: Decodable { let info: String }
-        func status(_ values: [String: String], jar: inout AcademicCookies) async throws -> String {
+        func status(_ values: [String: String], jar: inout CampusCookieJar) async throws -> String {
             let (data, response) = try await request(CampusCASForm.device, fields: values, jar: &jar, deadline: deadline)
             if response.statusCode >= 500 { throw NetworkError.unacceptableStatusCode(response.statusCode) }
             guard response.statusCode == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
@@ -235,7 +196,7 @@ struct AcademicSSOClient: Sendable {
         } == true
     }
 
-    private func request(_ url: URL, fields: [String: String]? = nil, jar: inout AcademicCookies, deadline: ContinuousClock.Instant) async throws -> (Data, HTTPURLResponse) {
+    private func request(_ url: URL, fields: [String: String]? = nil, jar: inout CampusCookieJar, deadline: ContinuousClock.Instant) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         let remaining = ContinuousClock.now.duration(to: deadline)
         guard remaining > .zero else { throw URLError(.timedOut) }
@@ -249,7 +210,7 @@ struct AcademicSSOClient: Sendable {
             try Task.checkCancellation()
             request.httpMethod = "POST"
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try CampusCASForm.body(fields)
+            request.httpBody = try CampusFormEncoding.body(fields)
         }
         jar.attach(to: &request)
         let (data, response) = try await transport.data(for: request)

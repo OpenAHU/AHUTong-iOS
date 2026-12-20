@@ -4,32 +4,30 @@ import XCTest
 
 final class CampusWebAuthenticationTests: XCTestCase {
     @MainActor
-    func testSilentCampusCardLoginUsesOneMinuteWithoutExtendingVisibleNavigation() {
-        let credentials = LoginCredentials(studentID: "fixture", password: "test-only")
-        XCTAssertEqual(CampusWebLoginEngine.Mode.visibleGraduate.timeout, 30)
-        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenCampusCard(credentials).timeout, 60)
-        XCTAssertEqual(CampusWebLoginEngine.Mode.visibleAcademic.timeout, 30)
+    func testNativeRenewalAndManualPageHaveSeparateTimeouts() {
+        XCTAssertEqual(CampusCardLoginFlow.renewalTimeout, .seconds(60))
+        XCTAssertEqual(CampusWebLoginEngine.navigationTimeout, 30)
     }
 
     func testCampusServiceDialogsOnlySurfaceFromTrustedMainFrame() {
         XCTAssertEqual(
             CampusWebDialogPolicy.message(
-                " 请输入正确的图形验证码 ", scheme: "https", host: "adwmh.ahu.edu.cn",
-                isMainFrame: true, scope: .campusCard
+                " 请输入正确的图形验证码 ", scheme: "https", host: "one.ahu.edu.cn",
+                isMainFrame: true
             ),
             "请输入正确的图形验证码"
         )
         XCTAssertNil(CampusWebDialogPolicy.message(
-            "test-only", scheme: "http", host: "adwmh.ahu.edu.cn",
-            isMainFrame: true, scope: .campusCard
+            "test-only", scheme: "http", host: "one.ahu.edu.cn",
+            isMainFrame: true
         ))
         XCTAssertNil(CampusWebDialogPolicy.message(
             "test-only", scheme: "https", host: "example.com",
-            isMainFrame: true, scope: .campusCard
+            isMainFrame: true
         ))
         XCTAssertNil(CampusWebDialogPolicy.message(
-            "test-only", scheme: "https", host: "adwmh.ahu.edu.cn",
-            isMainFrame: false, scope: .campusCard
+            "test-only", scheme: "https", host: "one.ahu.edu.cn",
+            isMainFrame: false
         ))
     }
 
@@ -44,6 +42,9 @@ final class CampusWebAuthenticationTests: XCTestCase {
         )
         let credentials = LoginCredentials(studentID: "AB220001", password: "test-only")
 
+        XCTAssertFalse(CampusCardAutomaticLoginPolicy.canAttempt(
+            snapshot: snapshot, credentials: .init(studentID: "OTHER", password: "test-only"), isActive: true
+        ))
         XCTAssertTrue(CampusCardAutomaticLoginPolicy.canAttempt(
             snapshot: snapshot, credentials: credentials, isActive: true
         ))
@@ -89,39 +90,31 @@ final class CampusWebAuthenticationTests: XCTestCase {
 
     func testNavigationPolicyAllowsOnlyExpectedHTTPSHosts() throws {
         XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://one.ahu.edu.cn/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://one.ahu.edu.cn/cas/login"))
         ))
         XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "http://one.ahu.edu.cn/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "http://one.ahu.edu.cn/cas/login"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://example.com/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://example.com/cas/login"))
         ))
-        XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/tologin")),
-            scope: .campusCard
+        XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
+            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/tologin"))
         ))
     }
 
     func testSuccessRoutesAreExactSchoolDestinations() throws {
         XCTAssertTrue(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home")),
-            scope: .academic
-        ))
-        XCTAssertTrue(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/user/success")),
-            scope: .campusCard
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/sso/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/user/success"))
+        ))
+        XCTAssertFalse(CampusWebNavigationPolicy.isSuccess(
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/sso/login"))
         ))
     }
 
@@ -148,8 +141,7 @@ final class CampusWebAuthenticationTests: XCTestCase {
         ]))
 
         let cookies = CampusWebCookiePolicy.cookies(
-            from: [allowed, external, insecure],
-            scope: .academic
+            from: [allowed, external, insecure]
         )
 
         XCTAssertEqual(cookies.map(\.name), ["SESSION", "PLAIN"])

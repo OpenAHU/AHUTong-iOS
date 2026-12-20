@@ -15,7 +15,7 @@ enum DiagnosticStage: String, CaseIterable, Sendable {
 enum DiagnosticFailure: String, CaseIterable, Sendable {
     case none, network, sessionExpired, credentialsUnavailable, credentialsRejected
     case invalidResponse, service, unknown
-    case deferred, notForeground, timedOut, interactionRequired, formUnavailable, navigationFailed, campusCardPageChanged
+    case deferred, notForeground, timedOut, interactionRequired, formUnavailable, navigationFailed
     case captchaRequestFailed, captchaRecognitionFailed, captchaRejected, campusCardSessionMissing, campusCardRejected
 
     static func classify(_ error: Error) -> Self {
@@ -32,7 +32,6 @@ enum DiagnosticFailure: String, CaseIterable, Sendable {
             case .credentialsRejected: .credentialsRejected
             case .interactionRequired, .deviceRejected: .interactionRequired
             case .invalidResponse, .campusCardLoginResponseInvalid: .invalidResponse
-            case .campusCardPageChanged: .campusCardPageChanged
             case .campusCardCaptchaRequestFailed(.network), .campusCardOCRFailed(.network): .network
             case .campusCardOCRFailed(.timedOut): .timedOut
             case .campusCardCaptchaRequestFailed(.missingSchoolSession): .campusCardSessionMissing
