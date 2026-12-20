@@ -32,7 +32,7 @@ struct DebugPanel: View {
                 }
                 .accessibilityIdentifier("debug.fps")
             } footer: {
-                Text("每半秒更新，后台暂停。")
+                Text("每半秒统计屏幕回调频率，后台暂停。")
             }
             Section {
                 Button {

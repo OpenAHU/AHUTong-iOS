@@ -569,7 +569,9 @@ final class AppShellUITests: XCTestCase {
         let fps = app.switches["debug.fps"]
         XCTAssertTrue(fps.isHittable)
         fps.tapNativeSwitch()
-        XCTAssertTrue(app.staticTexts["debug.fps.value"].waitForExistence(timeout: 3))
+        let reading = app.staticTexts.matching(identifier: "debug.fps.value")
+            .matching(NSPredicate(format: "label MATCHES %@", "[1-9][0-9]* FPS")).firstMatch
+        XCTAssertTrue(reading.waitForExistence(timeout: 4))
         capture("debug-panel", app: app)
         app.buttons["debug.update.preview"].tap()
         let alert = app.alerts["有可用更新"]

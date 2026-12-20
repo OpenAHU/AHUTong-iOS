@@ -8,6 +8,8 @@
     <string>$(AHUTONG_CANTEEN_WRITE_KEY_BASE64)</string>
     <key>AHUTongSentryDSN</key>
     <string>$(AHUTONG_SENTRY_DSN)</string>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>CFBundleDisplayName</key>
     <string>安大通</string>
     <key>CFBundleExecutable</key>

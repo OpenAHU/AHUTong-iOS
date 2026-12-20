@@ -1,4 +1,5 @@
 import XCTest
+import QuartzCore
 import UserNotifications
 @testable import AHUTong
 
@@ -12,6 +13,15 @@ final class DebugSessionTests: XCTestCase {
         XCTAssertTrue(taps.register(at: 6))
         XCTAssertEqual(taps.remaining, 10)
         XCTAssertFalse(taps.register(at: 6.2))
+    }
+
+    func testProMotionOptInAndMeterRespectScreenCapability() {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CADisableMinimumFrameDurationOnPhone") as? Bool, true)
+        XCTAssertEqual(FrameRateSample.requestedRange(maximumFPS: 60), .default)
+        let range = FrameRateSample.requestedRange(maximumFPS: 120)
+        XCTAssertLessThan(range.minimum, 60)
+        XCTAssertEqual(range.maximum, 120)
+        XCTAssertEqual(range.preferred, 120)
     }
 
     func testFrameRateMeasuresElapsedTimeAndDropsInactiveIntervals() {

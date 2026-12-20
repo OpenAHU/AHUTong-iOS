@@ -76,6 +76,12 @@ struct FrameRateSample {
     private var start: TimeInterval?
     private var frames = 0
 
+    static func requestedRange(maximumFPS: Int) -> CAFrameRateRange {
+        guard maximumFPS > 60 else { return .default }
+        let peak = Float(maximumFPS)
+        return CAFrameRateRange(minimum: 10, maximum: peak, preferred: peak)
+    }
+
     mutating func record(at time: TimeInterval) -> Int? {
         guard let start, time > start, time - start < 2 else {
             self.start = time
@@ -109,7 +115,24 @@ struct DebugFPSOverlay: View {
 private struct FrameRateLabel: UIViewRepresentable {
     final class Meter: UILabel {
         private var sample = FrameRateSample()
-        var link: CADisplayLink?
+        private var link: CADisplayLink?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stop()
+            guard let screen = window?.windowScene?.screen else { return }
+            let link = CADisplayLink(target: self, selector: #selector(frame(_:)))
+            link.preferredFrameRateRange = FrameRateSample.requestedRange(maximumFPS: screen.maximumFramesPerSecond)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            sample = FrameRateSample()
+            text = "— FPS"
+        }
 
         @objc func frame(_ link: CADisplayLink) {
             if let fps = sample.record(at: link.timestamp) { text = "\(fps) FPS" }
@@ -127,16 +150,12 @@ private struct FrameRateLabel: UIViewRepresentable {
         meter.clipsToBounds = true
         meter.isUserInteractionEnabled = false
         meter.accessibilityIdentifier = "debug.fps.value"
-        let link = CADisplayLink(target: meter, selector: #selector(Meter.frame(_:)))
-        link.add(to: .main, forMode: .common)
-        meter.link = link
         return meter
     }
 
     func updateUIView(_ view: Meter, context: Context) {}
     static func dismantleUIView(_ view: Meter, coordinator: ()) {
-        view.link?.invalidate()
-        view.link = nil
+        view.stop()
     }
 }
 #endif
