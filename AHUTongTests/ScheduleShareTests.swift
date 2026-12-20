@@ -72,6 +72,64 @@ final class ScheduleShareTests: XCTestCase {
         XCTAssertEqual(imported.location, "A401")
     }
 
+    func testMalformedAndroidRowsDoNotDiscardValidClocksOrWeeks() throws {
+        let json = """
+        {"v":1,"semester":"2026-2027-1","courses":[null,{"n":"缺节次","ws":[1]},
+         {"n":"研讨课","w":3,"s":1,"e":2,"ws":[7,3,1,3],"c":" 8：10 — 09：50 ","sd":"单","id":"private"}]}
+        """
+        let payload = try JSONDecoder().decode(ScheduleSharePayload.self, from: Data(json.utf8))
+        let courses = try payload.imported(for: semester)
+        XCTAssertEqual(courses.count, 1)
+        XCTAssertEqual(courses.first?.startMinute, 490)
+        XCTAssertEqual(courses.first?.endMinute, 590)
+        XCTAssertEqual(courses.first?.activeWeeks, [1, 3, 7])
+        XCTAssertFalse(try XCTUnwrap(courses.first).courseID.contains("private"))
+    }
+
+    func testRolloverRequiresAConfirmedUnexpiredPreviousTerm() throws {
+        let previous = try XCTUnwrap(Semester.parse(semester))
+        let first = try XCTUnwrap(ReportDates.day("2026-09-28"))
+        let date = try XCTUnwrap(ReportDates.day("2027-02-01"))
+        let expired = try XCTUnwrap(ReportDates.day("2027-02-15"))
+        XCTAssertEqual(Semester.sharing(at: date, cached: previous, start: first), previous)
+        XCTAssertEqual(Semester.sharing(at: expired, cached: previous, start: first), previous.next)
+        XCTAssertEqual(Semester.sharing(at: date, cached: previous, start: nil), previous.next)
+        let payload = try ScheduleSharePayload(semester: semester, start: first, courses: [course])
+        let widget = try payload.widgetSnapshot(now: date) { .unavailable(.signedOut) }
+        XCTAssertEqual(widget.resolved(at: date).currentWeek, 19)
+        XCTAssertThrowsError(try payload.widgetSnapshot(now: expired) { .unavailable(.signedOut) })
+        let wrong = try ScheduleSharePayload(semester: previous.next.rawValue, start: first, courses: [course])
+        XCTAssertThrowsError(try wrong.widgetSnapshot(now: first) { .unavailable(.signedOut) })
+    }
+
+    func testUnsupportedVersionAndOversizedPayloadAreRejectedBeforeImport() {
+        let rows = Array(repeating: "null", count: 501).joined(separator: ",")
+        for (version, courses) in [(2, ""), (1, rows)] {
+            let data = Data(#"{"v":\#(version),"semester":"2026-2027-1","courses":[\#(courses)]}"#.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(ScheduleSharePayload.self, from: data))
+        }
+    }
+
+    func testUnconfirmedCreationDoesNotRepeatTheUpload() async throws {
+        let payload = try ScheduleSharePayload(semester: semester, start: start, courses: [course])
+        actor Requests {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let sent = Requests()
+        let client = ScheduleShareClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            await sent.record()
+            throw URLError(.timedOut)
+        }
+        do {
+            _ = try await client.create(payload, reporter: UUID())
+            XCTFail("Unexpected success")
+        } catch { XCTAssertEqual(error as? ScheduleShareError, .creationUnconfirmed) }
+        let count = await sent.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testWrongSemesterCannotBeImported() async throws {
         let payload = try await client().fetch("ABCD1234")
         XCTAssertThrowsError(try payload.imported(for: "2025-2026-2")) { error in
@@ -115,6 +173,7 @@ final class ScheduleShareTests: XCTestCase {
         let restored = SharedScheduleModel(store: owner)
         await restored.load()
         XCTAssertEqual(restored.mode, .partner)
+        XCTAssertNotNil(restored.imported?.importedAt)
         let another = SharedScheduleModel(store: UserScopedStore(store: store, userID: "B"))
         await another.load()
         XCTAssertNil(another.imported)

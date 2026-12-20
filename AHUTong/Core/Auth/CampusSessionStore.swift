@@ -415,11 +415,12 @@ final class AppModel: ObservableObject {
         default:
             throw ScheduleShareError.notReady
         }
-        guard let snapshot, snapshot.semester == semester,
+        guard let snapshot,
+              snapshot.semester == Semester.sharing(at: now, cached: snapshot.semester, start: snapshot.semesterStart),
               (0..<20).contains(ScheduleCalendar.weekOffset(from: snapshot.semesterStart, to: now)) else {
             throw ScheduleShareError.notReady
         }
-        return try ScheduleSharePayload(semester: semester.rawValue, start: snapshot.semesterStart, courses: snapshot.courses, includeTeachers: includeTeachers)
+        return try ScheduleSharePayload(semester: snapshot.semester.rawValue, start: snapshot.semesterStart, courses: snapshot.courses, includeTeachers: includeTeachers)
     }
 
     private func publishExperienceWidget() async {

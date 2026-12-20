@@ -7,7 +7,7 @@ extension Course {
 #if !LOCAL_SCHEDULE
 
 enum ScheduleShareError: LocalizedError, Equatable {
-    case notReady, invalidCode, expired, invalidSchedule, mismatch, limit, unavailable
+    case notReady, invalidCode, expired, invalidSchedule, mismatch, limit, unavailable, creationUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -18,7 +18,18 @@ enum ScheduleShareError: LocalizedError, Equatable {
         case .mismatch: "学期不一致，无法导入。"
         case .limit: "今日分享次数已达上限。"
         case .unavailable: "课表分享暂不可用，请稍后重试。"
+        case .creationUnconfirmed: "未收到分享码，无法确认是否已生成。重新生成可能再占用一次额度。"
         }
+    }
+}
+
+extension Semester {
+    // Android uses the cached academic term. A confirmed week may cross the calendar cutoff.
+    static func sharing(at date: Date, cached: Semester?, start: Date?) -> Semester {
+        let nominal = current(date: date)
+        guard let cached, let start, cached == nominal.previous, current(date: start) == cached,
+              (0..<20).contains(ScheduleCalendar.weekOffset(from: start, to: date)) else { return nominal }
+        return cached
     }
 }
 
@@ -71,7 +82,8 @@ struct ScheduleSharePayload: Codable, Equatable, Sendable {
         }
 
         private static func clockRange(_ raw: String) -> (Int, Int)? {
-            guard let match = raw.wholeMatch(of: #/(\d{1,2}):([0-5]\d)\s*[-~–]\s*(\d{1,2}):([0-5]\d)/#),
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let match = value.wholeMatch(of: #/(\d{1,2})[:：]([0-5]\d)\s*[-~–—～至]\s*(\d{1,2})[:：]([0-5]\d)/#),
                   let h = Int(match.1), let m = Int(match.2), let h2 = Int(match.3), let m2 = Int(match.4),
                   h < 24, h2 < 24, (h, m) < (h2, m2) else { return nil }
             return (h * 60 + m, h2 * 60 + m2)
@@ -83,6 +95,28 @@ struct ScheduleSharePayload: Codable, Equatable, Sendable {
     let term, startDate: String?
     let courses: [Entry]
 
+    // Skip an invalid time slice without losing valid courses from the same Android share.
+    private struct IncomingEntry: Decodable {
+        let entry: Entry?
+        init(from decoder: Decoder) throws { entry = try? Entry(from: decoder) }
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        v = try fields.decode(Int.self, forKey: .v)
+        guard v == 1 else { throw ScheduleShareError.invalidSchedule }
+        semester = try fields.decode(String.self, forKey: .semester)
+        term = try fields.decodeIfPresent(String.self, forKey: .term)
+        startDate = try fields.decodeIfPresent(String.self, forKey: .startDate)
+        var entries = try fields.nestedUnkeyedContainer(forKey: .courses)
+        var valid = [Entry]()
+        while !entries.isAtEnd {
+            guard entries.currentIndex < 500 else { throw ScheduleShareError.invalidSchedule }
+            if let entry = try entries.decode(IncomingEntry.self).entry { valid.append(entry) }
+        }
+        courses = valid
+    }
+
     init(semester: String, start: Date, courses: [Course], includeTeachers: Bool = true) throws {
         v = 1
         self.semester = semester
@@ -90,6 +124,7 @@ struct ScheduleSharePayload: Codable, Equatable, Sendable {
         startDate = Self.day.format(ScheduleCalendar.monday(containing: start))
         self.courses = courses.compactMap { Entry(course: $0, includeTeacher: includeTeachers) }
         guard !self.courses.isEmpty else { throw ScheduleShareError.notReady }
+        guard self.courses.count <= 500 else { throw ScheduleShareError.invalidSchedule }
     }
 
     private static let day = Date.ISO8601FormatStyle(timeZone: ScheduleCalendar.campus.timeZone).year().month().day()
@@ -105,11 +140,12 @@ struct ScheduleSharePayload: Codable, Equatable, Sendable {
     }
 
     func widgetSnapshot(now: Date, shared: () -> ScheduleWidgetSnapshot) throws -> ScheduleWidgetSnapshot {
-        let courses = try imported(for: Semester.current(date: now).rawValue)
         if let startDate, let date = try? Self.day.parse(startDate), Self.day.format(date) == startDate {
-            return .make(courses: courses, currentWeek: 1, updatedAt: date)
+            let current = Semester.sharing(at: now, cached: Semester.parse(semester), start: date)
+            return .make(courses: try imported(for: current.rawValue), currentWeek: 1, updatedAt: date)
         }
         // Some Android shares omit the start date. Borrow a known week, never the user's courses.
+        let courses = try imported(for: Semester.current(date: now).rawValue)
         let local = shared().resolved(at: now)
         guard local.status == .ready || local.status == .empty else { throw ScheduleShareError.notReady }
         return .make(courses: courses, currentWeek: local.currentWeek, updatedAt: now)
@@ -181,7 +217,13 @@ struct ScheduleShareClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(reporter.uuidString.lowercased(), forHTTPHeaderField: "X-Reporter-Token")
         request.httpBody = try JSONEncoder().encode(payload)
-        let created: Created = try await perform(request)
+        let created: Created
+        do {
+            created = try await perform(request)
+        } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+            // A write may have reached the server. Never automatically create a second code.
+            throw ScheduleShareError.creationUnconfirmed
+        }
         let code = created.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard ScheduleShareCode.extract(code) == code, (created.expiresIn ?? 1800) > 0 else {
             throw ScheduleShareError.invalidCode

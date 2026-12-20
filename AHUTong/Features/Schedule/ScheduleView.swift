@@ -211,9 +211,16 @@ final class ScheduleViewModel: ObservableObject {
             guard requestID == id, !Task.isCancelled else { return }
             retryAt = retry
             if let previous {
+                let prior = ScheduleWeekRepository(api: api, cache: cache, semester: semester.previous, now: now)
+                let start = await prior.storedSemesterStart()
+                guard requestID == id, !Task.isCancelled else { return }
                 showingPreviousSemester = true
-                currentWeekIsKnown = false
-                currentWeek = 1
+                if let start, Semester.sharing(at: now(), cached: semester.previous, start: start) == semester.previous {
+                    apply(ScheduleWeekSnapshot(week: 1, referenceDate: start).resolved(at: now()))
+                } else {
+                    currentWeekIsKnown = false
+                    currentWeek = 1
+                }
                 source = .cache
                 state = .loaded(previous)
                 return
@@ -239,7 +246,7 @@ final class ScheduleViewModel: ObservableObject {
             Task { await load(previewNext: isPreviewingNext) }
             return
         }
-        guard !isPreviewingNext, !showingPreviousSemester else { return }
+        guard !isPreviewingNext else { return }
         apply(ScheduleWeekSnapshot(week: currentWeek, referenceDate: referenceDate,
                                    isFallback: !currentWeekIsKnown).resolved(at: now()))
     }
@@ -356,9 +363,12 @@ struct ScheduleView: View {
     @AppStorage("schedule.preview-next") private var previewNextSemester = false
     @AppStorage(ScheduleWeekPresentation.sundayFirstKey) private var sundayFirst = false
 
-    private var semester: String { Semester.current(date: model.referenceDate).rawValue }
+    private var semester: String {
+        let current = Semester.current(date: model.referenceDate)
+        return model.showingPreviousSemester && model.currentWeekIsKnown ? current.previous.rawValue : current.rawValue
+    }
     private var hasPartner: Bool {
-        !previewNextSemester && !model.showingPreviousSemester && shared.imported?.semester == semester
+        !previewNextSemester && (!model.showingPreviousSemester || model.currentWeekIsKnown) && shared.imported?.semester == semester
     }
     private var sharedMode: SharedScheduleMode { hasPartner && !showAllCourses ? shared.mode : .mine }
     private var presentation: ScheduleWeekPresentation {
@@ -414,6 +424,7 @@ struct ScheduleView: View {
                 if widthClass == .regular {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("共享课表", systemImage: hasPartner ? "person.2.fill" : "person.2") { showSharing = true }
+                            .disabled(previewNextSemester)
                             .accessibilityIdentifier("schedule.share")
                     }
                 }
@@ -569,7 +580,7 @@ struct ScheduleView: View {
             schedulePager(courses: []).accessibilityIdentifier("schedule.empty")
         case let .loaded(courses):
             if model.showingPreviousSemester {
-                Text("本学期课表暂不可用，以下为上学期课表")
+                Text(model.currentWeekIsKnown ? "正在显示已同步的 \(semester) 学期课表" : "本学期课表暂不可用，以下为上学期课表")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             schedulePager(courses: courses)
@@ -657,7 +668,9 @@ private struct ScheduleSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("共享课表", action: openSharing).accessibilityIdentifier("schedule.settings.share")
+                    Button("共享课表", action: openSharing)
+                        .disabled(previewNextSemester)
+                        .accessibilityIdentifier("schedule.settings.share")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

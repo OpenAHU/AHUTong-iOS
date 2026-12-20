@@ -18,6 +18,7 @@ final class SharedScheduleModel: ObservableObject {
         let semester: String
         let courses: [Course]
         var mode: SharedScheduleMode
+        var importedAt: Date?
     }
 
     @Published private(set) var imported: Imported?
@@ -53,7 +54,7 @@ final class SharedScheduleModel: ObservableObject {
             }
             try Task.checkCancellation()
             let courses = try payload.imported(for: semester)
-            try await save(Imported(semester: semester, courses: courses, mode: .together))
+            try await save(Imported(semester: semester, courses: courses, mode: .together, importedAt: Date()))
         }
     }
 
@@ -104,11 +105,14 @@ struct ScheduleShareView: View {
         NavigationStack {
             ComponentForm {
                 Section("我的课表 · " + semester) {
-                    ShareCodeButton(appModel: appModel)
+                    ShareCodeButton(appModel: appModel, expectedSemester: semester)
                 }
                 if let imported = shared.imported {
                     Section {
                         LabeledContent(imported.semester, value: "\(imported.courses.count) 条排课")
+                        if let date = imported.importedAt {
+                            LabeledContent("导入时间") { Text(date, format: .dateTime.month().day().hour().minute()) }
+                        }
                         if imported.semester == semester {
                             Toggle("并列课表", isOn: Binding(
                                 get: { shared.mode == .together },
@@ -128,7 +132,7 @@ struct ScheduleShareView: View {
                     } header: {
                         Text("对方的课表")
                     } footer: {
-                        Text("只读副本，不影响自己的提醒、实时活动或自动同步的小组件。")
+                        Text("只读副本，不影响本人的课程和提醒。对方修改课表后，需用新分享码重新导入。")
                     }
                     .disabled(shared.busy)
                 } else {
@@ -179,6 +183,7 @@ struct ScheduleShareView: View {
 struct ShareCodeButton: View {
     @ObservedObject var appModel: AppModel
     var widget = false
+    var expectedSemester: String?
     @State private var confirm = false
     @State private var copying = false
     @State private var code: ScheduleShareCode?
@@ -248,6 +253,7 @@ struct ShareCodeButton: View {
                 result = .init(value: "DEMO2026", expiresAt: Date().addingTimeInterval(1800))
             } else {
                 let payload = try await appModel.shareableSchedule(at: Date(), includeTeachers: !widget)
+                if let expectedSemester, payload.semester != expectedSemester { throw ScheduleShareError.mismatch }
                 let reporter = try await ScheduleReporter.shared.identifier()
                 guard session == appModel.sessionState, !Task.isCancelled else { return }
                 result = try await ScheduleShareClient().create(payload, reporter: reporter)
