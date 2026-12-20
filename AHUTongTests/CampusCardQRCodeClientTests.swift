@@ -252,7 +252,7 @@ private final class QRTransportState: @unchecked Sendable {
             captured.append(request)
             switch request.url?.path {
             case "/ycard/qrcode": return (200, #"{"code":10000,"object":"FALLBACK-QR"}"#)
-            case "/cookies/flat": return (200, "[]")
+            case "/cookies/dump": return (200, #"{"cookies":""}"#)
             default: return (status, body)
             }
         }

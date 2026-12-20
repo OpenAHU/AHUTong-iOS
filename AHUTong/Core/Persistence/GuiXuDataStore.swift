@@ -27,12 +27,12 @@ actor RustPersistenceCoordinator {
 
     private var activeDatabasePath: String?
 
-    func configure(databaseURL: URL) throws {
+    func configure(databaseURL: URL, replacingCookiesWith seed: String? = nil) throws {
         let path = databaseURL.standardizedFileURL.path
-        guard activeDatabasePath != path else { return }
+        guard activeDatabasePath != path || seed != nil else { return }
 
         let pointer = path.withCString { pathPointer in
-            "".withCString { seedPointer in
+            (seed ?? "").withCString { seedPointer in
                 ahutong_init_persistence(pathPointer, seedPointer, 0)
             }
         }

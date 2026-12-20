@@ -21,6 +21,22 @@ protocol CampusWebAuthenticating: AnyObject {
 }
 
 enum CampusCookieMerger {
+    // The student portal issues SESSION for /student/. Older flat snapshots can also
+    // contain an unrelated root SESSION. Sending both makes login depend on jar order.
+    static func normalizedStudentCookies(_ cookies: [CampusCookie]) -> [CampusCookie]? {
+        func isJWSession(_ cookie: CampusCookie) -> Bool {
+            cookie.name == "SESSION" && normalizedDomain(cookie.domain) == "jw.ahu.edu.cn"
+        }
+        guard let student = cookies.last(where: {
+            isJWSession($0) && ($0.path == "/student/" || $0.path == "/student") && !$0.value.isEmpty
+        }) else { return nil }
+        return cookies.filter { cookie in
+            guard isJWSession(cookie) else { return true }
+            let path = CampusCookie.normalizedPath(cookie.path)
+            return path != "/" && path != "/student" && path != "/student/"
+        } + [student]
+    }
+
     static func merge(existing: [CampusCookie], incoming: [CampusCookie]) -> [CampusCookie] {
         var result = existing
         for cookie in incoming {

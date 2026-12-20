@@ -235,11 +235,12 @@ struct AnnualReportRepository: Sendable {
         if !user.isPostgraduate {
             await update(.exam, .running)
             do {
-                let exams: [CampusExam]
-                if let profiles, profiles.count > 1, let primary {
-                    exams = try await ReportReads.retry { try await academic.primaryExams(id: primary.id) }
-                } else {
-                    exams = try await ReportReads.retry { try await api.exams() }
+                // The exam service can take over 20 s even with a healthy session.
+                let exams = try await ReportReads.retry(within: .seconds(25)) {
+                    if let profiles, profiles.count > 1, let primary {
+                        return try await academic.primaryExams(id: primary.id)
+                    }
+                    return try await api.exams()
                 }
                 try Task.checkCancellation()
                 try await SessionRefreshCoordinator.shared.checkAccount(revision)

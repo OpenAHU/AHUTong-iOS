@@ -156,6 +156,61 @@ final class CampusWebAuthenticationTests: XCTestCase {
         XCTAssertTrue(cookies.allSatisfy { $0.secure == true })
     }
 
+    func testLegacyStudentSessionBeatsRootOnlyOnAcademicHostRegardlessOfOrder() throws {
+        func session(_ host: String, _ path: String, _ value: String) -> CampusCookie {
+            CampusCookie(name: "SESSION", value: value, domain: host, path: path, secure: true, httpOnly: true)
+        }
+        let student = session("jw.ahu.edu.cn", "/student/", "current")
+        let root = session(".JW.AHU.EDU.CN", "/", "stale")
+        let card = session("ycard.ahu.edu.cn", "/", "wallet")
+        let graduate = session("gmis.ahu.edu.cn", "/", "graduate")
+        let separate = session("jw.ahu.edu.cn", "/another", "other")
+        let report = try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/for-std/course-table"))
+        for pair in [[root, student], [student, root]] {
+            let input = pair + [card, graduate, separate]
+            let clean = try XCTUnwrap(CampusCookieMerger.normalizedStudentCookies(input))
+            XCTAssertEqual(clean.filter { $0.matches(report) }, [student])
+            XCTAssertTrue([card, graduate, separate].allSatisfy(clean.contains))
+            XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(clean), clean)
+        }
+        XCTAssertNil(CampusCookieMerger.normalizedStudentCookies([root, card, graduate]))
+    }
+
+    func testRenewalReplacesLegacyAcademicIdentityAndKeepsUnrelatedSessions() throws {
+        func cookie(_ path: String, _ value: String) -> CampusCookie {
+            CampusCookie(name: "SESSION", value: value, domain: "jw.ahu.edu.cn", path: path, secure: true, httpOnly: true)
+        }
+        let original = [cookie("/", "old"), cookie("/student", "expired")]
+        let incoming = cookie("/student/", "new")
+        let renewed = CampusCookieMerger.merge(existing: original, incoming: [incoming])
+        XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(renewed), [incoming])
+        XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(original), [original[1]])
+    }
+
+    func testNativeSnapshotUsesActualHostsAndPathsAfterCampusCardRequests() throws {
+        let rows = [
+            #"{"raw_cookie":"SESSION=campus==; HttpOnly; Secure","path":["/",false],"domain":{"HostOnly":"ycard.ahu.edu.cn"},"expires":"SessionEnd"}"#,
+            #"{"raw_cookie":"SESSION=student; Secure; Path=/student/","path":["/student/",true],"domain":{"Suffix":"jw.ahu.edu.cn"},"expires":{"AtUtc":"2099-01-01T00:00:00Z"}}"#,
+            #"{"raw_cookie":"OTHER=stale","path":["/",false],"domain":{"HostOnly":"jw.ahu.edu.cn"},"expires":{"AtUtc":"2000-01-01T00:00:00Z"}}"#,
+            #"{"raw_cookie":"PORTAL=ok; Secure","path":["/cas",false],"domain":{"HostOnly":"one.ahu.edu.cn"},"expires":"SessionEnd"}"#
+        ]
+        let data = try JSONEncoder().encode(["cookies": rows.joined(separator: "\n") + "\n"])
+        let cookies = try RustCookieSnapshot.decode(data)
+        XCTAssertEqual(cookies.count, 3)
+        let card = try XCTUnwrap(URL(string: "https://ycard.ahu.edu.cn/bill"))
+        let academic = try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/for-std/course-table"))
+        XCTAssertEqual(cookies.filter { $0.matches(card) }.map(\.value), ["campus=="])
+        XCTAssertEqual(cookies.filter { $0.matches(academic) }.map(\.value), ["student"])
+        XCTAssertEqual(cookies.first { $0.name == "PORTAL" }?.path, "/cas")
+        XCTAssertEqual(cookies.first { $0.matches(card) }?.httpOnly, true)
+    }
+
+    func testNativeSnapshotRejectsMissingOriginInsteadOfGuessingAcademicDomain() throws {
+        let raw = #"{"raw_cookie":"SESSION=other","path":["/",false],"expires":"SessionEnd"}"#
+        XCTAssertThrowsError(try RustCookieSnapshot.decode(JSONEncoder().encode(["cookies": raw])))
+        XCTAssertEqual(try RustCookieSnapshot.decode(JSONEncoder().encode(["cookies": ""])), [])
+    }
+
     func testCookieMergerReplacesOnlySameIdentity() {
         let existing = [
             CampusCookie(name: "SESSION", value: "old", domain: "jw.ahu.edu.cn", path: "/", secure: true, httpOnly: true),

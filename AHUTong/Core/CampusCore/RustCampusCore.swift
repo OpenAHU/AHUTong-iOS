@@ -184,9 +184,16 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func initialize(cookiesJSON: String) async throws {
-        try await RustPersistenceCoordinator.shared.configure(
-            databaseURL: GuiXuDataStore.applicationDatabaseURL()
-        )
+        let databaseURL = GuiXuDataStore.applicationDatabaseURL()
+        // /init merges into the existing Rust jar. Replace it when installing a student
+        // session so a superseded root cookie cannot survive renewal or rollback.
+        if let flat = try? JSONDecoder().decode([CampusCookie].self, from: Data(cookiesJSON.utf8)),
+           let scoped = CampusCookieMerger.normalizedStudentCookies(flat) {
+            let seed = String(decoding: try JSONEncoder().encode(scoped), as: UTF8.self)
+            try await RustPersistenceCoordinator.shared.configure(databaseURL: databaseURL, replacingCookiesWith: seed)
+            return
+        }
+        try await RustPersistenceCoordinator.shared.configure(databaseURL: databaseURL)
         let body = try JSONEncoder().encode(["cookies_json": cookiesJSON])
         _ = try await request(path: "/init", method: "POST", body: body)
     }
@@ -196,7 +203,11 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func cookiesFlat() async throws -> String {
-        String(decoding: try await request(path: "/cookies/flat"), as: UTF8.self)
+        let data = try await DiagnosticLog.$suppressNetworkCapture.withValue(true) {
+            try await request(path: "/cookies/dump")
+        }
+        let cookies = try RustCookieSnapshot.decode(data)
+        return String(decoding: try JSONEncoder().encode(cookies), as: UTF8.self)
     }
 
     private func graduateRead<T: Sendable>(

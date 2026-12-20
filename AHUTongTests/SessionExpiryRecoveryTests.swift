@@ -44,7 +44,9 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertEqual(exams.first?.seatNumber, "18")
         XCTAssertEqual(RecoveryURLProtocol.state.count("/exam"), 2)
         let saved = try await store.load()
-        XCTAssertEqual(saved?.cookiesJSON, Self.renewedCookies)
+        let json = try XCTUnwrap(saved?.cookiesJSON)
+        XCTAssertEqual(try JSONDecoder().decode([CampusCookie].self, from: Data(json.utf8)),
+                       [CampusCookie(name: "SESSION", value: "renewed-test-only", domain: "jw.ahu.edu.cn", path: "/", secure: true, httpOnly: true)])
         let savedCredentials = try await credentials.credentials(for: Self.credentials.studentID)
         XCTAssertEqual(savedCredentials, Self.credentials)
     }
@@ -229,7 +231,7 @@ final class SessionExpiryRecoveryTests: XCTestCase {
     private static let snapshot = CampusSessionSnapshot(
         user: User(name: "测试同学", studentID: "AB220001"), cookiesJSON: "[]"
     )
-    static let renewedCookies = #"[{"name":"SESSION","value":"renewed-test-only","domain":"jw.ahu.edu.cn","path":"/","secure":true,"http_only":true}]"#
+    static let renewedCookies = #"{"cookies":"{\"raw_cookie\":\"SESSION=renewed-test-only; Path=/; Secure; HttpOnly\",\"path\":[\"/\",true],\"domain\":{\"HostOnly\":\"jw.ahu.edu.cn\"},\"expires\":\"SessionEnd\"}\n"}"#
 }
 
 private final class RecoveryURLProtocol: URLProtocol, @unchecked Sendable {
@@ -293,7 +295,7 @@ private final class RecoveryResponseState: @unchecked Sendable {
                 return counts[path] == 1 ? (200, #"{"code":50000,"msg":"登录已过期"}"#)
                     : (200, #"{"code":10000,"object":26.5}"#)
             case "/ycard/qrcode": return (200, #"{"code":10000,"object":"TEST"}"#)
-            case "/cookies/flat": return (200, SessionExpiryRecoveryTests.renewedCookies)
+            case "/cookies/dump": return (200, SessionExpiryRecoveryTests.renewedCookies)
             case "/exam": return (200, #"[{"course":"操作系统","time":"2026-10-20 09:00~11:00","seatNum":"18","location":"博学南楼-A210","finished":false}]"#)
             case "/grade": return (200, #"{"gpa":3.92,"items":[{"courseName":"高等数学","courseCode":"MATH1001","credit":"5","grade":"92","gradePoint":"4.2"}]}"#)
             default: return (200, "{}")
