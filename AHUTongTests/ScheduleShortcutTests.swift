@@ -146,6 +146,24 @@ final class ScheduleShortcutTests: XCTestCase {
         XCTAssertEqual(signedOut.status, .signInRequired)
     }
 
+    func testGraduateShortcutUsesPersonalGMISTimesAndIrregularWeeks() async throws {
+        let data = InMemoryDataStore()
+        let session = CampusSessionStore(secureStore: InMemorySecureStore())
+        let student = User(name: "研究生", studentID: "G", isPostgraduate: true)
+        try await session.save(.init(user: student, cookiesJSON: "[]"))
+        let service = ScheduleShortcutService(dataStore: data, sessionStore: session, consentStore: try await consent(),
+                                              experienceEnabled: { false })
+        let rows = [["jcid": "1", "mc": "08:10-08:55", "z1": "矩阵分析[1-8周(单)] 教师 [主楼]"],
+                    ["jcid": "2", "mc": "09:05-09:50", "z1": "矩阵分析[1-8周(单)] 教师 [主楼]"]]
+        let classes = try GraduateAcademicParser.courses(in: JSONSerialization.data(withJSONObject: ["rows": rows]))
+        try await ScheduleShortcutStore(userID: student.id, dataStore: data)
+            .record(courses: classes, semester: semester, currentWeek: 1, source: .remote, at: day("2026-09-07"))
+        let odd = await service.query(date: day("2026-09-21"), inputCalendar: CampusScheduleCalendar.calendar)
+        XCTAssertTrue(odd.text.contains("1–2节 08:10–09:50 矩阵分析 主楼"))
+        let even = await service.query(date: day("2026-09-14"), inputCalendar: CampusScheduleCalendar.calendar)
+        XCTAssertEqual(even.status, .noClasses)
+    }
+
     func testFirstRunRequiresSetup() async {
         let service = ScheduleShortcutService(
             dataStore: InMemoryDataStore(), sessionStore: CampusSessionStore(secureStore: InMemorySecureStore()),

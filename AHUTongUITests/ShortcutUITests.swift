@@ -41,6 +41,20 @@ final class ShortcutUITests: XCTestCase {
         attachScreenshot(app, "preferences-shortcuts-guide-help")
     }
 
+    func testGraduateCanOpenPaymentCodeAndScannerFromShortcuts() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-consent", "--demo-session", "--demo-graduate"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 6))
+        app.tabBars.buttons["设置"].tap()
+        XCTAssertTrue(app.staticTexts["研究生教务"].waitForExistence(timeout: 4))
+        app.open(URL(string: "ahutong://payment-code")!)
+        XCTAssertTrue(app.buttons["campus-card.fullscreen.qr-refresh"].waitForExistence(timeout: 10))
+        app.buttons["campus-card.qr-fullscreen-close"].tap()
+        app.open(URL(string: "ahutong://scan")!)
+        XCTAssertTrue(app.navigationBars["扫一扫"].waitForExistence(timeout: 8))
+    }
+
     func testPaymentCodeURLOnColdStart() {
         let app = XCUIApplication()
         app.terminate()
