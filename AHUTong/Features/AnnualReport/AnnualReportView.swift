@@ -27,10 +27,15 @@ struct AnnualReportView: View {
                 if preparing {
                     ProgressView("正在准备年度报告…")
                 } else if let page, !fallback, error == nil {
-                    AnnualReportWebView(page: page, progress: progress, encoded: encoded, generation: generation,
-                                        active: phase == .active && tool == nil && !login && share == nil,
-                                        onEvent: handle, onFailure: { fallback = true })
-                        .ignoresSafeArea(.container, edges: .bottom)
+                    ZStack(alignment: .topLeading) {
+                        AnnualReportWebView(page: page, progress: progress, encoded: encoded, generation: generation,
+                                            active: phase == .active && tool == nil && !login && share == nil,
+                                            onEvent: handle, onFailure: { fallback = true })
+                            .ignoresSafeArea(.container)
+                        closeButton
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .statusBarHidden()
                 } else if let error {
                     ContentUnavailableView {
                         Label("报告生成失败", systemImage: "exclamationmark.circle")
@@ -85,6 +90,22 @@ struct AnnualReportView: View {
         .alert("年度报告", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
+    }
+
+    private var closeButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 32)
+                .background(.regularMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭年度报告")
+        .accessibilityIdentifier("annual.close")
+        .padding(.leading, 10)
     }
 
     private func refresh() {
