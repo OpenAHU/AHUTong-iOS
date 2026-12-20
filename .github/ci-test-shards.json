@@ -36,7 +36,6 @@
     "AppShellUITests/testCampusCardDemoPaymentConfirmation",
     "AppShellUITests/testBathroomDemoPaymentConfirmation",
     "AppShellUITests/testElectricityDemoPaymentConfirmation",
-    "AppShellUITests/testSettingsHasNoHiddenDebugEntry",
     "PaymentLocalParityUITests",
     "CampusCardPriorityUITests",
     "ReadOnlyServicesUITests"
@@ -47,6 +46,8 @@
     "ExperiencePolishUITests/testHeaderActionsRemainUsableWithNativeMaterials"
   ],
   "ui-settings": [
+    "AppShellUITests/testTenTapsRevealDebugPanelAndSimulateUpdate",
+    "AppShellUITests/testGraduatePreviewReturnsToOriginalAccount",
     "SettingsExperienceUITests",
     "StartupScheduleUITests",
     "ExperiencePolishUITests/testCampusCodeExpandsWithLargerSquareAndCollapses",

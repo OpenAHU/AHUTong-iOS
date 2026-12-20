@@ -548,23 +548,63 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsHasNoHiddenDebugEntry() {
+    private func openDebugPanel() -> XCUIApplication {
         let app = XCUIApplication()
         launchDemo(app)
-        defer { app.terminate() }
         tabButton("settings", app: app).tap()
         XCTAssertFalse(app.buttons["settings.debug"].exists)
-        XCTAssertFalse(app.staticTexts["Debug"].exists)
-        let appCard = app.descendants(matching: .any)
-            .matching(identifier: "settings.app-card")
-            .firstMatch
-        XCTAssertTrue(appCard.waitForExistence(timeout: 4))
-        appCard.tap(withNumberOfTaps: 8, numberOfTouches: 1)
-        XCTAssertFalse(app.descendants(matching: .any)["operations.debug.screen"].exists)
-        waitForRendering()
-        capture("33-settings", app: app)
+        let card = app.descendants(matching: .any)["settings.app-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap(withNumberOfTaps: 10, numberOfTouches: 1)
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 5))
+        return app
     }
 
+    @MainActor
+    func testTenTapsRevealDebugPanelAndSimulateUpdate() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        let fps = app.switches["debug.fps"]
+        XCTAssertTrue(fps.isHittable)
+        fps.tapNativeSwitch()
+        XCTAssertTrue(app.staticTexts["debug.fps.value"].waitForExistence(timeout: 3))
+        capture("debug-panel", app: app)
+        app.buttons["debug.update.preview"].tap()
+        let alert = app.alerts["有可用更新"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "【模拟】")).firstMatch.exists)
+        XCTAssertTrue(alert.buttons["前往 TestFlight"].exists)
+        alert.buttons["暂不更新"].tap()
+        fps.tapNativeSwitch()
+        XCTAssertTrue(app.staticTexts["debug.fps.value"].waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testGraduatePreviewReturnsToOriginalAccount() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        app.buttons["debug.graduate"].tap()
+        let exit = app.buttons["debug.graduate.exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        waitForRendering()
+        capture("graduate-preview", app: app)
+        app.buttons["debug.graduate.annual"].tap()
+        XCTAssertTrue(app.staticTexts["全年支出"].waitForExistence(timeout: 5))
+        app.buttons["annual.close"].tap()
+        app.tabBars.buttons["debug.tab.schedule"].tap()
+        XCTAssertTrue(app.buttons["schedule.week.8"].waitForExistence(timeout: 5))
+        capture("graduate-timetable", app: app)
+        app.tabBars.buttons["debug.tab.tools"].tap()
+        app.buttons["debug.graduate.grade"].tap()
+        XCTAssertTrue(app.staticTexts["矩阵分析"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["debug.tab.home"].tap()
+        app.buttons["debug.graduate.attendance"].tap()
+        XCTAssertTrue(app.staticTexts["教务考勤"].firstMatch.waitForExistence(timeout: 4))
+        exit.tap()
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 4))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["AB220001"].waitForExistence(timeout: 4))
+    }
 
     @MainActor
     func testNetworkRechargeAndCMBPreference() {

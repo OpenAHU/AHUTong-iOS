@@ -93,6 +93,18 @@ final class AppModel: ObservableObject {
         self.accountCacheCleaner = accountCacheCleaner
     }
 
+    #if DEBUG || AHUTONG_ALPHA
+    convenience init(graduatePreview sample: GraduateSample) {
+        let secure = InMemorySecureStore()
+        let store = InMemoryDataStore()
+        self.init(campusAPI: sample, sessionStore: CampusSessionStore(secureStore: secure),
+                  credentialStore: CredentialStore(secureStore: secure), refreshCoordinator: SessionRefreshCoordinator(),
+                  experienceScheduleStore: ExperienceScheduleStore(store: store), scheduleStore: store,
+                  accountCacheCleaner: {})
+        sessionState = .authenticated(GraduateSample.user)
+    }
+    #endif
+
     var isPostgraduate: Bool {
         if case let .authenticated(user) = sessionState { return user.isPostgraduate }
         return false

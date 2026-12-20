@@ -7,6 +7,10 @@ struct AnnualReportView: View {
     @ObservedObject var appModel: AppModel
     let user: User
     let onOpenSchedule: () -> Void
+    #if DEBUG || AHUTONG_ALPHA
+    var preview: AnnualReportPayload?
+    var previewOnline = false
+    #endif
 
     @State private var preparing = true
     @State private var page: AnnualReportResources.Page?
@@ -137,6 +141,12 @@ struct AnnualReportView: View {
     }
 
     private func open(_ source: ReportEvent.Source) {
+        #if DEBUG || AHUTONG_ALPHA
+        if preview != nil && source != .timetable {
+            message = "预览模式不会绑定账号或请求真实数据。"
+            return
+        }
+        #endif
         switch source {
         case .card: tool = .cardBilling
         case .exam: if !user.isPostgraduate { tool = .exam }
@@ -150,8 +160,14 @@ struct AnnualReportView: View {
     private func load(_ id: Int) async {
         guard appModel.sessionState == .authenticated(user) else { dismiss(); return }
         progress = ReportProgress(postgraduate: user.isPostgraduate)
-        let demo = AppRuntime.isDemoSession
-        if page == nil && !demo {
+        #if DEBUG || AHUTONG_ALPHA
+        let localReport = preview ?? (AppRuntime.isDemoSession ? Self.example(postgraduate: user.isPostgraduate) : nil)
+        let loadPage = preview != nil ? previewOnline && !AppRuntime.usesIsolatedUITestStorage : !AppRuntime.isDemoSession
+        #else
+        let localReport: AnnualReportPayload? = nil
+        let loadPage = true
+        #endif
+        if page == nil && loadPage {
             let result = try? await AnnualReportResources.shared.resolve()
             guard !Task.isCancelled else {
                 if let directory = result?.directory { try? FileManager.default.removeItem(at: directory) }
@@ -163,8 +179,8 @@ struct AnnualReportView: View {
         preparing = false
         do {
             let report: AnnualReportPayload
-            if demo {
-                report = Self.example(postgraduate: user.isPostgraduate)
+            if let localReport {
+                report = localReport
             } else {
                 let repository = AnnualReportRepository(api: appModel.campusAPI, user: user, scheduleStore: appModel.scheduleStore)
                 report = try await repository.load(year: page?.year ?? 2026, force: id > 0) { value in

@@ -9,6 +9,9 @@ struct AHUTongApp: App {
     @State private var liveActivityFixtureStatus = ""
     #endif
     init() {
+        #if DEBUG || AHUTONG_ALPHA
+        DebugSession.shared.registerNotifications()
+        #endif
         RetiredPreferenceCleaner.clean()
         AHUTongShortcuts.updateAppShortcutParameters()
     }

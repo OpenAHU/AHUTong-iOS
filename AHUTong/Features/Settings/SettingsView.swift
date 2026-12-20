@@ -13,11 +13,15 @@ struct SettingsView: View {
     @ObservedObject var appModel: AppModel
     @State private var showClearConfirmation = false
     @State private var showUpdateLog = false
-    #if !AHUTONG_TESTFLIGHT
+    #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
     @State private var updateResult: AppUpdateResult?
     @State private var isCheckingUpdate = false
     #endif
     @State private var showsPrivacyConsent = false
+    #if DEBUG || AHUTONG_ALPHA
+    @State private var taps = VersionTapSequence()
+    @State private var showDiagnostics = false
+    #endif
 
     var body: some View {
         ComponentForm {
@@ -50,7 +54,7 @@ struct SettingsView: View {
                     showClearConfirmation = true
                 }
                 .accessibilityIdentifier("settings.clear-data")
-                #if !AHUTONG_TESTFLIGHT
+                #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
                 settingsButton(isCheckingUpdate ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                     guard !isCheckingUpdate else { return }
                     isCheckingUpdate = true
@@ -74,6 +78,12 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.large)
         .toolbar(.visible, for: .navigationBar)
+        #if DEBUG || AHUTONG_ALPHA
+        .navigationDestination(isPresented: $showDiagnostics) {
+            DebugPanel(online: onboardingModel.consent.privacyDecision == .accepted).androidDetailScreen()
+        }
+        .onDisappear { taps = VersionTapSequence() }
+        #endif
         .navigationDestination(for: SettingsRoute.self) { route in
             switch route {
             case .preferences:
@@ -110,7 +120,7 @@ struct SettingsView: View {
             • 优化培养方案加载，修复失物招领「我的帖子」部分数据无法读取的问题。
             """)
         }
-        #if !AHUTONG_TESTFLIGHT
+        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         .alert("检查更新", isPresented: Binding(
             get: { updateResult != nil },
             set: { if !$0 { updateResult = nil } }
@@ -152,7 +162,18 @@ struct SettingsView: View {
         .padding(.horizontal, 24).padding(.vertical, 16)
 
         .componentSurface(26, fill: AndroidParityPalette.primaryContainer(colorScheme))
-        .accessibilityElement(children: .combine)
+        #if DEBUG || AHUTONG_ALPHA
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if taps.register(at: ProcessInfo.processInfo.systemUptime) {
+                toastCenter.dismiss()
+                showDiagnostics = true
+            } else if taps.remaining <= 4 {
+                toastCenter.show("再点 \(taps.remaining) 次进入调试模式", duration: .seconds(1))
+            }
+        }
+        #endif
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.app-card")
     }
 

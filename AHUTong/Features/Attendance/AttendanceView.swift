@@ -77,6 +77,13 @@ final class AttendanceViewModel: ObservableObject {
 struct AttendanceView: View {
     @StateObject private var model: AttendanceViewModel
     @State private var status = 0
+    private var demo = AppRuntime.isDemoSession
+    #if DEBUG || AHUTONG_ALPHA
+    init(sample: GraduateSample) {
+        demo = false
+        _model = StateObject(wrappedValue: AttendanceViewModel(remote: sample))
+    }
+    #endif
     init(appModel: AppModel) {
         _model = StateObject(wrappedValue: AttendanceViewModel(remote: OfficialAttendanceRemote(api: appModel.campusAPI)))
     }
@@ -128,7 +135,7 @@ struct AttendanceView: View {
             }
         }
     }
-    private func load(refresh: Bool) async { await model.load(status: status, refresh: refresh, demo: AppRuntime.isDemoSession) }
+    private func load(refresh: Bool) async { await model.load(status: status, refresh: refresh, demo: demo) }
     private func statusColor(_ value: Int) -> Color {
         switch value { case 1: .green; case 2: .orange; case 3: .red; default: .secondary }
     }

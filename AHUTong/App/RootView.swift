@@ -44,6 +44,9 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
+    #if DEBUG || AHUTONG_ALPHA
+    @ObservedObject private var debug = DebugSession.shared
+    #endif
     #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
     @StateObject private var updateMonitor = TestFlightUpdateMonitor()
     @State private var updatePrompt: TestFlightUpdate?
@@ -137,6 +140,10 @@ struct RootView: View {
             )
             await restoreForCurrentConsent()
         }
+        #if DEBUG || AHUTONG_ALPHA
+        .overlay { DebugFPSOverlay() }
+        .modifier(TestFlightPrompt(update: $debug.prompt))
+        #endif
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         .modifier(TestFlightPrompt(update: $updatePrompt, acknowledged: updateMonitor.markPresented))
         #else
@@ -243,6 +250,9 @@ struct RootView: View {
     }
 
     private var canPresentUpdate: Bool {
+        #if DEBUG || AHUTONG_ALPHA
+        if debug.prompt != nil { return false }
+        #endif
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
         #endif

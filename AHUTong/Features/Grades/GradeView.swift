@@ -177,6 +177,14 @@ struct GradeView: View {
     @Environment(\.componentGlass) private var componentGlass
     @StateObject private var model: GradeViewModel
     private let isPostgraduate: Bool
+    private var demo = AppRuntime.isDemoSession
+    #if DEBUG || AHUTONG_ALPHA
+    init(sample: GraduateSample) {
+        isPostgraduate = true
+        demo = false
+        _model = StateObject(wrappedValue: GradeViewModel(api: sample, userID: GraduateSample.user.id, store: InMemoryDataStore()))
+    }
+    #endif
     @State private var query = ""
     @State private var selectedSemester = AppRuntime.isDemoSession
         ? (
@@ -230,11 +238,11 @@ struct GradeView: View {
         .searchable(text: $query, isPresented: $isSearching, prompt: "搜索课程")
         .toolbar {
             RefreshToolbar("刷新成绩", disabled: model.state.isLoading) {
-                await model.load(demo: AppRuntime.isDemoSession)
+                await model.load(demo: demo)
             }
         }
-        .task { await model.load(demo: AppRuntime.isDemoSession) }
-        .refreshable { await model.load(demo: AppRuntime.isDemoSession) }
+        .task { await model.load(demo: demo) }
+        .refreshable { await model.load(demo: demo) }
         .onChange(of: model.state.value?.grades.map(\.semesterName)) { _, semesters in
             if isPostgraduate, let semesters, !semesters.contains(selectedSemester), let first = semesters.first {
                 selectedSemester = first
