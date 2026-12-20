@@ -38,6 +38,7 @@ private func mostFrequent(_ values: [String]) -> (name: String, count: Int)? {
 /// All dates use the campus timezone. A successful empty source and a missing source have different H5 scenes.
 struct AnnualReportBuilder: Sendable {
     private let year: Int
+    private let postgraduate: Bool
     private let dataStartAt: Date?
     private let today: Date
     private var student: StudentFacts?
@@ -48,7 +49,8 @@ struct AnnualReportBuilder: Sendable {
     private var attendanceRecords: [AttendanceRecord]?
     private var semesters: [TimetableSemester]?
 
-    init(year: Int, dataStartAt: Date? = nil, today: Date = Date()) {
+    init(year: Int, dataStartAt: Date? = nil, today: Date = Date(), postgraduate: Bool = false) {
+        self.postgraduate = postgraduate
         self.year = year
         self.dataStartAt = dataStartAt
         self.today = calendar.startOfDay(for: today)
@@ -84,7 +86,7 @@ struct AnnualReportBuilder: Sendable {
         var missing: [Report.MissingSource] = []
         if card == nil { missing.append(.init(id: "card", label: "校园卡", action: "去绑定")) }
         if attendanceRecords == nil { missing.append(.init(id: "attendance", label: "考勤", action: "去授权")) }
-        if exams == nil { missing.append(.init(id: "exam", label: "教务", action: "去绑定")) }
+        if !postgraduate && exams == nil { missing.append(.init(id: "exam", label: "教务", action: "去绑定")) }
         if semesters == nil { missing.append(.init(id: "timetable", label: "课表", action: "去刷新")) }
 
         let scenes = Report.SceneId.allCases.filter { scene in
@@ -104,8 +106,9 @@ struct AnnualReportBuilder: Sendable {
             }
         }
 
+        let hasData = card != nil || attendanceRecords != nil || exams != nil || semesters != nil
         let coverage = Report.Coverage(
-            dataStartAt: dataStartAt.map(dayText) ?? (missing.count < 4 ? "\(year)-01-01" : nil),
+            dataStartAt: dataStartAt.map(dayText) ?? (hasData ? "\(year)-01-01" : nil),
             card: .init(available: card != nil, from: card?.firstDay.map(dayText), to: card?.lastDay.map(dayText),
                         recordCount: card?.recordCount ?? 0),
             attendance: attendance.coverage, exam: exam.coverage,

@@ -315,7 +315,7 @@ struct HomeView: View {
     @State private var showsCardRecharge = false
     @State private var annualEntry = false
     @State private var annualConsent = false
-    @State private var annualPresented = false
+    @State private var annualUser: User?
     private let appModel: AppModel
     private let layoutStore: JSONStore<HomeWidgetLayout>
     private let onOpenSchedule: () -> Void
@@ -379,18 +379,24 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .alert("2026 年度报告", isPresented: $annualConsent) {
             Button("取消", role: .cancel) {}
-            Button("进入") { annualPresented = !appModel.isPostgraduate }
+            Button("进入") {
+                if case let .authenticated(user) = appModel.sessionState { annualUser = user }
+            }
         } message: {
-            Text("学籍、消费、课表、考试和考勤数据仅在本机统计。页面会播放音乐，请留意音量。")
+            if appModel.isPostgraduate {
+                Text("消费、课表和考勤仅在本机统计。课表只统计能确认教学周的学期，缺少的数据会跳过。页面会播放音乐，请留意音量。")
+            } else {
+                Text("学籍、消费、课表、考试和考勤数据仅在本机统计。页面会播放音乐，请留意音量。")
+            }
         }
-        .fullScreenCover(isPresented: $annualPresented) {
-            AnnualReportView(appModel: appModel, userID: userID, onOpenSchedule: onOpenSchedule).id(userID)
+        .fullScreenCover(item: $annualUser) { user in
+            AnnualReportView(appModel: appModel, user: user, onOpenSchedule: onOpenSchedule)
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if AppRuntime.usesIsolatedUITestStorage {
                 annualEntry = demo && ProcessInfo.processInfo.arguments.contains("--demo-annual")
-            } else if case .authenticated = appModel.sessionState, !appModel.isPostgraduate {
+            } else if case .authenticated = appModel.sessionState {
                 annualEntry = await AnnualReportResources.shared.entryEnabled()
             } else {
                 annualEntry = false
@@ -460,7 +466,7 @@ struct HomeView: View {
     private var overviewContent: some View {
         HomeDayHeader(referenceDate: model.referenceDate, summary: model.summary,
                       refreshAnimation: refreshAnimation, onOpenSchedule: onOpenSchedule) {
-            if annualEntry && !appModel.isPostgraduate {
+            if annualEntry, case .authenticated = appModel.sessionState {
                 Button { annualConsent = true } label: {
                     Label("年度报告", systemImage: "paperplane.fill")
                         .font(.subheadline.weight(.semibold))

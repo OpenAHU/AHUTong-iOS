@@ -33,6 +33,7 @@ struct AnnualReportWebView: UIViewRepresentable {
     let active: Bool
     let onEvent: (ReportEvent) -> Void
     let onFailure: () -> Void
+    var isPostgraduate = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -43,17 +44,22 @@ struct AnnualReportWebView: UIViewRepresentable {
     """
 
     // The report draws its own header. Leave room for the cutout and the native close button.
-    private static let headerScript = """
-    if (document.querySelector('.chrome__row')) {
-        const style = document.createElement('style');
-        style.textContent = `
-            :root { --safe-t: max(44px, calc(env(safe-area-inset-top, 0px) + 14px)); }
-            .chrome__row { padding-inline-start: 40px; }
-            #chromeTitle { max-width: calc(50vw - 82px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-        `;
-        document.head.appendChild(style);
+    private var headerScript: String {
+        // v15 always adds a binding button for missing exams, including unsupported accounts.
+        let examRule = isPostgraduate ? #".cov__row:has([data-source="exam"]) { display: none; }"# : ""
+        return """
+        {
+            const style = document.createElement('style');
+            style.textContent = `
+                \(examRule)
+                :root { --safe-t: max(44px, calc(env(safe-area-inset-top, 0px) + 14px)); }
+                .chrome__row { padding-inline-start: 40px; }
+                #chromeTitle { max-width: calc(50vw - 82px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+            `;
+            document.head.appendChild(style);
+        }
+        """
     }
-    """
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -62,7 +68,7 @@ struct AnnualReportWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        config.userContentController.addUserScript(WKUserScript(source: Self.headerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: headerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "annualReport")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator

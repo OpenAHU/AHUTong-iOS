@@ -5,7 +5,7 @@ struct AnnualReportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @ObservedObject var appModel: AppModel
-    let userID: String
+    let user: User
     let onOpenSchedule: () -> Void
 
     @State private var preparing = true
@@ -30,7 +30,7 @@ struct AnnualReportView: View {
                     ZStack(alignment: .topLeading) {
                         AnnualReportWebView(page: page, progress: progress, encoded: encoded, generation: generation,
                                             active: phase == .active && tool == nil && !login && share == nil,
-                                            onEvent: handle, onFailure: { fallback = true })
+                                            onEvent: handle, onFailure: { fallback = true }, isPostgraduate: user.isPostgraduate)
                             .ignoresSafeArea(.container)
                         closeButton
                     }
@@ -73,7 +73,7 @@ struct AnnualReportView: View {
         }
         .task(id: generation) { await load(generation) }
         .onChange(of: appModel.sessionState) { _, state in
-            guard case let .authenticated(user) = state, user.studentID == userID, !user.isPostgraduate else { dismiss(); return }
+            if state != .authenticated(user) { dismiss() }
         }
         .onDisappear {
             if let directory = page?.directory { try? FileManager.default.removeItem(at: directory) }
@@ -113,7 +113,7 @@ struct AnnualReportView: View {
         payload = nil
         encoded = nil
         error = nil
-        progress = ReportProgress()
+        progress = ReportProgress(postgraduate: user.isPostgraduate)
         generation += 1
     }
 
@@ -139,7 +139,7 @@ struct AnnualReportView: View {
     private func open(_ source: ReportEvent.Source) {
         switch source {
         case .card: tool = .cardBilling
-        case .exam: tool = .exam
+        case .exam: if !user.isPostgraduate { tool = .exam }
         case .attendance: tool = .attendance
         case .timetable: dismiss(); onOpenSchedule()
         case .persona: tool = .grade
@@ -148,7 +148,8 @@ struct AnnualReportView: View {
     }
 
     private func load(_ id: Int) async {
-        guard !appModel.isPostgraduate else { dismiss(); return }
+        guard appModel.sessionState == .authenticated(user) else { dismiss(); return }
+        progress = ReportProgress(postgraduate: user.isPostgraduate)
         let demo = AppRuntime.isDemoSession
         if page == nil && !demo {
             let result = try? await AnnualReportResources.shared.resolve()
@@ -158,36 +159,39 @@ struct AnnualReportView: View {
             }
             page = result
         }
+        guard appModel.sessionState == .authenticated(user), !Task.isCancelled, id == generation else { return }
         preparing = false
         do {
             let report: AnnualReportPayload
             if demo {
-                report = Self.example
+                report = Self.example(postgraduate: user.isPostgraduate)
             } else {
-                let repository = AnnualReportRepository(api: appModel.campusAPI, userID: userID)
+                let repository = AnnualReportRepository(api: appModel.campusAPI, user: user, scheduleStore: appModel.scheduleStore)
                 report = try await repository.load(year: page?.year ?? 2026, force: id > 0) { value in
                     await MainActor.run { if id == generation { progress = value } }
                 }
             }
             try Task.checkCancellation()
-            guard id == generation else { return }
+            guard id == generation, appModel.sessionState == .authenticated(user) else { return }
             payload = report
-            if report.missingSources.count == 4 { fallback = true }
+            if !report.hasData { fallback = true }
             encoded = try JSONEncoder().encode(report).base64EncodedString()
         } catch {
             if id == generation && !Task.isCancelled { self.error = "无法完成统计，请稍后重试" }
         }
     }
 
-    private static var example: AnnualReportPayload {
-        var builder = AnnualReportBuilder(year: 2026)
+    private static func example(postgraduate: Bool) -> AnnualReportPayload {
+        var builder = AnnualReportBuilder(year: 2026, postgraduate: postgraduate)
         builder.markCardAvailable()
         if let date = ReportDates.timestamp("2026-03-02 11:53:00") {
             builder.addCardRecord(.init(time: date, amountFen: 1250, kind: .meal, balanceAfterFen: 8000,
                                         terminal: "demo", canteen: "榴园食堂", location: "榴园一楼", name: "榴园食堂"))
         }
-        builder.setExams([])
-        builder.setTimetable([])
+        if !postgraduate {
+            builder.setExams([])
+            builder.setTimetable([])
+        }
         builder.setAttendance([])
         return builder.build()
     }

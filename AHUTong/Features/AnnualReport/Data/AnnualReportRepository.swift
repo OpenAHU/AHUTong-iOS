@@ -60,25 +60,34 @@ struct ReportProgress: Encodable, Sendable, Equatable {
 
     var stages = [Stage(id: "card", label: "校园卡流水"), Stage(id: "timetable", label: "课表"),
                   Stage(id: "exam", label: "考试安排"), Stage(id: "attendance", label: "考勤记录")]
+
+    init(postgraduate: Bool = false) {
+        if postgraduate { stages.removeAll { $0.id == "exam" } }
+    }
 }
 
 struct AnnualReportRepository: Sendable {
     typealias Builder = AnnualReportBuilder
     let api: any CampusCoreAPI
-    let userID: String
+    let user: User
+    let scheduleCache: UserScopedStore
     let store: any DataStore
     let billing: any CardBillingRemote
     let attendance: any AttendanceRemote
     let community: any CanteenCommunityRemote
     let academic: AnnualReportAcademicSource
 
-    init(api: any CampusCoreAPI, userID: String, store: any DataStore = AppPersistence.migratingFileCache()) {
+    init(api: any CampusCoreAPI, user: User, scheduleStore: any DataStore,
+         store: any DataStore = AppPersistence.migratingFileCache(),
+         billing: (any CardBillingRemote)? = nil, attendance: (any AttendanceRemote)? = nil,
+         community: any CanteenCommunityRemote = OfficialCanteenCommunityRemote()) {
         self.api = api
-        self.userID = userID
+        self.user = user
         self.store = store
-        billing = OfficialCardBillingRemote(api: api)
-        attendance = OfficialAttendanceRemote(api: api)
-        community = OfficialCanteenCommunityRemote()
+        scheduleCache = UserScopedStore(store: scheduleStore, userID: user.studentID)
+        self.billing = billing ?? OfficialCardBillingRemote(api: api)
+        self.attendance = attendance ?? OfficialAttendanceRemote(api: api)
+        self.community = community
         academic = AnnualReportAcademicSource(api: api)
     }
 
@@ -100,73 +109,86 @@ struct AnnualReportRepository: Sendable {
     private func collect(year: Int, force: Bool, onProgress: @Sendable (ReportProgress) async -> Void) async throws -> AnnualReportPayload {
         let revision = await SessionRefreshCoordinator.shared.revision()
         let today = Date()
-        let profiles = try? await ReportReads.retry { try await api.gradeProfiles() }
+        let profiles = user.isPostgraduate ? nil : try? await ReportReads.retry { try await api.gradeProfiles() }
         try Task.checkCancellation()
         let primary = profiles?.first
-        let cache = UserScopedStore(store: store, userID: userID)
-        let snapshot = JSONStore<Snapshot>(store: cache, key: "annual.v2.\(year).\(primary?.id ?? "default")")
+        let cache = UserScopedStore(store: store, userID: user.studentID)
+        let key = user.isPostgraduate ? "annual.gmis.v2.\(year)" : "annual.v2.\(year).\(primary?.id ?? "default")"
+        let snapshot = JSONStore<Snapshot>(store: cache, key: key)
         if !force, let saved = try? await snapshot.load(), saved.valid(year: year, today: today) {
             try await SessionRefreshCoordinator.shared.checkAccount(revision)
             return saved.report
         }
 
-        var builder = Builder(year: year, today: today)
-        var progress = ReportProgress()
-        func update(_ index: Int, _ state: ReportProgress.State, done: Int? = nil, total: Int? = nil, reason: String? = nil) async {
+        var builder = Builder(year: year, today: today, postgraduate: user.isPostgraduate)
+        var progress = ReportProgress(postgraduate: user.isPostgraduate)
+        func update(_ source: ReportEvent.Source, _ state: ReportProgress.State, done: Int? = nil, total: Int? = nil, reason: String? = nil) async {
+            guard let index = progress.stages.firstIndex(where: { $0.id == source.rawValue }) else { return }
             progress.stages[index].state = state
             progress.stages[index].done = done ?? progress.stages[index].done
             progress.stages[index].total = total ?? progress.stages[index].total
             progress.stages[index].reason = reason
             await onProgress(progress)
         }
-        let facts = try? await academic.facts(profile: primary)
-        builder.setPersona(facts ?? primary.map {
-            .init(major: nil, department: $0.department, campus: nil, birthDate: nil, admissionDate: nil, highSchool: nil)
-        })
+        if !user.isPostgraduate {
+            let facts = try? await academic.facts(profile: primary)
+            builder.setPersona(facts ?? primary.map {
+                .init(major: nil, department: $0.department, campus: nil, birthDate: nil, admissionDate: nil, highSchool: nil)
+            })
+        }
         try Task.checkCancellation()
-        await update(0, .running, done: 0)
+        await update(.card, .running, done: 0)
         do {
-            try await Self.readBills(billing, year: year, into: &builder) { await update(0, .running, done: $0) }
+            try await Self.readBills(billing, year: year, into: &builder) { await update(.card, .running, done: $0) }
             builder.setWindowMap(try? await community.windowNames())
-            await update(0, .done)
+            await update(.card, .done)
         } catch {
             try Task.checkCancellation()
-            await update(0, .failed, reason: ReportReads.reason(error))
+            await update(.card, .failed, reason: ReportReads.reason(error))
         }
         try await SessionRefreshCoordinator.shared.checkAccount(revision)
-        await update(1, .running, done: 0)
+        await update(.timetable, .running, done: 0)
         do {
-            let tables = try await academic.timetable(year: year) { await update(1, .running, done: $0, total: $1) }
-            builder.setTimetable(tables)
-            await update(1, .done)
-        } catch {
-            try Task.checkCancellation()
-            await update(1, .failed, reason: ReportReads.reason(error))
-        }
-        try await SessionRefreshCoordinator.shared.checkAccount(revision)
-        await update(2, .running)
-        do {
-            let exams: [CampusExam]
-            if let profiles, profiles.count > 1, let primary {
-                exams = try await ReportReads.retry { try await academic.primaryExams(id: primary.id) }
+            let tables: [Builder.TimetableSemester]
+            if user.isPostgraduate {
+                tables = try await graduateTimetable(year: year, today: today, force: force)
             } else {
-                exams = try await ReportReads.retry { try await api.exams() }
+                tables = try await academic.timetable(year: year) {
+                    await update(.timetable, .running, done: $0, total: $1)
+                }
             }
-            builder.setExams(exams.map(Self.exam))
-            await update(2, .done)
+            builder.setTimetable(tables)
+            await update(.timetable, .done)
         } catch {
             try Task.checkCancellation()
-            await update(2, .failed, reason: ReportReads.reason(error))
+            await update(.timetable, .failed, reason: ReportReads.reason(error))
         }
         try await SessionRefreshCoordinator.shared.checkAccount(revision)
-        await update(3, .running, done: 0)
+        if !user.isPostgraduate {
+            await update(.exam, .running)
+            do {
+                let exams: [CampusExam]
+                if let profiles, profiles.count > 1, let primary {
+                    exams = try await ReportReads.retry { try await academic.primaryExams(id: primary.id) }
+                } else {
+                    exams = try await ReportReads.retry { try await api.exams() }
+                }
+                builder.setExams(exams.map(Self.exam))
+                await update(.exam, .done)
+            } catch {
+                try Task.checkCancellation()
+                await update(.exam, .failed, reason: ReportReads.reason(error))
+            }
+            try await SessionRefreshCoordinator.shared.checkAccount(revision)
+        }
+        await update(.attendance, .running, done: 0)
         do {
-            let records = try await Self.readAttendance(attendance) { await update(3, .running, done: $0) }
+            let records = try await Self.readAttendance(attendance) { await update(.attendance, .running, done: $0) }
             builder.setAttendance(records)
-            await update(3, .done)
+            await update(.attendance, .done)
         } catch {
             try Task.checkCancellation()
-            await update(3, .failed, reason: ReportReads.reason(error))
+            await update(.attendance, .failed, reason: ReportReads.reason(error))
         }
         try Task.checkCancellation()
         try await SessionRefreshCoordinator.shared.checkAccount(revision)

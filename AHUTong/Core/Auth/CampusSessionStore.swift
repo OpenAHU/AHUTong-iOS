@@ -120,7 +120,8 @@ final class AppModel: ObservableObject {
         let generation = UUID()
         sessionGeneration = generation
         if demoSession {
-            sessionState = .authenticated(User(name: "测试同学", studentID: "AB220001"))
+            let graduate = ProcessInfo.processInfo.arguments.contains("--demo-graduate")
+            sessionState = .authenticated(User(name: "测试同学", studentID: "AB220001", isPostgraduate: graduate))
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--demo-slow-session-validation") {
                 try? await Task.sleep(for: .seconds(10))

@@ -31,6 +31,11 @@ struct AnnualReportPayload: Codable, Equatable, Sendable {
     let scenes: [SceneId]
     let coverage: Coverage
     let missingSources: [MissingSource]
+
+    var hasData: Bool {
+        coverage.card.available || coverage.timetable.available || coverage.attendance.available || coverage.exam.available
+    }
+
     @Nullable var persona: Persona?
     @Nullable var bill: Bill?
     @Nullable var meals: Meals?

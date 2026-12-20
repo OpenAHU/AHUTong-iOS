@@ -44,6 +44,16 @@ struct ScheduleWeekRepository: Sendable {
         return ScheduleWeekSnapshot(week: 1, referenceDate: now(), isFallback: true)
     }
 
+    // A completed term still has a valid first Monday even when its current week has expired.
+    func storedSemesterStart() async -> Date? {
+        if let saved = try? await store.load(), !saved.isFallback, (1...20).contains(saved.week) {
+            return ScheduleCalendar.date(week: 1, weekday: 1, currentWeek: saved.week, referenceDate: saved.referenceDate)
+        }
+        guard let snapshot = try? await ScheduleShortcutStore(cache: cache).load(),
+              snapshot.semester == semester else { return nil }
+        return snapshot.semesterStart
+    }
+
     func lastValidationDate() async -> Date? {
         try? await store.load()?.referenceDate
     }

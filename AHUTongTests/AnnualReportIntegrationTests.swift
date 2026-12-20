@@ -71,6 +71,69 @@ final class AnnualReportIntegrationTests: XCTestCase {
         func summary(range: CardBillRange) throws -> CardBillSummary { throw CampusWebError.invalidResponse }
     }
 
+    private struct GraduateFixture: CampusCoreAPI, AttendanceRemote, CanteenCommunityRemote {
+        func initialize(cookiesJSON: String) {}
+        func dumpCookies() -> String { "[]" }
+        func cookiesFlat() -> String { "[]" }
+        func currentWeek() throws -> Int { throw GraduatePortalError.noTerm }
+        func schedule() throws -> [Course] { throw GraduatePortalError.noTerm }
+        func gradeProfiles() -> [CampusGradeStudentProfile] { XCTFail("Undergraduate profiles"); return [] }
+        func exams() -> [CampusExam] { XCTFail("Undergraduate exams"); return [] }
+        func grades() throws -> CampusGradeReport { throw CampusCoreError.invalidResponse }
+        func cardBalance() -> Double { 0 }
+        func cardQRCode() -> String { "" }
+        func page(status: Int, page: Int) throws -> AttendancePage { throw CampusCoreError.credentialsUnavailable }
+        var canContribute: Bool { false }
+        func windowNames() -> [String: String] { [:] }
+        func upload(_ transactions: [CanteenTransaction]) { XCTFail("Unexpected contribution") }
+        func report(_ report: CanteenWindowReport) { XCTFail("Unexpected contribution") }
+    }
+
+    func testGraduateCardOnlyReportSkipsUndergraduateServices() async throws {
+        let fixture = GraduateFixture()
+        let report = try await AnnualReportRepository(
+            api: fixture, user: User(name: "测试", studentID: "G", isPostgraduate: true),
+            scheduleStore: InMemoryDataStore(), store: InMemoryDataStore(), billing: Bills(fail: false),
+            attendance: fixture, community: fixture
+        ).load(year: 2026, force: false) { progress in
+            XCTAssertEqual(progress.stages.map(\.id), ["card", "timetable", "attendance"])
+        }
+        XCTAssertTrue(report.hasData)
+        XCTAssertEqual(report.bill?.totalExpenseFen, 700)
+        XCTAssertEqual(report.missingSources.map(\.id), ["attendance", "timetable"])
+        XCTAssertNil(report.exam)
+        XCTAssertFalse(report.scenes.contains(.hardestDay))
+        XCTAssertFalse(report.coverage.exam.available)
+    }
+
+    func testGraduateUnavailableSourcesFallBackWithoutOfferingExamBinding() {
+        let report = AnnualReportBuilder(year: 2026, postgraduate: true).build()
+        XCTAssertFalse(report.hasData)
+        XCTAssertNil(report.coverage.dataStartAt)
+        XCTAssertEqual(report.missingSources.map(\.id), ["card", "attendance", "timetable"])
+    }
+
+    func testGraduateTermKeepsOnlyOwnClassesWithinTheReportYear() throws {
+        let semester = try XCTUnwrap(Semester.parse("2025-2026-1"))
+        let monday = try XCTUnwrap(ReportDates.day("2025-09-01"))
+        func course(_ id: String) -> Course {
+            Course(weekday: 1, startWeek: 1, endWeek: 20, location: "实验楼", name: "研究方法", teacher: "",
+                   duration: 2, startPeriod: 1, courseID: id, weekIndexes: [1, 18, 19],
+                   startMinute: 490, endMinute: 590)
+        }
+        let table = try XCTUnwrap(AnnualReportRepository.graduateTerm(semester, first: monday,
+            courses: [course("gmis|a"), course("shared:0"), course("other")], year: 2026))
+        XCTAssertEqual(table.activities.count, 1)
+        XCTAssertEqual(table.activities.first?.startTime, "08:10")
+        XCTAssertEqual(table.activities.first?.weekIndexes, [19])
+        var builder = AnnualReportBuilder(year: 2026, postgraduate: true)
+        builder.setTimetable([table])
+        let report = builder.build()
+        XCTAssertEqual(report.timetable?.sessionCount, 1)
+        XCTAssertEqual(report.timetable?.earlyEightCount, 0)
+        XCTAssertEqual(report.coverage.timetable.semesters, ["2025-2026-1"])
+    }
+
     func testBillsDeduplicateOverlappingPages() async throws {
         var builder = AnnualReportBuilder(year: 2026)
         try await AnnualReportRepository.readBills(Bills(fail: false), year: 2026, into: &builder) { _ in }
