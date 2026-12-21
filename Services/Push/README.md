@@ -15,7 +15,7 @@ npm test
 
 在 Edge 的 Cloudflare 控制台分别管理 alpha 和 TestFlight。每端使用独立 Worker、D1、令牌加密密钥和仅限该应用及环境的 Apple 推送密钥。不要把生产密钥共享到预览环境。只托管凭据时保持 `PUSH_MODE=off`，不要启动生产定时器。
 
-1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql)、[限流表](migrations/0002_rate_buckets.sql) 和 [投递结果](migrations/0003_receipt.sql)，把数据库绑定为 `DB`。
+1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql)、[限流表](migrations/0002_rate_buckets.sql)、[投递结果](migrations/0003_receipt.sql) 和 [来源检查](migrations/0004_notice_checks.sql)，把数据库绑定为 `DB`。
 2. 运行 `npm run check`，将生成的 `build/index.js` 全文部署到目标 Worker 的模块入口。检查 `GET /health` 确认表结构。此检查不验证 APNs。
 3. 配置下表的变量和加密 Secrets。启用接收前配置每分钟一次的 Cron 触发器。在弹窗点「添加」后，还要点击设置页底部的「保存」，刷新页面确认「下次」仍显示时间。检查第一次实际调用，确认过期清理可以持续执行。首次生效可能需要 [最多 15 分钟](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。停用发信但仍有历史数据时保留清理任务。
 4. 未配置原生限流绑定时，用 D1 按来源和分钟限制订阅及事件请求。只保存当前时间窗的来源摘要和请求次数，过期后每小时清理。大流量部署优先在边缘限流，减少数据库写入。

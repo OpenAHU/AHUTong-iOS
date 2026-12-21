@@ -45,6 +45,16 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertFalse(PushSelection(nil, supportsUpdates: false).updates)
     }
 
+    func testAcademicIdentityFiltersTheWireSelectionWithoutOverwritingPreferences() {
+        let defaults = PushSelection(nil, supportsUpdates: true)
+        XCTAssertEqual(defaults.eligible(forPostgraduate: false).values, ["academic", "campus", "testflight"])
+        XCTAssertEqual(defaults.eligible(forPostgraduate: true).values, ["academic", "campus", "graduate", "testflight"])
+        let custom = PushSelection(["graduate", "campus"], supportsUpdates: true)
+        XCTAssertEqual(custom.eligible(forPostgraduate: false).values, ["campus"])
+        XCTAssertEqual(custom.eligible(forPostgraduate: true).values, ["campus", "graduate"])
+        XCTAssertEqual(PushSelection(["academic"], supportsUpdates: true).eligible(forPostgraduate: true).values, ["academic"])
+    }
+
     func testOnlyUpdateSubscribersSendTheirVersionAndBuild() async throws {
         let recorder = SubscriptionRecorder()
         let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://updates.example/v1/subscriptions",

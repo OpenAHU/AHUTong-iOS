@@ -14,6 +14,7 @@ struct CampusNoticeView: View {
     @State private var loading = false
     @State private var failure: String?
     @State private var fetchID = UUID()
+    @State private var refresh = ToolbarRefresh()
 
     var body: some View {
         ComponentList {
@@ -29,7 +30,8 @@ struct CampusNoticeView: View {
                 }
                 if let failure {
                     Text(failure).foregroundStyle(.secondary).font(.subheadline)
-                    Button("重试") { Task { await load() } }
+                    Button("重试") { refresh.start(disabled: loading, action: load) }
+                        .disabled(loading || refresh.isRunning)
                 }
                 ForEach(notices) { notice in
                     Link(destination: notice.url) {
@@ -47,6 +49,9 @@ struct CampusNoticeView: View {
             }
         }
         .accessibilityIdentifier("campus-notices.list")
+        .toolbar {
+            RefreshToolbar("刷新公告", disabled: loading, refresh: refresh, action: load)
+        }
         .onChange(of: channel) { notices = []; failure = nil }
         .task(id: channel) { await load() }
         .refreshable { await load() }
@@ -76,9 +81,7 @@ struct CampusNoticeView: View {
             store.set(try JSONEncoder().encode(list), forKey: key)
         } catch {
             guard channel == current, request == fetchID, !Task.isCancelled else { return }
-            if case NetworkError.unacceptableStatusCode(412) = error {
-                failure = "校方页面需要在浏览器中打开"
-            } else { failure = "暂时无法更新，请稍后重试" }
+            failure = "暂时无法更新，请稍后重试"
             if !notices.isEmpty { failure?.append("。下方是上次获取的通知。") }
         }
     }

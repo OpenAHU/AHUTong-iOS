@@ -2,6 +2,34 @@ import XCTest
 @testable import AHUTong
 
 final class CampusNoticeTests: XCTestCase {
+    func testPublicListIsIsolatedAndArticleHostsStayRestricted() throws {
+        for channel in NoticeChannel.allCases {
+            XCTAssertTrue(channel.isList(channel.page))
+            XCTAssertFalse(channel.isList(URL(string: "https://unrelated.example" + channel.page.path)!))
+            XCTAssertFalse(channel.isList(channel.page.appending(queryItems: [.init(name: "redirect", value: "bad")])))
+        }
+        XCTAssertTrue(NoticeChannel.graduate.isList(URL(string: "https://graschool.ahu.edu.cn/9577/listm.htm")!))
+        let original = "https://www.ahu.edu.cn/2026/1221/c15046a101/page.htm"
+        XCTAssertEqual(NoticeChannel.graduate.article(original)?.absoluteString, original)
+        XCTAssertNil(NoticeChannel.academic.article(original))
+        XCTAssertNil(NoticeChannel.graduate.article(original + "?redirect=bad"))
+    }
+
+    func testOnlyPublicDepartmentListsRenderOn412() async throws {
+        let source = CampusNoticeSource(transport: NoticePreconditionResponse())
+        for channel in [NoticeChannel.academic, .graduate] {
+            let notices = try await source.fetch(channel) { requested in
+                XCTAssertEqual(channel, requested)
+                return [.init(title: requested.title, date: "2026-12-21", url: requested.page)]
+            }
+            XCTAssertEqual(notices.first?.title, channel.title)
+        }
+        do {
+            _ = try await source.fetch(.campus) { _ in XCTFail("Unexpected rendering"); return [] }
+            XCTFail("Expected HTTP error")
+        } catch NetworkError.unacceptableStatusCode(412) {}
+    }
+
     func testCampusPagesOnlyAcceptSameSourceArticlesAndDeduplicate() throws {
         let html = """
         <ul class='news_list list2'><li class='news'>
@@ -31,5 +59,12 @@ final class CampusNoticeTests: XCTestCase {
         XCTAssertEqual(list.first?.title, "研究生公告")
         XCTAssertEqual(list.first?.date, "2026-02-10")
         XCTAssertThrowsError(try CampusNoticeSource.parse(Data("<html><title>校方验证</title></html>".utf8), channel: .graduate))
+    }
+}
+
+private struct NoticePreconditionResponse: NetworkTransport {
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 412, httpVersion: nil, headerFields: nil)!)
     }
 }

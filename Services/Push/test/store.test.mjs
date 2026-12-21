@@ -16,7 +16,7 @@ const selection=(id,build) => registration({
 const build5={key:versionKey("1.0.0",5),manifest:{version:"1.0.0",build:5,joinCode:"abcd1234"},expiration:now+86400000};
 const host="https://push.example";
 let mf,db;
-let simulatedAPNs;
+let simulatedFetch;
 before(async () => {
   const cfg=JSON.parse(await readFile("wrangler.jsonc","utf8"));
   const {privateKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
@@ -24,16 +24,16 @@ before(async () => {
     cf:false,
     modules:true, scriptPath:"build/index.js", compatibilityDate:cfg.compatibility_date,
     d1Databases:["DB"], ratelimits:Object.fromEntries(cfg.ratelimits.map(({name,...r})=>[name,r])),
-    bindings:{ ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", SANDBOX_TOPIC:"test.alpha",
+    bindings:{ NOTICE_SOURCES:"campus,academic,graduate", ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", SANDBOX_TOPIC:"test.alpha",
       APNS_PRIVATE_KEY:privateKey.export({type:"pkcs8",format:"pem"}),
       TOKEN_AES_KEY:secret, SANDBOX_TOKEN_HASH:await digest(device(1)) },
     outboundService: request => {
-      if (!simulatedAPNs) throw Error("Unexpected network access");
-      return simulatedAPNs(request);
+      if (!simulatedFetch) throw Error("Unexpected network access");
+      return simulatedFetch(request);
     }
   }));
   db=await mf.getD1Database("DB");
-  for (const name of ["0001_push.sql","0002_rate_buckets.sql","0003_receipt.sql"]) {
+  for (const name of ["0001_push.sql","0002_rate_buckets.sql","0003_receipt.sql","0004_notice_checks.sql"]) {
     const sql=await readFile("migrations/"+name,"utf8");
     for (const statement of sql.split(";").map(s=>s.trim()).filter(Boolean)) await db.prepare(statement).run();
   }
@@ -88,22 +88,40 @@ test("Only the paired alpha can retry its own pending manual test on sync",async
 
 test("Deployed bundle can sign and send through the Workers fetch implementation without following redirects", async t=>{
   const requests=[];
-  simulatedAPNs = request => {
+  simulatedFetch = request => {
     requests.push(request.url);
     return requests.length===1 ? Response.redirect("https://blocked.example/") : new Response(null,{status:200});
   };
-  t.after(()=>{simulatedAPNs=undefined;});
+  t.after(()=>{simulatedFetch=undefined;});
   await subscribe(db,"paired",selection(1),now,secret);
   const worker=await mf.getWorker();
   for (const id of ["redirect","success"]) {
     await db.prepare("INSERT INTO events(id,channel,payload,batch,expires) VALUES(?,'academic','{}','test',?)")
       .bind(id,now+60000).run();
     await db.prepare("INSERT INTO deliveries(event,install,due) VALUES(?,'paired',0)").bind(id).run();
-    await worker.scheduled({scheduledTime:now,cron:"* * * * *"});
+    await worker.scheduled({scheduledTime:Math.floor(now/300000)*300000,cron:"* * * * *"});
   }
   const result=await db.prepare("SELECT state,last_result FROM deliveries ORDER BY event").all();
   assert.deepEqual(result.results,[{state:"rejected",last_result:"HTTP 302"},{state:"sent",last_result:"HTTP 200"}]);
   assert.deepEqual(requests,Array(2).fill("https://api.sandbox.push.apple.com/3/device/"+device(1)));
+});
+
+test("Real Worker parser separates public list failures from a verified baseline", async t=>{
+  const worker=await mf.getWorker();
+  const start=Math.floor(now/300000)*300000;
+  simulatedFetch = request => {
+    const host=new URL(request.url).hostname;
+    if (host==="jwc.ahu.edu.cn") return new Response("public list unavailable",{status:412});
+    if (host==="graschool.ahu.edu.cn") return new Response('<ul class="wp_article_list"><li class="list_item"><span class="Article_Title"><a href="https://www.ahu.edu.cn/2026/1221/c15046a99/page.htm">Repost</a></span><span class="Article_PublishDate">2026-12-21</span></li></ul>');
+    return new Response('<ul class="news_list list2"><li class="news"><span class="news_title"><a href="/2026/1221/c15046a44/page.htm">Notice</a></span><span class="news_meta">2026-12-21</span></li></ul>');
+  };
+  t.after(()=>{simulatedFetch=undefined;});
+  for(const slot of [1,2,3]) await worker.scheduled({scheduledTime:start+slot*60000,cron:"* * * * *"});
+  const checks=await db.prepare("SELECT channel,result,articles FROM notice_checks ORDER BY channel").all();
+  assert.deepEqual(checks.results,[{channel:"academic",result:"HTTP 412",articles:0},
+    {channel:"campus",result:"ok",articles:1},{channel:"graduate",result:"ok",articles:1}]);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM feeds").first()).n,2);
+  assert.equal((await pending(db,now,6)).length,0);
 });
 
 test("Tokens at rest are bound to one installation; rotation preserves preferences without writes on unchanged sync",async()=>{

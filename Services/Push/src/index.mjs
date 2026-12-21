@@ -22,6 +22,7 @@ async function bytes(request, limit) {
 
 export function articleURL(source, path) {
   if (!Object.hasOwn(sources, source) || !path) return null;
+  if (source === "graduate" && path.startsWith("https://www.ahu.edu.cn/")) return articleURL("campus", path);
   const [,host,category] = sources[source];
   try {
     const url = new URL(path, "https://" + host);
@@ -32,12 +33,14 @@ export function articleURL(source, path) {
   } catch { return null; }
 }
 
-async function readNotices(source) {
+async function readNotices(source, progress) {
   const [,host,category] = sources[source];
   const response = await fetch("https://" + host + "/" + category + "/list.htm", {
     redirect: "manual", signal: AbortSignal.timeout(10000), headers: { Accept: "text/html" }
   });
+  progress.result = "HTTP " + response.status;
   if (response.status !== 200) throw new Error("source unavailable");
+  progress.result = "format";
   const graduate = source === "graduate";
   const selector = graduate ? "ul.wp_article_list > li.list_item" : "ul.news_list.list2 > li.news";
   const items = [];
@@ -57,6 +60,22 @@ async function readNotices(source) {
   if (!(await bytes(parser.transform(response), 2_000_000))) throw new Error("large source");
   return items.map(a => ({ url:a.url, title:(a.title || a.text.trim()).slice(0,180), date:a.date.trim() }))
     .filter(a => a.url && a.title && /^\d{4}-\d{2}-\d{2}$/.test(a.date));
+}
+
+async function syncNotices(db, name, now) {
+  const status = {result:"network", count:0};
+  try {
+    const articles = await readNotices(name, status);
+    status.count = articles.length;
+    if (!articles.length) return;
+    status.result = "store";
+    await publishNotices(db, name, articles, now);
+    status.result = "ok";
+  } finally {
+    // Overwrite the last check only. An unavailable list never establishes a feed baseline.
+    await db.prepare("INSERT OR REPLACE INTO notice_checks(channel,checked,result,articles) VALUES(?,?,?,?)")
+      .bind(name, now, status.result, status.count).run();
+  }
 }
 
 async function exclusive(db, id, now, run) {
@@ -204,9 +223,7 @@ export default {
       if (slot === 0) await refreshTestFlight(env, now);
       const name = Object.keys(sources)[slot - 1];
       if (name && (env.NOTICE_SOURCES || "").split(",").includes(name) && sending(env)) {
-        await exclusive(env.DB, name, now, async () => {
-          await publishNotices(env.DB, name, await readNotices(name), now);
-        });
+        await exclusive(env.DB, name, now, () => syncNotices(env.DB, name, now));
       }
     } catch { console.warn("A notice source is unavailable", slot); }
     if (minute % 60 === 0) await expireContent(env.DB, now);

@@ -35,6 +35,12 @@ struct PushSelection: Equatable, Sendable {
         (campuses.map(\.rawValue) + (updates ? ["testflight"] : [])).sorted()
     }
 
+    func eligible(forPostgraduate postgraduate: Bool) -> Self {
+        var allowed = self
+        if !postgraduate { allowed.campuses.remove(.graduate) }
+        return allowed
+    }
+
     var isEmpty: Bool { campuses.isEmpty && !updates }
 }
 
@@ -47,6 +53,8 @@ final class CampusPush: ObservableObject {
     private let deleteKey = "campus-notices.pending-delete"
     private let selectionKey = "push.preferences"
     @Published private(set) var selection: PushSelection
+    @Published private(set) var postgraduate = false
+    private var preferences: PushSelection
     @Published private(set) var enabled: Bool
     @Published private(set) var updating = false
     @Published private(set) var feedback: String?
@@ -75,7 +83,10 @@ final class CampusPush: ObservableObject {
         #else
         let initial = PushSelection(stored, supportsUpdates: false)
         #endif
+        preferences = initial
         selection = initial
+        // Preserve the original choices before migrating an installation's active channels.
+        if let stored, store.object(forKey: selectionKey) == nil { store.set(stored, forKey: selectionKey) }
         enabled = !active.isEmpty && !initial.isEmpty
     }
 
@@ -90,11 +101,18 @@ final class CampusPush: ObservableObject {
         }
     }
 
-    func restore(allowed: Bool) {
+    func restore(allowed: Bool, postgraduate: Bool = false) {
         guard configured else { return }
         self.allowed = allowed
+        self.postgraduate = allowed && postgraduate
+        let filtered = preferences.eligible(forPostgraduate: self.postgraduate)
+        let changed = selection != filtered
+        selection = filtered
+        if let route, !accepts(route) { self.route = nil }
         if !allowed && enabled {
             setEnabled(false)
+        } else if allowed && enabled && changed {
+            setEnabled(!selection.isEmpty)
         } else if !updating && (enabled || defaults.bool(forKey: deleteKey)),
                   lastSync.map({ Date().timeIntervalSince($0) >= 3600 }) ?? true {
             synchronize()
@@ -102,10 +120,16 @@ final class CampusPush: ObservableObject {
     }
 
     func changeSelection(_ desired: PushSelection) {
-        guard !updating, desired != selection else { return }
-        selection = desired
-        defaults.set(desired.values, forKey: selectionKey)
-        if enabled { setEnabled(!desired.isEmpty) }
+        let filtered = desired.eligible(forPostgraduate: postgraduate)
+        guard !updating, filtered != selection else { return }
+        selection = filtered
+        preferences.updates = filtered.updates
+        for channel in NoticeChannel.allCases where postgraduate || channel != .graduate {
+            if filtered.campuses.contains(channel) { preferences.campuses.insert(channel) }
+            else { preferences.campuses.remove(channel) }
+        }
+        if enabled { setEnabled(!filtered.isEmpty) }
+        else { defaults.set(preferences.values, forKey: selectionKey) }
     }
 
     func request(_ enable: Bool) async {
@@ -124,6 +148,8 @@ final class CampusPush: ObservableObject {
     private func setEnabled(_ enable: Bool) {
         permissionDenied = false
         enabled = enable
+        // Persist choices separately so a filtered undergraduate sync never disables a graduate default.
+        defaults.set(preferences.values, forKey: selectionKey)
         defaults.set(current.values, forKey: key)
         defaults.set(!enabled, forKey: deleteKey)
         if let route, !accepts(route) { self.route = nil }
@@ -259,7 +285,7 @@ struct PushPreferencesView: View {
             }
             #endif
             Section("校园通知") {
-                ForEach(NoticeChannel.allCases) { channel in
+                ForEach(NoticeChannel.allCases.filter { push.postgraduate || $0 != .graduate }) { channel in
                     Toggle(channel.title, isOn: Binding(get: { push.selection.campuses.contains(channel) }, set: { value in
                         var selection = push.selection
                         if value { selection.campuses.insert(channel) } else { selection.campuses.remove(channel) }

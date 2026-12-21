@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS notice_checks(channel TEXT PRIMARY KEY, checked INTEGER NOT NULL, result TEXT NOT NULL, articles INTEGER NOT NULL);

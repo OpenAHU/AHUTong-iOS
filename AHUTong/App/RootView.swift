@@ -403,7 +403,7 @@ struct RootView: View {
     private func restoreCampusPush() {
         guard onboardingModel.isLoaded, appModel.sessionState != .loading else { return }
         if case .authenticated = appModel.sessionState, onboardingModel.consent.privacyDecision == .accepted {
-            push.restore(allowed: true)
+            push.restore(allowed: true, postgraduate: appModel.isPostgraduate)
             openNoticeIfReady()
         } else { push.restore(allowed: false) }
     }
@@ -412,6 +412,7 @@ struct RootView: View {
         guard let route = push.route, case .authenticated = appModel.sessionState,
               scenePhase == .active, onboardingModel.consent.privacyDecision == .accepted else { return }
         push.route = nil
+        guard push.accepts(route) else { return }
         switch route {
         case let .notice(channel, article):
             if let article { openURL(article); return }

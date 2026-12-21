@@ -21,7 +21,17 @@ enum NoticeChannel: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    func isList(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.host == page.host, url.port == nil,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        if url.path(percentEncoded: true) == page.path { return true }
+        return self == .graduate && url.path(percentEncoded: true) == "/9577/listm.htm"
+    }
+
     func article(_ href: String) -> URL? {
+        if self == .graduate, href.hasPrefix("https://www.ahu.edu.cn/") {
+            return NoticeChannel.campus.article(href)
+        }
         guard let url = URL(string: href, relativeTo: page)?.absoluteURL,
               url.scheme == "https", url.host == page.host, url.user == nil, url.password == nil, url.port == nil,
               url.query == nil, url.fragment == nil,
@@ -46,12 +56,21 @@ struct CampusNoticeSource: Sendable {
 
     init(transport: any NetworkTransport = AcademicHTTPTransport()) { self.transport = transport }
 
-    func fetch(_ channel: NoticeChannel) async throws -> [CampusNotice] {
+    func fetch(_ channel: NoticeChannel,
+               render: @MainActor @Sendable (NoticeChannel) async throws -> [CampusNotice] = {
+                   let renderer = NoticeListRenderer(channel: $0)
+                   // WKWebView holds its navigation delegate weakly, including across redirects.
+                   defer { withExtendedLifetime(renderer) {} }
+                   return try await renderer.load()
+               }) async throws -> [CampusNotice] {
         var request = URLRequest(url: channel.page, timeoutInterval: 14)
         request.httpShouldHandleCookies = false
         request.setValue("text/html", forHTTPHeaderField: "Accept")
         let (data, response) = try await transport.data(for: request)
-        guard response.statusCode == 200, response.url == channel.page else {
+        try Task.checkCancellation()
+        guard let url = response.url, channel.isList(url) else { throw CampusWebError.invalidResponse }
+        if response.statusCode == 412, channel != .campus { return try await render(channel) }
+        guard response.statusCode == 200 else {
             throw NetworkError.unacceptableStatusCode(response.statusCode)
         }
         return try Self.parse(data, channel: channel)
