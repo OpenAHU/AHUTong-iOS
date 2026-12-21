@@ -272,7 +272,7 @@ final class SettingsExperienceUITests: XCTestCase {
         notes.tap()
         XCTAssertTrue(app.alerts["更新说明"].waitForExistence(timeout: 3))
         let message = app.alerts["更新说明"].staticTexts.matching(
-            NSPredicate(format: "label CONTAINS '考试预测' AND label CONTAINS '招商银行' AND label CONTAINS '失物招领'")
+            NSPredicate(format: "label BEGINSWITH 'build ' AND label CONTAINS '1. ' AND label CONTAINS '新增'")
         )
         XCTAssertEqual(message.count, 1)
         capture("update-notes", app)

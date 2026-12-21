@@ -111,14 +111,7 @@ struct SettingsView: View {
         .alert("更新说明", isPresented: $showUpdateLog) {
             Button("确定", role: .cancel) {}
         } message: {
-            Text("""
-            • 「考试安排」新增考试预测，正式排考公布后优先显示教务时间。
-            • 课表新增放假和调休标记，离线也能查看已同步的课表。
-            • 新增浅色和深色外观，支持编辑背景、自选液态玻璃效果。
-            • 优化自动登录、弱网下的付款码加载和天气缓存。
-            • 招商银行充值改为应用内办理，付款前可核对账户、银行和金额。
-            • 优化培养方案加载，修复失物招领「我的帖子」部分数据无法读取的问题。
-            """)
+            Text(verbatim: Self.currentReleaseNotes)
         }
         #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         .alert("检查更新", isPresented: Binding(
@@ -144,6 +137,17 @@ struct SettingsView: View {
             )
         }
     }
+
+    private static let currentReleaseNotes: String = {
+        let bundle = Bundle.main
+        guard let version = bundle.object(forInfoDictionaryKey: "AHUTongTestFlightVersion") as? String,
+              let build = bundle.object(forInfoDictionaryKey: "AHUTongTestFlightBuild") as? String,
+              let url = bundle.url(forResource: "TestFlight-\(version)-\(build)-zh-Hans", withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return "暂无本次更新说明。"
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
 
     private var appCard: some View {
         HStack(spacing: 16) {
