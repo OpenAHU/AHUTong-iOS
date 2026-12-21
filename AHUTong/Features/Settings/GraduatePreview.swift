@@ -64,6 +64,7 @@ struct GraduatePreview: View {
         case .lostFound: LostFoundView(appModel: previewModel)
         case .cardBilling: CardBillingView(appModel: previewModel)
         case .laundry: LaundryView(userID: "graduate-preview", demo: true)
+        case .campusNotices: CampusNoticeView(demo: true)
         case .fitness: FitnessView()
         case .schoolBus: SchoolBusView(appModel: previewModel)
         case .identityCode, .pddIdentityCode, .phoneBook, .schoolCalendar, .studyRepository, .weather, .canteen:

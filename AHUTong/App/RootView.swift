@@ -22,6 +22,7 @@ enum AppAppearance: String, CaseIterable {
 }
 
 struct RootView: View {
+    @ObservedObject private var push = CampusPush.shared
     @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -101,6 +102,12 @@ struct RootView: View {
                                 .navigationDestination(for: ToolItem.self) { tool in
                                     ToolDestination(tool: tool, appModel: appModel)
                                 }
+                                .navigationDestination(for: NoticeChannel.self) { channel in
+                                    CampusNoticeView(demo: false, initial: channel)
+                                        .navigationTitle("校园通知")
+                                        .navigationBarTitleDisplayMode(.inline)
+                                        .appBackground()
+                                }
                                 .toolbar { rootToolbar(for: tab) }
                                 .task(id: selectedTab == tab && canPresentUpdate) {
                                     guard selectedTab == tab, canPresentUpdate else { return }
@@ -139,6 +146,7 @@ struct RootView: View {
                 acceptForUITesting: isolated && ProcessInfo.processInfo.arguments.contains("--demo-consent")
             )
             await restoreForCurrentConsent()
+            restoreCampusPush()
         }
         #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         .overlay { DebugFPSOverlay() }
@@ -159,6 +167,7 @@ struct RootView: View {
         .onChange(of: onboardingModel.consent) { _, consent in
             if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
+            restoreCampusPush()
             Task {
                 await restoreForCurrentConsent()
                 handleShortcutRequest()
@@ -185,6 +194,7 @@ struct RootView: View {
                 AppDiagnostics.shared.report(.widgetWriteFailed, stage: .widgetPublish, error: error)
             }
         }
+        .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
         .onChange(of: selectedTab) { previous, current in
             AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection
@@ -192,6 +202,7 @@ struct RootView: View {
             if previous == .tools || previous == .settings { resetNavigationRoot(previous) }
         }
         .onChange(of: appModel.sessionState) { _, state in
+            restoreCampusPush()
             switch state {
             case .authenticated: break
             default:
@@ -228,6 +239,7 @@ struct RootView: View {
             Task {
                 if phase == .active {
                     AppDiagnostics.shared.foreground()
+                    restoreCampusPush()
                     await SystemCourseLiveActivityManager.shared.sceneChanged(isActive: true)
                     await rescheduleCourseRemindersIfNeeded()
                 } else if phase == .background {
@@ -378,6 +390,23 @@ struct RootView: View {
 
     private var themeTint: Color {
         AndroidThemeColor.color(for: themeColor)
+    }
+
+    private func restoreCampusPush() {
+        guard onboardingModel.isLoaded, appModel.sessionState != .loading else { return }
+        if case .authenticated = appModel.sessionState, onboardingModel.consent.privacyDecision == .accepted {
+            push.restore(allowed: true)
+            openNoticeIfReady()
+        } else { push.restore(allowed: false) }
+    }
+
+    private func openNoticeIfReady() {
+        guard let channel = push.route, case .authenticated = appModel.sessionState,
+              onboardingModel.consent.privacyDecision == .accepted else { return }
+        push.route = nil
+        resetNavigationRoot(.tools)
+        selectedTab = .tools
+        toolsPath.append(channel)
     }
 
     private var availableTabs: [AppTab] {

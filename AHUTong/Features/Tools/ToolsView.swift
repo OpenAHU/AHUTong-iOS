@@ -12,7 +12,8 @@ struct ToolsView: View {
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var matchingTools: [ToolItem] {
         ToolItem.allCases.filter {
-            $0.isAvailable(postgraduate: appModel.isPostgraduate) && (query.isEmpty || $0.title.localizedStandardContains(query))
+            $0.isAvailable(postgraduate: appModel.isPostgraduate) && (query.isEmpty || $0.title.localizedStandardContains(query)
+                || ($0 == .campusNotices && "教务通知".contains(query)))
         }
     }
 

@@ -14,6 +14,16 @@ final class CampusLifeUITests: XCTestCase {
         return app
     }
 
+    func testCampusNoticesSwitchSourceWithoutSubmittingData() {
+        let app = open("tools.campus-notices")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["教务处"].waitForExistence(timeout: 4))
+        app.buttons["教务处"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '教务处公告示例'")).firstMatch.waitForExistence(timeout: 3))
+        app.buttons["研究生院"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '研究生院公告示例'")).firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testAppealHistoryIsReadOnly() {
         let app = open("tools.attendance")
         defer { app.terminate() }

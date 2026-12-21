@@ -6,7 +6,7 @@ enum ToolCategory: String, CaseIterable {
 
 enum ToolItem: String, CaseIterable, Identifiable, Sendable {
     case bathroom, electricity, networkRecharge = "network-recharge"
-    case grade, evaluation, exam, schoolCalendar = "school-calendar", programCompletion = "program-completion"
+    case campusNotices = "campus-notices", grade, evaluation, exam, schoolCalendar = "school-calendar", programCompletion = "program-completion"
     case freeClassroom = "free-classroom", attendance
     case lostFound = "lost-found", weather, studentMail = "student-mail", phoneBook = "phone-book"
     case schoolBus = "school-bus", laundry, canteen, cardBilling = "card-billing"
@@ -29,6 +29,7 @@ enum ToolItem: String, CaseIterable, Identifiable, Sendable {
 
     private var presentation: (title: String, symbol: String, tint: Color, category: ToolCategory) {
         switch self {
+        case .campusNotices: ("校园通知", "megaphone.fill", .orange, .academic)
         case .fitness: ("体测计算器", "figure.run", .green, .learning)
         case .laundry: ("洗衣房", "washer.fill", .cyan, .campus)
         case .schoolBus: ("校车", "bus.fill", .indigo, .campus)
@@ -80,6 +81,7 @@ struct ToolDestination: View {
     @ViewBuilder
     private var content: some View {
         switch tool {
+        case .campusNotices: CampusNoticeView(demo: AppRuntime.isDemoSession || appModel.isGraduatePreview)
         case .fitness: FitnessView()
         case .laundry:
             LaundryView(userID: appModel.isGraduatePreview ? "graduate-preview" : accountID,

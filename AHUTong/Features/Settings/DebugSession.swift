@@ -17,15 +17,11 @@ struct VersionTapSequence {
 }
 
 @MainActor
-final class DebugSession: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+final class DebugSession: ObservableObject {
     static let shared = DebugSession()
     nonisolated static let notificationID = "debug.testflight.update"
     @Published var showsFPS = false
     @Published var prompt: TestFlightUpdate?
-
-    func registerNotifications() {
-        UNUserNotificationCenter.current().delegate = self
-    }
 
     static func request(for update: TestFlightUpdate) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
@@ -54,21 +50,6 @@ final class DebugSession: NSObject, ObservableObject, UNUserNotificationCenterDe
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.notificationID])
         center.removeDeliveredNotifications(withIdentifiers: [Self.notificationID])
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                            withCompletionHandler completion: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
-        completion(notification.request.identifier == Self.notificationID ? [.banner, .list, .sound] : [])
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                            withCompletionHandler completion: @escaping @Sendable () -> Void) {
-        guard response.notification.request.identifier == Self.notificationID,
-              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { completion(); return }
-        Task { @MainActor in
-            self.prompt = TestFlightUpdate.preview()
-            completion()
-        }
     }
 }
 

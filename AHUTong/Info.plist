@@ -4,6 +4,8 @@
 <dict>
     <key>AHUTongAppGroupIdentifier</key>
     <string>$(AHUTONG_APP_GROUP)</string>
+    <key>AHUTongNoticeSubscriptions</key>
+    <string>$(AHUTONG_NOTICE_SUBSCRIPTIONS)</string>
     <key>AHUTongCanteenWriteKey</key>
     <string>$(AHUTONG_CANTEEN_WRITE_KEY_BASE64)</string>
     <key>AHUTongSentryDSN</key>

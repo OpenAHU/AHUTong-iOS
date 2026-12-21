@@ -4,14 +4,13 @@ import SwiftUI
 
 @main
 struct AHUTongApp: App {
+    @UIApplicationDelegateAdaptor(CampusNotificationDelegate.self) private var notifications
+
     #if DEBUG
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivityFixtureStatus = ""
     #endif
     init() {
-        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
-        DebugSession.shared.registerNotifications()
-        #endif
         RetiredPreferenceCleaner.clean()
         AHUTongShortcuts.updateAppShortcutParameters()
     }

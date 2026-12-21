@@ -1,0 +1,55 @@
+import Foundation
+
+struct NoticeSubscriptions: Sendable {
+    let endpoint: URL
+    let secure: any SecureStore
+    let transport: any NetworkTransport
+
+    init?(endpoint: String, secure: any SecureStore = KeychainSecureStore(service: "org.openahu.ahutong.notice-subscriptions"),
+          transport: any NetworkTransport = AcademicHTTPTransport()) {
+        guard let url = URL(string: endpoint), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
+              !endpoint.contains("$(") else { return nil }
+        self.endpoint = url
+        self.secure = secure
+        self.transport = transport
+    }
+
+    private struct Registration: Encodable {
+        let deviceToken: String
+        let channels: [String]
+    }
+
+    // One random credential per installation and endpoint. The APNs token itself is never cached.
+    func sync(_ channels: Set<NoticeChannel>, token: Data?) async throws {
+        let account = endpoint.absoluteString
+        var credential = try await secure.data(forAccount: account)
+        if credential == nil {
+            guard !channels.isEmpty else { return }
+            let value = Data((UUID().uuidString + UUID().uuidString).utf8)
+            try await secure.set(value, forAccount: account)
+            credential = value
+        }
+        guard let credential else { throw SecureStoreError.invalidItem }
+        var request = URLRequest(url: endpoint, timeoutInterval: 12)
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + credential.base64EncodedString(), forHTTPHeaderField: "Authorization")
+        if channels.isEmpty {
+            request.httpMethod = "DELETE"
+        } else {
+            guard let token, !token.isEmpty else { throw CampusWebError.invalidResponse }
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let payload = Registration(deviceToken: token.map { String(format: "%02x", $0) }.joined(),
+                                       channels: channels.map(\.rawValue).sorted())
+            request.httpBody = try JSONEncoder().encode(payload)
+        }
+        let (_, response) = try await DiagnosticLog.$suppressNetworkCapture.withValue(true) {
+            try await transport.data(for: request)
+        }
+        guard response.url == endpoint, [200, 204].contains(response.statusCode) else {
+            throw NetworkError.unacceptableStatusCode(response.statusCode)
+        }
+        if channels.isEmpty { try await secure.removeValue(forAccount: account) }
+    }
+}
