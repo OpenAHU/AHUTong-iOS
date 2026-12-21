@@ -5,6 +5,7 @@
 使用 `AHUTong-TestFlight` scheme 的 Archive 动作和 `TestFlight` 配置。主程序使用 `org.openahu.ahutong`，扩展使用 `org.openahu.ahutong.widget`，共享组为 `group.org.openahu.ahutong.shared`。常规开发版与 TestFlight 使用不同的版本设置。
 
 - 这轮测试保留 `MARKETING_VERSION = 1.0.0`。下一次打包只递增 [project.yml](../../project.yml) 中的 `&tfBuild`，主程序和小组件共用该值。导出时关闭自动管理版本和构建号，核对 IPA 内两份 Info.plist。
+- 从 Build 2 起，每个构建在[更新说明目录](../../AHUTong/Resources/ReleaseNotes)中单独保存一份 `TestFlight-版本号-构建号-zh-Hans.txt`。首行使用小写 `build` 和构建号。按新增、优化、修复分类，每类从 1 开始编号，只列出较上一构建的实际变化。设置页按 TestFlight 版本号和构建号读取对应文件，历史记录保留原文。
 - 生成归档前配置[必吃榜写入参数](../operations/canteen.md)，验证归档和导出包，不把签名文件、配置、日志或 IPA 提交到 Git。
 - 从免登录版升级前，建议先在课表设置导出 JSON。校园版的体验账户可在课表设置中导入本学期或下学期的课表。
 - 对外分发时如实更新测试说明、账号访问方式和加密信息。重大功能更新按 [Apple 审核指南第 2.2 条](https://developer.apple.com/cn/app-store/review/guidelines/#beta-testing) 提交 TestFlight App 审核。

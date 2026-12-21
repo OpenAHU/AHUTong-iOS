@@ -2,6 +2,29 @@ import XCTest
 @testable import AHUTong
 
 final class SettingsInteractionTests: XCTestCase {
+    func testCampusBuildsHaveMatchingBundledReleaseNotes() throws {
+        let bundle = Bundle.main
+        let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "AHUTongTestFlightVersion") as? String)
+        let build = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "AHUTongTestFlightBuild") as? String)
+        let latest = try XCTUnwrap(Int(build))
+        guard latest >= 2 else { return }
+        for number in 2...latest {
+            let name = "TestFlight-\(version)-\(number)-zh-Hans"
+            let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "txt"), name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertEqual(text.split(separator: "\n").first.map(String.init), "build \(number)")
+            let sections = text.components(separatedBy: "\n\n").dropFirst()
+            XCTAssertFalse(sections.isEmpty, name)
+            for section in sections {
+                let items = section.split(separator: "\n").dropFirst()
+                XCTAssertFalse(items.isEmpty, name)
+                for (index, item) in items.enumerated() {
+                    XCTAssertTrue(item.hasPrefix("\(index + 1). "), name)
+                }
+            }
+        }
+    }
+
     func testAccountPreferenceKeysDoNotExposeOrCrossUsers() {
         let firstKey = AccountPreferenceKey.make(
             "payment.cmb-card-recharge-preferred",
