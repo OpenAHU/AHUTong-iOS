@@ -241,14 +241,14 @@ struct PushPreferencesView: View {
                     Task { await push.request(enabled) }
                 }))
                 .disabled(push.updating || push.selection.isEmpty)
-                if push.updating { CenteredLoadingRow("正在同步…") }
+                if push.updating { CenteredLoadingRow("正在同步...") }
                 if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("在系统设置中允许通知", destination: url)
                 } else if let feedback = push.feedback {
                     Button("\(feedback)，重试") { push.synchronize() }.disabled(push.updating)
                 }
             } footer: {
-                Text("开启后会发送推送令牌、随机订阅标识和所选栏目。关闭后取消设备登记。")
+                Text("启用 APNs 推送通知")
             }
             #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
             Section {
@@ -260,7 +260,7 @@ struct PushPreferencesView: View {
                 .accessibilityIdentifier("preferences.testflight-notifications")
                 .disabled(push.updating)
             } footer: {
-                Text("订阅更新时同步应用版本和构建号，仅在有可安装的新版本时推送。")
+                Text("启用更新推送")
             }
             #endif
             #if AHUTONG_ALPHA

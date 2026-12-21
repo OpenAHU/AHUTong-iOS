@@ -611,7 +611,7 @@ struct CampusWebLoginScreen: View {
                 CampusWebViewContainer(engine: engine)
                     .allowsHitTesting(!engine.verifyingGraduate)
                 if engine.verifyingGraduate {
-                    ProgressView("正在验证研究生身份…")
+                    ProgressView("正在验证研究生身份...")
                         .padding()
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                         .accessibilityIdentifier("login.graduate.verifying")

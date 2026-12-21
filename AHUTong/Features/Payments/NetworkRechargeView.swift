@@ -904,7 +904,7 @@ struct NetworkRechargeView: View {
         AndroidCard(radius: 24) {
             VStack(spacing: 16) {
                 ProgressView()
-                Text("正在查询网费账户…")
+                Text("正在查询网费账户...")
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)

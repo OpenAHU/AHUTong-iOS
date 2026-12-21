@@ -55,7 +55,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.clear-data")
                 #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
-                settingsButton(isCheckingUpdate ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
+                settingsButton(isCheckingUpdate ? "正在检查..." : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                     guard !isCheckingUpdate else { return }
                     isCheckingUpdate = true
                     Task {
@@ -276,10 +276,6 @@ private struct ShortcutsGuideView: View {
                     Text("课表依据本机最近同步或导入的数据，离线也可查询；临时调课请先在 App 中刷新。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("找不到动作？先打开一次安大通，再到系统“快捷指令”中搜索“安大通”。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("shortcuts.discovery-help")
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
@@ -453,7 +449,7 @@ private struct AndroidPreferencesView: View {
 
             if !appModel.isExperienceMode {
                 Section("充值") {
-                    preferenceToggle(title: "默认使用招商银行", detail: "进入校园卡充值时预选招商银行，付款前可以更改",
+                    preferenceToggle(title: "默认使用招商银行", detail: "校园卡充值时预选招商银行",
                                      isOn: $prefersCMB, identifier: "preferences.cmb-card-recharge")
                 }
                 Section("通知") {
@@ -469,7 +465,7 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.course-reminders"
                     )
                     .disabled(model.isUpdatingReminders)
-                    if model.isUpdatingReminders { CenteredLoadingRow("正在更新提醒…").font(.footnote) }
+                    if model.isUpdatingReminders { CenteredLoadingRow("正在更新提醒...").font(.footnote) }
                 }
                 Section {
                     preferenceToggle(
@@ -480,18 +476,16 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.island-reminder"
                     )
                     .disabled(model.isUpdatingLiveActivity)
-                    if model.isUpdatingLiveActivity { CenteredLoadingRow("正在更新实时活动…").font(.footnote) }
+                    if model.isUpdatingLiveActivity { CenteredLoadingRow("正在更新实时活动...").font(.footnote) }
                     Button("管理系统实时活动权限") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }
                     .buttonStyle(PressFeedbackStyle())
-                } header: { Text("通知增强") } footer: {
-                    Text("打开 App 或刷新课表时更新")
-                }
+                } header: { Text("通知增强") }
             }
 
             Section("交互") {
-                preferenceToggle(title: "触感反馈", detail: "点按、切换和扫码时轻触提示",
+                preferenceToggle(title: "触感反馈", detail: "操作时使用轻微触感反馈",
                                  isOn: $haptics, identifier: "preferences.haptics")
             }
 

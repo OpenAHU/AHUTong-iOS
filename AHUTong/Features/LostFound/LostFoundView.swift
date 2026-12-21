@@ -234,7 +234,7 @@ struct LostFoundView: View {
                 }
                 .padding(.horizontal, 24)
                 if model.needsCampusLogin {
-                    Button(model.isLoggingIntoCampus ? "正在连接…" : "重试连接校园服务") {
+                    Button(model.isLoggingIntoCampus ? "正在连接..." : "重试连接校园服务") {
                         Task { await model.loginCampusService() }
                     }
                     .componentButton(prominent: true)
@@ -338,7 +338,7 @@ struct LostFoundView: View {
     private var content: some View {
         switch model.state {
         case .idle, .loading:
-            CenteredLoadingRow("加载失物招领…").padding(64)
+            CenteredLoadingRow("加载失物招领...").padding(64)
                 .accessibilityIdentifier("lost-found.loading")
         case .empty:
             ContentUnavailableView("暂无相关帖子", systemImage: "tray")
@@ -536,7 +536,7 @@ private struct LostFoundPublishView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { isPresented = false } }
             ToolbarItem(placement: .confirmationAction) {
-                Button(model.mutation == .working ? "发布中…" : "发布") {
+                Button(model.mutation == .working ? "发布中..." : "发布") {
                     Task {
                         if await model.publish(draft) {
                             model.clearMutation()
@@ -570,7 +570,7 @@ private struct LostFoundMyPostsView: View {
             }
             switch model.myPostsState {
             case .idle, .loading:
-                CenteredLoadingRow("加载我的帖子…")
+                CenteredLoadingRow("加载我的帖子...")
             case .empty:
                 ContentUnavailableView("暂无帖子", systemImage: "tray")
             case let .failed(error):

@@ -114,7 +114,7 @@ struct CanteenDrawView: View {
                         .componentButton(prominent: true).controlSize(.large)
                         .disabled(isDrawing || model.isLoading || candidates.isEmpty)
                         .accessibilityIdentifier("canteen.draw-start")
-                        Text(isDrawing ? "正在挑选…" : "\(candidates.count) 个窗口可选")
+                        Text(isDrawing ? "正在挑选..." : "\(candidates.count) 个窗口可选")
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 12)
                 } footer: { Text("热度来自正餐消费样本，数据仅供参考。") }

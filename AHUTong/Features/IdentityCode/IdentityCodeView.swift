@@ -37,7 +37,7 @@ struct IdentityCodeView: View {
                 } description: {
                     Text(provider == .taobao ? "请在淘宝中打开菜鸟驿站身份码。" : "请确认已安装拼多多，并在包裹页查看身份码。")
                 } actions: { Button("重试") { Task { await open() } }.componentButton(prominent: true) }
-            } else { ProgressView("正在打开\(provider.title)…") }
+            } else { ProgressView("正在打开\(provider.title)...") }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {

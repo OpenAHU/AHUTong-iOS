@@ -255,7 +255,7 @@ struct ExamView: View {
                     .controlSize(.regular)
                     .tint(AndroidParityPalette.systemTheme)
                     .frame(width: 32, height: 32)
-                Text("加载中…")
+                Text("加载中...")
                     .androidScaledFont(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(AndroidParityPalette.secondaryText(colorScheme))
             }

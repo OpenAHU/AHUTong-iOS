@@ -96,7 +96,7 @@ struct LocalTimetable: Codable, Equatable {
 final class ScheduleLibrary {
     private(set) var plan = LocalTimetable()
     private(set) var loaded = false
-    private(set) var widgetMessage = "正在同步课表…"
+    private(set) var widgetMessage = "正在同步课表..."
     var error: String?
     private let file: URL
     private let snapshots: ScheduleWidgetSnapshotStore

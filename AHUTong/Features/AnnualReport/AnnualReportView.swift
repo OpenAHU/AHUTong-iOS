@@ -30,7 +30,7 @@ struct AnnualReportView: View {
         NavigationStack {
             Group {
                 if preparing {
-                    ProgressView("正在准备年度报告…")
+                    ProgressView("正在准备年度报告...")
                 } else if let page, !fallback, error == nil {
                     ZStack(alignment: .topLeading) {
                         AnnualReportWebView(page: page, progress: progress, encoded: encoded, generation: generation,

@@ -544,7 +544,7 @@ struct ScheduleView: View {
         switch model.state {
         case .idle, .loading:
             schedulePager(courses: [])
-                .overlay { ProgressView("加载课表…").accessibilityIdentifier("schedule.loading") }
+                .overlay { ProgressView("加载课表...").accessibilityIdentifier("schedule.loading") }
         case let .failed(error):
             schedulePager(courses: [])
                 .overlay {

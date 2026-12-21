@@ -82,7 +82,7 @@ struct CityWeatherView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.loading { ProgressView("正在查询天气…").padding() }
+            if model.loading { ProgressView("正在查询天气...").padding() }
             if let message = model.message {
                 Text(message).font(.subheadline).foregroundStyle(.secondary).padding()
             }

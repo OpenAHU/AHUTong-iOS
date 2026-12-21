@@ -150,7 +150,7 @@ struct ScheduleShareView: View {
                             .autocorrectionDisabled()
                             .privacySensitive()
                             .accessibilityIdentifier("schedule.share.input")
-                        Button(receiving ? "导入中…" : "导入并列课表") { receiving = true }
+                        Button(receiving ? "导入中..." : "导入并列课表") { receiving = true }
                             .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .accessibilityIdentifier("schedule.share.receive")
                     } header: {
@@ -222,7 +222,7 @@ struct ShareCodeButton: View {
                     message = "分享码已过期"
                 }
             } else {
-                Button(copying ? "生成中…" : "生成并复制分享码") {
+                Button(copying ? "生成中..." : "生成并复制分享码") {
                     if AppRuntime.usesIsolatedUITestStorage { copying = true }
                     else { confirm = true }
                 }

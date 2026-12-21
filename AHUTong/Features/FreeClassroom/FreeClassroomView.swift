@@ -289,7 +289,7 @@ struct FreeClassroomView: View {
                 Task { await model.search() }
                 withAnimation { collapsed = true }
             } label: {
-                Text(model.rooms.isLoading ? "查询中…" : "开始查询空闲教室")
+                Text(model.rooms.isLoading ? "查询中..." : "开始查询空闲教室")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }

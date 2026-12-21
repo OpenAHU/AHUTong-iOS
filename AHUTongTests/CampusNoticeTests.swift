@@ -33,7 +33,7 @@ final class CampusNoticeTests: XCTestCase {
     func testCampusPagesOnlyAcceptSameSourceArticlesAndDeduplicate() throws {
         let html = """
         <ul class='news_list list2'><li class='news'>
-         <span class='news_title'><a href='/2026/0110/c10314a42/page.htm' title='考试 &amp; 成绩'>考试…</a></span>
+         <span class='news_title'><a href='/2026/0110/c10314a42/page.htm' title='考试 &amp; 成绩'>考试...</a></span>
          <span class='news_meta'>2026-01-10</span>
         </li></ul>
         """
