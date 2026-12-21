@@ -3,6 +3,7 @@ import { readRelease, sendAPNs, validWebhook, versionKey } from "./apple.mjs";
 import { dispatch, digest, expireContent, getManifest, maintain, pending, publishNotices, publishRelease, registration, sources, subscribe } from "./store.mjs";
 
 function publicManifest(value) {
+  if (value === undefined) return reply(503);
   return Response.json(value, { status: value ? 200 : 404, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -93,7 +94,9 @@ export async function refreshTestFlight(env, now, request = fetch) {
     if (!env.TF_MANIFEST) return;
     const url = new URL(env.TF_MANIFEST);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
-        !["/v1/testflight.json", "/ahutong/testflight.json"].includes(url.pathname)) throw new Error("invalid feed");
+        ["openahu.org","www.openahu.org"].includes(url.hostname.replace(/\.$/, "")) || url.pathname !== "/v1/testflight.json") {
+      throw new Error("invalid feed");
+    }
     const response = await request(url, {redirect: "manual", signal: AbortSignal.timeout(6000)});
     if (response.status === 404) return publishRelease(env.DB, null, now);
     if (!response.ok) throw new Error("feed unavailable");
@@ -199,6 +202,9 @@ async function deliver(env, now, targets) {
       result = "topic";
       if (env.PUSH_MODE === "sandbox" && await digest(token) !== env.SANDBOX_TOKEN_HASH) return "rejected";
       return await sendAPNs(env, {...row, token}, now, fetch, value => { result = value; });
+    } catch {
+      // A transport failure may have happened after Apple accepted the alert. Never replay that request.
+      return result === "transport" ? "uncertain" : "retry";
     } finally {
       // Diagnostics must never retry a successful send or expose a token, URL or exception text.
       if (env.PUSH_MODE === "sandbox") {

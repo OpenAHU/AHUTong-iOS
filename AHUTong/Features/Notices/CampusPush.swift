@@ -46,7 +46,10 @@ struct PushSelection: Equatable, Sendable {
 
 @MainActor
 final class CampusPush: ObservableObject {
-    static let shared = CampusPush()
+    static let shared = CampusPush(
+        subscriptions: AppRuntime.usesIsolatedUITestStorage ? nil : .configured,
+        store: AppRuntime.sessionDefaults
+    )
     private let subscriptions: NoticeSubscriptions?
     private let defaults: UserDefaults
     private let key = "campus-notices.subscriptions"
@@ -71,10 +74,17 @@ final class CampusPush: ObservableObject {
     private var pendingToken: Data?
     private var lastSync: Date?
     private var timeout: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+    private var retrySeconds = 15
+    private let waitToRetry: @MainActor (Int) async throws -> Bool
 
-    private init() {
-        subscriptions = NoticeSubscriptions.configured
-        let store = AppRuntime.sessionDefaults
+    init(subscriptions: NoticeSubscriptions?, store: UserDefaults,
+         waitToRetry: @escaping @MainActor (Int) async throws -> Bool = { delay in
+             try await Task.sleep(for: .seconds(delay))
+             return UIApplication.shared.applicationState == .active
+         }) {
+        self.subscriptions = subscriptions
+        self.waitToRetry = waitToRetry
         defaults = store
         let active = store.stringArray(forKey: key) ?? []
         let stored = store.stringArray(forKey: selectionKey) ?? (active.isEmpty ? nil : active)
@@ -90,7 +100,12 @@ final class CampusPush: ObservableObject {
         enabled = !active.isEmpty && !initial.isEmpty
     }
 
-    var configured: Bool { subscriptions != nil && !AppRuntime.usesIsolatedUITestStorage }
+    var configured: Bool { subscriptions != nil }
+    // Existing installations can check in-app until the user explicitly opts out.
+    var permitsUpdateChecks: Bool {
+        configured && selection.updates && (enabled || defaults.object(forKey: key) == nil)
+    }
+
     private var current: PushSelection { enabled ? selection : PushSelection([], supportsUpdates: false) }
 
     func accepts(_ destination: PushDestination) -> Bool {
@@ -162,11 +177,14 @@ final class CampusPush: ObservableObject {
             UIApplication.shared.unregisterForRemoteNotifications()
         }
         lastSync = nil
+        retrySeconds = 15
         synchronize()
     }
 
     func synchronize() {
         guard !saving, configured else { return }
+        retry?.cancel()
+        retry = nil
         feedback = nil
         updating = true
         timeout?.cancel()
@@ -188,6 +206,18 @@ final class CampusPush: ObservableObject {
         waitingForToken = false
         updating = false
         feedback = "暂时无法注册通知"
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
+        retry?.cancel()
+        let delay = retrySeconds
+        retrySeconds = min(900, delay * 2)
+        retry = Task { [weak self, waitToRetry] in
+            guard (try? await waitToRetry(delay)) == true, let self, !Task.isCancelled,
+                  !updating, (allowed && enabled) || defaults.bool(forKey: deleteKey) else { return }
+            synchronize()
+        }
     }
 
     func received(_ deviceToken: Data) {
@@ -204,6 +234,8 @@ final class CampusPush: ObservableObject {
 
     private func save(token: Data?) {
         guard let subscriptions else { return }
+        retry?.cancel()
+        retry = nil
         let requested = current
         saving = true
         updating = true
@@ -213,9 +245,11 @@ final class CampusPush: ObservableObject {
                 if requested.isEmpty { defaults.removeObject(forKey: deleteKey) }
                 feedback = nil
                 lastSync = Date()
+                retrySeconds = 15
             } catch {
                 feedback = requested.isEmpty ? "退订待同步" : "订阅尚未同步"
                 lastSync = nil
+                scheduleRetry()
             }
             saving = false
             updating = false

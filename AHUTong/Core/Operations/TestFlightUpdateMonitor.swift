@@ -93,7 +93,7 @@ struct TestFlightPrompt: ViewModifier {
 
 @MainActor
 final class TestFlightUpdateMonitor: ObservableObject {
-    private let endpoint: URL
+    private let endpoint: URL?
     private let marker = "updates.last-presented-testflight"
     private let transport: any NetworkTransport
     private let defaults: UserDefaults
@@ -103,17 +103,13 @@ final class TestFlightUpdateMonitor: ObservableObject {
 
     init(transport: (any NetworkTransport)? = nil, defaults: UserDefaults = .standard,
          service: NoticeSubscriptions? = NoticeSubscriptions.configured) {
-        endpoint = service?.manifestURL ?? URL(string: "https://openahu.org/ahutong/testflight.json")!
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        self.transport = transport ?? URLSessionTransport(session: URLSession(configuration: configuration))
+        endpoint = service?.manifestURL
+        self.transport = transport ?? service?.transport ?? AcademicHTTPTransport()
         self.defaults = defaults
     }
 
     func fetchManifest() async throws -> TestFlightManifest {
+        guard let endpoint else { throw URLError(.unsupportedURL) }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.httpShouldHandleCookies = false
         request.setValue("AHUTong-iOS", forHTTPHeaderField: "User-Agent")
@@ -126,7 +122,7 @@ final class TestFlightUpdateMonitor: ObservableObject {
     }
 
     func check(installed: ReleaseDiagnostics = .testFlightBaseline(), now: Date = Date()) async {
-        guard !checking, now >= nextCheck else { return }
+        guard endpoint != nil, !checking, now >= nextCheck else { return }
         checking = true
         defer { checking = false }
         do {
@@ -137,6 +133,7 @@ final class TestFlightUpdateMonitor: ObservableObject {
                 last.lexicographicallyPrecedes($0.number) ? $0 : nil
             }
         } catch {
+            available = nil
             // A cancelled navigation must not consume the next foreground opportunity.
             if !Task.isCancelled { nextCheck = now.addingTimeInterval(300) }
         }

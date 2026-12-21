@@ -226,8 +226,8 @@ test("An old availability snapshot cannot redirect a user or authorize a delayed
   const earlier=now-16*60000;
   await subscribe(db,"a",selection(1,4),earlier,secret);
   await publishRelease(db,build5,earlier);
-  const response=await mf.dispatchFetch(host+"/ahutong/testflight.json");
-  assert.equal(response.status,404);
+  const response=await mf.dispatchFetch(host+"/v1/testflight.json");
+  assert.equal(response.status,503);
   let sent=0;
   await dispatch(db,now,async()=>{sent++;return "sent";});
   assert.equal(sent,0);
@@ -303,4 +303,128 @@ test("Alpha follows the public TestFlight release without copying the production
   assert.equal((await pending(db,now+1,5)).length,1);
   await refreshTestFlight(env,now+2,async()=>new Response(null,{status:404}));
   assert.equal((await pending(db,now+3,5)).length,0);
+});
+
+test("Scheduled source recovery seeds once, then delivers only new opted-in articles once", async t => {
+  const worker = await mf.getWorker();
+  const start = Math.floor(now/300000)*300000;
+  const tick = minute => worker.scheduled({scheduledTime:start+minute*60000,cron:"* * * * *"});
+  const sent=[];
+  let articles = [];
+  const day = new Date(now).toISOString().slice(0,10);
+  simulatedFetch = async request => {
+    const host = new URL(request.url).hostname;
+    if (host === "api.sandbox.push.apple.com") {
+      sent.push({body:await request.json(), collapse:request.headers.get("apns-collapse-id")});
+      return new Response(null,{status:200});
+    }
+    assert.equal(host,"jwc.ahu.edu.cn");
+    if (!articles.length) return new Response("Unavailable",{status:412});
+    return new Response('<ul class="news_list list2">' + articles.map(n =>
+      '<li class="news"><span class="news_title"><a href="/2026/1221/c10314a'+n+'/page.htm">Notice '+n+
+      '</a></span><span class="news_meta">'+day+'</span></li>').join("")+'</ul>');
+  };
+  t.after(()=>{simulatedFetch=undefined;});
+  await subscribe(db,"paired",selection(1),now,secret);
+  await tick(2);
+  assert.equal(await db.prepare("SELECT checked FROM feeds WHERE channel='academic'").first(), null);
+  articles = [1];
+  await tick(7);
+  await tick(9);
+  assert.equal(sent.length,0);
+  articles = [];
+  await tick(12);
+  articles = [2,2,1];
+  await tick(17);
+  await tick(19);
+  await tick(22);
+  await tick(24);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].body.aps.alert.body,"Notice 2");
+  assert.equal(sent[0].body.channel,"academic");
+  assert.equal(sent[0].collapse,await digest("academic/"+sent[0].body.url));
+  articles = [3,2,1];
+  await tick(27);
+  await subscribe(db,"paired",registration({deviceToken:device(1),channels:["campus"]}),now+1,secret);
+  await tick(29);
+  await subscribe(db,"paired",selection(1),now+2,secret);
+  await tick(32);
+  await tick(34);
+  assert.equal(sent.length,1);
+});
+
+test("A cross-post reaches each eligible installation once even when the two dispatches race", async()=>{
+  const date = new Date(now).toISOString().slice(0,10);
+  const article = n => ({title:"notice",date,url:"https://www.ahu.edu.cn/2026/1221/c15046a"+n+"/page.htm"});
+  for (const [id,channels] of [[1,["campus"]],[2,["graduate"]],[3,["graduate","campus"]],[4,["academic"]]]) {
+    await subscribe(db,install(id),registration({deviceToken:device(id),channels}),now,secret);
+  }
+  for (const channel of ["graduate","campus"]) await publishNotices(db,channel,[article(1)],now);
+  await Promise.all(["graduate","campus"].map(c=>publishNotices(db,c,[article(2)],now+1)));
+  const batch = await pending(db,now+2,10);
+  const sent = [];
+  await Promise.all(batch.map(job=>dispatch(db,now+3,async row=>{sent.push(row.install);return "sent";},[job])));
+  assert.deepEqual(sent.sort(),[install(1),install(2),install(3)]);
+  assert.equal((await pending(db,now+300000,10)).length,0);
+});
+
+test("Mobile URL aliases and a lost APNs response do not cause a second attempt", async()=>{
+  const date = new Date(now).toISOString().slice(0,10);
+  const article = suffix => ({title:"notice",date,url:"https://graschool.ahu.edu.cn/2026/1221/c9577a2/"+suffix+".htm"});
+  await subscribe(db,"device",registration({deviceToken:device(1),channels:["graduate"]}),now,secret);
+  await publishNotices(db,"graduate",[{...article("page"),url:article("page").url.replace("a2/","a1/")}],now);
+  await publishNotices(db,"graduate",[article("pagem"),article("page")],now+1);
+  let calls=0;
+  const lost=async()=>{calls++;throw Error("response lost after acceptance");};
+  await dispatch(db,now+2,lost);
+  await dispatch(db,now+600000,lost);
+  assert.equal(calls,1);
+  assert.equal((await db.prepare("SELECT state FROM deliveries").first()).state,"uncertain");
+});
+
+test("Stale Apple availability pauses delivery until the same group recovers", async()=>{
+  const {refreshTestFlight} = await import("../src/index.mjs");
+  const env={DB:db,PUSH_MODE:"sandbox",TF_MANIFEST:"https://push.example/v1/testflight.json"};
+  const earlier = now - 16*60000;
+  await subscribe(db,"old",selection(1,4),earlier,secret);
+  await publishRelease(db,build5,earlier);
+  await assert.rejects(refreshTestFlight(env,now,async()=>new Response(null,{status:503})));
+  let sends=0;
+  const send=async()=>{sends++;return "sent";};
+  for (let n=0;n<9;n++) await dispatch(db,now+n*300000,send);
+  assert.equal(sends,0);
+  assert.equal((await db.prepare("SELECT attempts FROM deliveries").first()).attempts,0);
+  await refreshTestFlight(env,now+9*300000,async()=>Response.json(build5.manifest));
+  await dispatch(db,now+9*300000,send);
+  await dispatch(db,now+10*300000,send);
+  assert.equal(sends,1);
+  for (const url of ["https://openahu.org/v1/testflight.json","https://push.example/ahutong/testflight.json"]) {
+    await assert.rejects(refreshTestFlight({...env,TF_MANIFEST:url},now,async()=>assert.fail("unexpected request")),/invalid feed/);
+  }
+});
+
+test("An interrupted send remains claimed even after the old two-minute lease expires", async()=>{
+  const date=new Date(now).toISOString().slice(0,10);
+  const article=n=>({date,title:"notice",url:"https://www.ahu.edu.cn/2026/1221/c15046a"+n+"/page.htm"});
+  await subscribe(db,"client",registration({deviceToken:device(1),channels:["campus"]}),now,secret);
+  await publishNotices(db,"campus",[article(1)],now);
+  await publishNotices(db,"campus",[article(2)],now+1);
+  const start=Promise.withResolvers();
+  const finish=Promise.withResolvers();
+  let calls=0;
+  const first=dispatch(db,now+2,async()=>{
+    calls++;
+    start.resolve();
+    await finish.promise;
+    return "sent";
+  });
+  await start.promise;
+  try {
+    await dispatch(db,now+180000,async()=>{calls++;return "sent";});
+    assert.equal(calls,1);
+  } finally {
+    finish.resolve();
+    await first;
+  }
+  assert.equal((await db.prepare("SELECT state FROM deliveries").first()).state,"sent");
 });

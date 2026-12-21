@@ -2,6 +2,42 @@ import XCTest
 @testable import AHUTong
 
 final class AppUpdateCheckerTests: XCTestCase {
+    private let service = NoticeSubscriptions(endpoint: "https://push.example/v1/subscriptions")
+
+    @MainActor
+    func testUnconfiguredTestFlightNeverReadsTheWebsite() async throws {
+        let transport = UpdateTransportStub(responses: [])
+        let monitor = TestFlightUpdateMonitor(transport: transport, service: nil)
+        await monitor.check(installed: .init(version: "1.0.0", build: "4"))
+        do {
+            _ = try await monitor.fetchManifest()
+            XCTFail("Missing service should disable update requests")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .unsupportedURL)
+        }
+        let urls = await transport.urls
+        XCTAssertTrue(urls.isEmpty)
+    }
+
+    @MainActor
+    func testUnconfirmedReleaseClearsDeferredPromptUntilServiceRecovers() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = Data(#"{"version":"1.0.0","build":5,"joinCode":"aBC123xy"}"#.utf8)
+        let transport = UpdateTransportStub(responses: [(data, 200), (Data(), 503), (data, 200)])
+        let monitor = TestFlightUpdateMonitor(transport: transport, defaults: defaults, service: service)
+        let current = ReleaseDiagnostics(version: "1.0.0", build: "4")
+        await monitor.check(installed: current, now: now)
+        XCTAssertNotNil(monitor.available)
+        await monitor.check(installed: current, now: now.addingTimeInterval(3600))
+        XCTAssertNil(monitor.available)
+        await monitor.check(installed: current, now: now.addingTimeInterval(3900))
+        XCTAssertEqual(monitor.available?.number, [1,0,0,5])
+        let urls = await transport.urls
+        XCTAssertEqual(urls, Array(repeating: "https://push.example/v1/testflight.json", count: 3))
+    }
+
     private let installed = InstalledBuild(actionsRun: 147, builtAt: nil)
     private let now = Date(timeIntervalSince1970: 1_793_318_400)
 
@@ -13,7 +49,7 @@ final class AppUpdateCheckerTests: XCTestCase {
             (Data(#"{"version":"\#(version)","build":\#(build),"joinCode":"aBC123xy"}"#.utf8), 200)
         }
         let next = manifest("1.0.9", 10)
-        let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [next]), defaults: defaults)
+        let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [next]), defaults: defaults, service: service)
         await monitor.check(installed: installed, now: now)
         let update = try XCTUnwrap(monitor.available)
         XCTAssertEqual(update.destination.absoluteString, "https://testflight.apple.com/join/aBC123xy")
@@ -21,7 +57,7 @@ final class AppUpdateCheckerTests: XCTestCase {
         XCTAssertNil(monitor.available)
 
         let transport = UpdateTransportStub(responses: [next, manifest("1.0.10", 1)])
-        let reopened = TestFlightUpdateMonitor(transport: transport, defaults: defaults)
+        let reopened = TestFlightUpdateMonitor(transport: transport, defaults: defaults, service: service)
         await reopened.check(installed: installed, now: now)
         XCTAssertNil(reopened.available)
         await reopened.check(installed: installed, now: now.addingTimeInterval(60))
@@ -38,7 +74,7 @@ final class AppUpdateCheckerTests: XCTestCase {
         let data = Data(#"{"version":"1.0.0","build":4,"joinCode":"abcdefgh"}"#.utf8)
         let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [
             (Data(), 404), (Data("unavailable".utf8), 200), (data, 200)
-        ]), defaults: defaults)
+        ]), defaults: defaults, service: service)
         let current = ReleaseDiagnostics(version: "1.0.0", build: "3")
         for seconds in [0, 240, 300, 590] {
             await monitor.check(installed: current, now: now.addingTimeInterval(Double(seconds)))
@@ -84,7 +120,7 @@ final class AppUpdateCheckerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let body = Data(#"{"version":"1.0.0","build":6,"joinCode":"abcdefgh"}"#.utf8)
         let transport = UpdateTransportStub(responses: Array(repeating: (body, 200), count: 4))
-        let monitor = TestFlightUpdateMonitor(transport: transport, defaults: defaults)
+        let monitor = TestFlightUpdateMonitor(transport: transport, defaults: defaults, service: service)
         let installed = ReleaseDiagnostics(version: "1.0.0", build: "5")
         let outdated = try await monitor.resolvePush([1,0,0,7], installed: installed, userTapped: true)
         XCTAssertNil(outdated)
@@ -197,9 +233,11 @@ final class AppUpdateCheckerTests: XCTestCase {
 }
 
 private actor UpdateTransportStub: NetworkTransport {
+    private(set) var urls: [String] = []
     private var responses: [(Data, Int)]
     init(responses: [(Data, Int)]) { self.responses = responses }
     func data(for request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        urls.append(request.url!.absoluteString)
         guard !responses.isEmpty else { throw URLError(.badServerResponse) }
         let value = responses.removeFirst()
         return (value.0, HTTPURLResponse(url: request.url!, statusCode: value.1, httpVersion: nil, headerFields: nil)!)

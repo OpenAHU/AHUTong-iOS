@@ -27,17 +27,15 @@ python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 
 其中 `OPTIONS` 是上一步生成的 plist 路径。解包后核对 App 和 Widget 的版本号、构建号、Apple Distribution 签名及 App Store 描述文件。确认 `beta-reports-active` 为真、`get-task-allow` 为假或缺省，证书与描述文件匹配，并验证必吃榜配置与归档一致。校验通过后将 IPA 存为「下载/安大通-版本号-Build构建号.ipa」，核对 SHA-256，保留已有文件。只请求导出时，到此结束，交由用户用 Transporter 上传。
 
-### 让旧版提示更新
+### TestFlight 更新提醒
 
-Build 5 开始可在 TestFlight 构建配置注入 `AHUTONG_NOTICE_SUBSCRIPTIONS`，值为已验证的推送服务 HTTPS 地址，路径为 `/v1/subscriptions`。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，保留官网清单检查。
+Build 5 开始可在 TestFlight 构建配置注入 `AHUTONG_NOTICE_SUBSCRIPTIONS`，值为已验证的推送服务 HTTPS 地址，路径为 `/v1/subscriptions`。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，跳过远程版本检查。
 
 独立 alpha 使用开发签名及独立 Sandbox 服务，启用 `AHUTONG_ALPHA` 并按对应的 TestFlight 版本和构建号判断是否有更新。不要将 alpha 安装包自己的版本号用于外测比较。两端的应用标识、推送主题、凭据和订阅不能混用。
 
-兼容 Build 3 和 4 时，可将原站 `/ahutong/testflight.json` 单独映射到 Worker 的同名路径。未映射时，外测组确认可安装后，将[版本清单模板](testflight.example.json)中的 `version` 和 `build` 改为实际对外开放的版本号与整数构建号，`joinCode` 填入该组 Apple 公开链接 `https://testflight.apple.com/join/` 后的 8 位代码。仅使用可公开的外测组，不在清单中放置私密邀请或密钥。空代码会停用提示。
+版本以 App Store Connect 指定公开外测组的实际可测构建为准。仅上传、等待审核或尚未开放安装时不得推送。Worker 未能及时核实状态时，先暂停版本提醒。Build 3 和 4 已使用固定的旧地址，无法通过更新服务端代码改变已安装包的请求地址。
 
-将文件作为官网静态资源 `public/ahutong/testflight.json` 发布，确认 `https://openahu.org/ahutong/testflight.json` 直接返回这份 JSON。清单发布独立于构建。请勿在仅上传、等待审核或尚未开放安装时提前更新清单。
-
-包含检查功能的 TestFlight 版在同意隐私政策、进入主界面时检查。先比较版本号，再比较同版本的构建号。用户处理弹窗后，同一安装只再提醒更高的版本组合。检查成功后在本次运行中间隔一小时再查，清单缺失、格式异常或网络失败时五分钟后可重试。提醒在应用前台展示，不依赖系统通知授权。
+包含检查功能的 TestFlight 版在同意隐私政策、进入主界面时检查。先比较版本号，再比较同版本的构建号。用户处理弹窗后，同一安装只再提醒更高的版本组合。检查成功后在本次运行中间隔一小时再查，清单缺失、格式异常或网络失败时五分钟后可重试。首次前台检查不依赖系统通知授权。用户明确关闭接收通知或 TestFlight 更新后停止提示。
 
 Debug、TestFlight 和使用 `AHUTONG_ALPHA` 编译的本机测试版可以在「设置」连续点按版本卡片 10 次（相邻不超过一秒）。「预览更新弹窗」复用正式提示，「发送模拟更新通知」只在本机安排 5 秒后的通知。模拟结果不写入正式提醒记录。外测说明中应注明调试入口及模拟功能。
 
