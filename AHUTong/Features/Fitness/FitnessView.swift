@@ -112,7 +112,7 @@ struct FitnessView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            } header: { Text("测试成绩") } footer: { Text("按大学生体测标准估算，成绩以学校发布为准。输入内容仅本次使用。") }
+            } header: { Text("测试成绩") } footer: { Text("按大学生体测标准估算，成绩以学校发布为准。") }
         }
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: male) { input[.strength] = nil; input[.run] = nil }

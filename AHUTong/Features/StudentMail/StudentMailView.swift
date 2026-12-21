@@ -133,7 +133,7 @@ struct StudentMailView: View {
     }
 
     var body: some View {
-        ComponentList(loading: model.isLoading && model.messages.isEmpty ? "正在连接校园邮箱…" : nil) {
+        ComponentList(loading: model.isLoading && model.messages.isEmpty ? "正在连接校园邮箱..." : nil) {
             if let error = model.errorMessage {
                 Section {
                     Text(error).foregroundStyle(.secondary)
@@ -225,7 +225,7 @@ private struct StudentMailDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ComponentList(loading: detail == nil && error == nil ? "正在读取邮件…" : nil) {
+        ComponentList(loading: detail == nil && error == nil ? "正在读取邮件..." : nil) {
             if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("重试") { Task { await loadDetail() } }
@@ -404,7 +404,7 @@ private struct StudentMailComposeView: View {
                 }
             }
             .interactiveDismissDisabled(isWorking || !draft.body.isEmpty || !draft.subject.isEmpty || !draft.to.isEmpty)
-            .overlay { if isWorking { ProgressView("正在处理…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
+            .overlay { if isWorking { ProgressView("正在处理...").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
             .confirmationDialog("发送这封邮件？", isPresented: $confirmsSend, titleVisibility: .visible) {
                 Button("发送") { perform { if !model.demo { try await model.client.save(draft, deliver: true) }; dismiss() } }
             }
@@ -460,7 +460,7 @@ private struct StudentMailContactsView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            ComponentList(loading: loading ? "正在读取联系人…" : nil) {
+            ComponentList(loading: loading ? "正在读取联系人..." : nil) {
                 if let error { Text(error).foregroundStyle(.secondary) }
                 ForEach(contacts.filter { query.isEmpty || ($0.name + $0.email).localizedCaseInsensitiveContains(query) }) { contact in
                     Button { select(contact) } label: {

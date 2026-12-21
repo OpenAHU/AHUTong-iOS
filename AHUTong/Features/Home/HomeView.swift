@@ -716,7 +716,7 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("添加小工具").font(.title3.bold())
                         .accessibilityIdentifier("home.widget-library")
-                    Text(layout.slots.contains(nil) ? "轻点添加，或拖到空位。拖动已添加的工具可换位。" : "已放满，移除小工具后可继续添加。")
+                    Text(layout.slots.contains(nil) ? "点击添加或拖到空位，拖动已添加的工具可换位。" : "已放满，移除小工具后可继续添加。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()

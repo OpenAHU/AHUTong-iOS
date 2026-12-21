@@ -78,7 +78,7 @@ struct ContributorsView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     AndroidHeader(title: "贡献名单", large: true)
                         .accessibilityIdentifier("contributors.screen")
-                    Text("轻点查看贡献 · 双击打开 QQ")
+                    Text("点击查看贡献  双击打开 QQ")
                         .font(.subheadline).foregroundStyle(.secondary)
                         .padding(.horizontal, 24)
                     VStack(spacing: 12) {
@@ -88,7 +88,7 @@ struct ContributorsView: View {
                             )
                         }
                     }
-                    Text("每一份贡献，都让校园生活更轻松。")
+                    Text("站在前辈的肩膀上")
                         .font(.subheadline).foregroundStyle(.secondary)
                         .padding(.horizontal, 24)
                     Text("加入我们").font(.title3.bold()).padding(.horizontal, 24)

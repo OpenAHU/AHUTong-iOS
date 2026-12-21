@@ -41,11 +41,11 @@ struct FeedbackComposeView: View {
                     .accessibilityIdentifier("feedback.category.\(category.rawValue)")
                 }
             } footer: {
-                Text("网络详情可能含学号、Cookie、Token 和查询结果，仅在本次选择后提交。密码、支付及邮箱正文不采集。")
+                Text("网络详情可能包含学号、Cookie、Token 和查询结果。")
             }
             if exportOnly {
                 Section {
-                    Button(isExporting ? "正在加密…" : "生成加密日志") { export() }
+                    Button(isExporting ? "正在加密..." : "生成加密日志") { export() }
                         .disabled(isExporting || categories.isEmpty)
                     if let exportedURL { ShareLink("分享日志", item: exportedURL) }
                 } footer: { Text("仅维护者可以解密。") }

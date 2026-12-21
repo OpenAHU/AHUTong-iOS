@@ -78,7 +78,7 @@ final class CampusLifeUITests: XCTestCase {
             XCTAssertTrue(app.buttons[name].isSelected)
             let indicator = app.activityIndicators.firstMatch
             XCTAssertTrue(indicator.waitForExistence(timeout: 3))
-            let label = app.staticTexts["查询中…"]
+            let label = app.staticTexts["查询中..."]
             XCTAssertTrue(label.waitForExistence(timeout: 3))
             let screenshot = XCTAttachment(screenshot: app.screenshot())
             screenshot.name = "laundry-loading-" + name
@@ -224,7 +224,7 @@ final class CampusLifeUITests: XCTestCase {
         let start = app.buttons["canteen.draw-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 4))
         start.tap()
-        XCTAssertTrue(app.staticTexts["正在挑选…"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["正在挑选..."].waitForExistence(timeout: 2))
         XCTAssertTrue(app.staticTexts["这次就吃它"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["面食窗口"].firstMatch.exists)
         XCTAssertFalse(app.staticTexts["风味小炒"].exists)

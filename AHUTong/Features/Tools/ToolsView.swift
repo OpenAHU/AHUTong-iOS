@@ -88,7 +88,7 @@ struct ToolsView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("tools.widget-guide.sharing-issue")
                     } else {
-                        Text(widgetSnapshot?.synchronizationSummary ?? "正在读取课表…")
+                        Text(widgetSnapshot?.synchronizationSummary ?? "正在读取课表...")
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("tools.widget-guide.sync-status")
                     }

@@ -188,7 +188,7 @@ struct CardRechargeView: View {
                 case .loading:
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("正在查询校园卡账户…")
+                        Text("正在查询校园卡账户...")
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
@@ -457,7 +457,7 @@ struct BathroomPaymentView: View {
                 if case .loading = accountModel.state {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("正在查询浴室账户…")
+                        Text("正在查询浴室账户...")
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
@@ -876,11 +876,6 @@ struct ElectricityPaymentView: View {
         PaymentMenuRow(title: "选择房间", value: accountModel.selectedRoomOption?.name ?? "请选择房间",
                        options: accountModel.rooms, identifier: "payment.electricity.room",
                        select: accountModel.selectRoom)
-        if !demo && accountModel.selectedBuilding == nil {
-            Text("找不到楼栋？试试其他电控入口。")
-                .font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-        }
     }
 
     private var locationCard: some View {
@@ -938,7 +933,7 @@ struct ElectricityPaymentView: View {
                 if accountModel.isLoading {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("正在查询电控账户…")
+                        Text("正在查询电控账户...")
                             .foregroundStyle(.secondary)
                         Spacer()
                     }

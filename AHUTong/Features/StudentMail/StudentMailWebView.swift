@@ -15,7 +15,7 @@ struct StudentMailWebView: View {
             } else if let error {
                 ContentUnavailableView("暂时无法打开邮箱", systemImage: "envelope.badge",
                     description: Text(error))
-            } else { ProgressView("正在打开邮箱…") }
+            } else { ProgressView("正在打开邮箱...") }
         }
         .navigationTitle("邮箱网页版")
         .navigationBarTitleDisplayMode(.inline)

@@ -93,7 +93,7 @@ struct LaundryView: View {
                 }
                 Section {
                     if loading || (demo && DemoDataState.current == .loading) {
-                        CenteredLoadingRow("查询中…")
+                        CenteredLoadingRow("查询中...")
                             .accessibilityIdentifier("laundry.loading")
                     }
                     else if let error {
