@@ -17,8 +17,8 @@ extension AttendanceContract {
     static let appealHistoryURL = URL(string: "https://kqcard.ahu.edu.cn/attendance-student/apply/selectList")!
 
     static func appealRequest(for record: AttendanceRecord) throws -> Data {
-        guard !record.classNo.isEmpty, !record.periodCode.isEmpty, !record.classDate.isEmpty else {
-            throw CampusWebError.server("校方未提供该节课的申诉查询信息")
+        guard record.hasAppealCoordinates else {
+            throw CampusWebError.server("这条考勤缺少申诉查询信息")
         }
         return try JSONEncoder().encode(["classNo": record.classNo, "jc": record.periodCode, "sDate": record.classDate])
     }

@@ -75,7 +75,8 @@ final class AttendanceViewModel: ObservableObject {
         .init(courseName: "高等数学", courseCode: "DEMO001", teacher: "示例教师", room: "博学楼 A101", building: "博学楼",
               section: "第1-2节", classDate: "2026-10-26", startTime: "08:20", endTime: "09:55", punchTime: "2026-10-26 08:12:00", status: 1, canAppeal: false),
         .init(courseName: "大学英语", courseCode: "DEMO002", teacher: "示例教师", room: "博学楼 B202", building: "博学楼",
-              section: "第3-4节", classDate: "2026-10-23", startTime: "10:15", endTime: "11:50", punchTime: "", status: 3, canAppeal: true)
+              section: "第3-4节", classDate: "2026-10-23", startTime: "10:15", endTime: "11:50", punchTime: "", status: 3, canAppeal: true,
+              periodCode: "3-4", classNo: "DEMO002")
     ]
 }
 
@@ -154,15 +155,19 @@ private struct AttendanceDetailView: View {
             Section {
                 LabeledContent("课程", value: record.courseName)
                 LabeledContent("状态", value: record.statusText)
-                LabeledContent("日期", value: record.classDate)
+                LabeledContent("日期", value: record.classDate.isEmpty ? "未记录" : record.classDate)
                 if !record.section.isEmpty { LabeledContent("节次", value: record.section) }
                 if !record.startTime.isEmpty { LabeledContent("时间", value: [record.startTime, record.endTime].filter { !$0.isEmpty }.joined(separator: "–")) }
                 if !record.room.isEmpty { LabeledContent("地点", value: record.room) }
                 if !record.teacher.isEmpty { LabeledContent("教师", value: record.teacher) }
                 LabeledContent("打卡时间", value: record.punchTime.isEmpty ? "未记录" : record.punchTime)
                 if !record.courseCode.isEmpty { LabeledContent("课程代码", value: record.courseCode) }
-                NavigationLink("申诉记录") { AppealHistoryView(query: history) }
-                    .accessibilityIdentifier("attendance.history")
+                if record.hasAppealCoordinates {
+                    NavigationLink("申诉记录") { AppealHistoryView(query: history) }
+                        .accessibilityIdentifier("attendance.history")
+                } else {
+                    LabeledContent("申诉记录", value: "缺少查询信息")
+                }
             } footer: {
                 if record.canAppeal { Text("记录如有异议，请在校方教务考勤中申诉。") }
             }

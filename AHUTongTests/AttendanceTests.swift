@@ -13,6 +13,39 @@ final class AttendanceTests: XCTestCase {
         XCTAssertEqual(record.punchTime, "")
     }
 
+    func testAppealQueryAcceptsNumericClassNumbersAndKeepsLeadingZeros() throws {
+        let raw = Data(#"""
+        {"code":200,"data":{"list":[
+            {"accountBean":{"jtNo":"3-5","checkdate":"2026-10-26"},"stuClassBean":{"classNo":9123456789}},
+            {"accountBean":{"jtNo":2},"classWaterBean":{"operdate":"2026-10-27 08:15:00"},"stuClassBean":{"classNo":"0012"}}
+        ]}}
+        """#.utf8)
+        let records = try AttendanceContract.parsePage(raw).records
+        let queries = try records.map { record in
+            try JSONDecoder().decode([String: String].self, from: AttendanceContract.appealRequest(for: record))
+        }
+        XCTAssertEqual(queries, [
+            ["classNo": "9123456789", "jc": "3-5", "sDate": "2026-10-26"],
+            ["classNo": "0012", "jc": "2", "sDate": "2026-10-27"]
+        ])
+    }
+
+    func testAppealQueryRejectsIncompleteCoordinatesAndSemesterTemplate() throws {
+        let raw = Data(#"""
+        {"code":200,"data":{"list":[
+            {"accountBean":{"jtNo":"1-2"},"accountDetailEntity":{"timingdate_startdate":"2026-01-01"},"stuClassBean":{"classNo":12}},
+            {"accountBean":{"jtNo":"1-2","checkdate":"2026-10-26"},"stuClassBean":{"classNo":false}},
+            {"accountBean":{"jtNo":null,"checkdate":"2026-10-26"},"stuClassBean":{"classNo":"0012"}}
+        ]}}
+        """#.utf8)
+        let records = try AttendanceContract.parsePage(raw).records
+        XCTAssertEqual(records.count, 3)
+        for record in records {
+            XCTAssertFalse(record.hasAppealCoordinates)
+            XCTAssertThrowsError(try AttendanceContract.appealRequest(for: record))
+        }
+    }
+
     func testPortalRejectsExternalRedirectBeforeSendingSchoolCookies() throws {
         let base = URL(string: "https://adwmh.ahu.edu.cn/commapp/myapp")!
         for raw in ["https://one.ahu.edu.cn.attacker.test/cas", "https://one.ahu.edu.cn:8443/cas", "https://user@one.ahu.edu.cn/cas", "file:///tmp/private"] {
