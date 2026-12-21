@@ -1,3 +1,4 @@
+import WidgetKit
 import SwiftUI
 
 enum AppAppearance: String, CaseIterable {
@@ -21,6 +22,7 @@ enum AppAppearance: String, CaseIterable {
 }
 
 struct RootView: View {
+    @ObservedObject private var push = CampusPush.shared
     @AppStorage("appearance.mode", store: AppRuntime.sessionDefaults) private var appearance = AppAppearance.system
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -43,9 +45,13 @@ struct RootView: View {
     @State private var showsScanner = false
     @State private var showsFullQRCode = false
     @State private var paymentCodeRequestID: UUID?
-    #if AHUTONG_TESTFLIGHT
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+    @ObservedObject private var debug = DebugSession.shared
+    #endif
+    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
     @StateObject private var updateMonitor = TestFlightUpdateMonitor()
     @State private var updatePrompt: TestFlightUpdate?
+    @State private var resolvingUpdate = false
     #else
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
@@ -97,6 +103,12 @@ struct RootView: View {
                                 .navigationDestination(for: ToolItem.self) { tool in
                                     ToolDestination(tool: tool, appModel: appModel)
                                 }
+                                .navigationDestination(for: NoticeChannel.self) { channel in
+                                    CampusNoticeView(demo: false, initial: channel)
+                                        .navigationTitle("校园通知")
+                                        .navigationBarTitleDisplayMode(.inline)
+                                        .appBackground()
+                                }
                                 .toolbar { rootToolbar(for: tab) }
                                 .task(id: selectedTab == tab && canPresentUpdate) {
                                     guard selectedTab == tab, canPresentUpdate else { return }
@@ -135,22 +147,28 @@ struct RootView: View {
                 acceptForUITesting: isolated && ProcessInfo.processInfo.arguments.contains("--demo-consent")
             )
             await restoreForCurrentConsent()
+            restoreCampusPush()
         }
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        .overlay { DebugFPSOverlay() }
+        .modifier(TestFlightPrompt(update: $debug.prompt))
+        #endif
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        .modifier(TestFlightPrompt(update: $updatePrompt, acknowledged: updateMonitor.markPresented))
+        #else
         .alert("有可用更新", isPresented: Binding(
             get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }
         )) {
             if let update = updatePrompt {
-                #if AHUTONG_TESTFLIGHT
-                Button("前往 TestFlight") { openURL(update.destination) }
-                #else
                 Button("查看下载") { openURL(update.destination) }
-                #endif
             }
             Button("暂不更新", role: .cancel) { updatePrompt = nil }
         } message: { Text(updatePrompt?.message ?? "") }
+        #endif
         .onChange(of: onboardingModel.consent) { _, consent in
             if !consent.isComplete { restoredConsentKey = "" }
             AppDiagnostics.shared.updateConsent(consent)
+            restoreCampusPush()
             Task {
                 await restoreForCurrentConsent()
                 handleShortcutRequest()
@@ -167,6 +185,24 @@ struct RootView: View {
             }
         }
         .tint(themeTint)
+        .onChange(of: WidgetTheme(tint: themeColor, appearance: appearance.rawValue), initial: true) { _, theme in
+            guard !AppRuntime.usesIsolatedUITestStorage else { return }
+            do {
+                if try theme.publish(in: ScheduleWidgetSnapshotStore.sharedContainerURL) {
+                    WidgetCenter.shared.reloadTimelines(ofKind: "AHUTongScheduleWidget")
+                }
+            } catch {
+                AppDiagnostics.shared.report(.widgetWriteFailed, stage: .widgetPublish, error: error)
+            }
+        }
+        .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        .onChange(of: push.foregroundUpdate) { _, number in
+            guard let number else { return }
+            push.foregroundUpdate = nil
+            if canPresentUpdate { resolveUpdate(number, userTapped: false) }
+        }
+        #endif
         .onChange(of: selectedTab) { previous, current in
             AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection
@@ -174,6 +210,7 @@ struct RootView: View {
             if previous == .tools || previous == .settings { resetNavigationRoot(previous) }
         }
         .onChange(of: appModel.sessionState) { _, state in
+            restoreCampusPush()
             switch state {
             case .authenticated: break
             default:
@@ -210,6 +247,7 @@ struct RootView: View {
             Task {
                 if phase == .active {
                     AppDiagnostics.shared.foreground()
+                    restoreCampusPush()
                     await SystemCourseLiveActivityManager.shared.sceneChanged(isActive: true)
                     await rescheduleCourseRemindersIfNeeded()
                 } else if phase == .background {
@@ -226,12 +264,17 @@ struct RootView: View {
         guard canPresentUpdate, !Task.isCancelled, updatePrompt == nil,
               let update = updateMonitor.available else { return }
         updatePrompt = update
+        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         updateMonitor.markPresented(update)
+        #endif
     }
 
     private var canPresentUpdate: Bool {
-        #if AHUTONG_TESTFLIGHT
-        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        if debug.prompt != nil { return false }
+        #endif
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented, !resolvingUpdate else { return false }
         #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
@@ -356,6 +399,62 @@ struct RootView: View {
     private var themeTint: Color {
         AndroidThemeColor.color(for: themeColor)
     }
+
+    private func restoreCampusPush() {
+        guard onboardingModel.isLoaded, appModel.sessionState != .loading else { return }
+        if case .authenticated = appModel.sessionState, onboardingModel.consent.privacyDecision == .accepted {
+            push.restore(allowed: true, postgraduate: appModel.isPostgraduate)
+            openNoticeIfReady()
+        } else { push.restore(allowed: false) }
+    }
+
+    private func openNoticeIfReady() {
+        guard let route = push.route, case .authenticated = appModel.sessionState,
+              scenePhase == .active, onboardingModel.consent.privacyDecision == .accepted else { return }
+        push.route = nil
+        guard push.accepts(route) else { return }
+        switch route {
+        case let .notice(channel, article):
+            if let article { openURL(article); return }
+            resetNavigationRoot(.tools)
+            selectedTab = .tools
+            toolsPath.append(channel)
+        case let .testFlight(number):
+            #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+            resolveUpdate(number, userTapped: true)
+            #else
+            break
+            #endif
+        }
+    }
+
+    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+    private func resolveUpdate(_ number: [Int], userTapped: Bool) {
+        guard !resolvingUpdate, push.enabled, push.selection.updates else { return }
+        resolvingUpdate = true
+        Task {
+            defer { resolvingUpdate = false }
+            do {
+                let update = try await updateMonitor.resolvePush(number, userTapped: userTapped)
+                guard push.enabled, push.selection.updates, scenePhase == .active,
+                      onboardingModel.consent.privacyDecision == .accepted else { return }
+                guard let update else {
+                    if userTapped { toastCenter.show("当前没有可安装的新版本") }
+                    return
+                }
+                if userTapped {
+                    updatePrompt = nil
+                    openURL(update.destination) { opened in
+                        if opened { updateMonitor.markPresented(update) }
+                        else { toastCenter.show("无法打开 TestFlight") }
+                    }
+                } else if updatePrompt == nil { updatePrompt = update }
+            } catch {
+                if userTapped { toastCenter.show("暂时无法核实新版本，请稍后重试") }
+            }
+        }
+    }
+    #endif
 
     private var availableTabs: [AppTab] {
         if case .experience = appModel.sessionState {

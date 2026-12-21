@@ -81,6 +81,34 @@ final class PaymentLocalParityUITests: XCTestCase {
     }
 
     @MainActor
+    func testLaundryUsesElectricityPresetWithoutSendingPayment() {
+        let app = XCUIApplication()
+        app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        let entry = app.buttons["home.payment.electricity"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        if !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["payment.electricity.screen"].waitForExistence(timeout: 5))
+        let change = app.buttons["payment.electricity.change"]
+        if change.exists { change.tap() }
+        choose("磬苑校区", from: "payment.electricity.campus", app: app)
+        choose("竹园", from: "payment.electricity.building", app: app)
+        choose("3 层", from: "payment.electricity.floor", app: app)
+        choose("306照明", from: "payment.electricity.room", app: app)
+        XCTAssertTrue(app.buttons["payment.electricity.presets"].waitForExistence(timeout: 4))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["小工具"].tap()
+        app.revealTool("tools.laundry").tap()
+        XCTAssertTrue(app.buttons["laundry.presets"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["laundry.building"].label.contains("竹园"))
+        XCTAssertTrue(app.staticTexts["3 楼 · 暂无洗衣机楼层数据"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["306照明"].exists)
+    }
+
+    @MainActor
     func testElectricityRestoresRoomAndSwitchesMeterWithoutPayment() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

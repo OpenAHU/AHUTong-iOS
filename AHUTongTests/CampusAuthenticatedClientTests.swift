@@ -480,6 +480,105 @@ final class CampusAuthenticatedClientTests: XCTestCase {
         XCTAssertEqual(refreshCount, 1)
     }
 
+    func testClassroomCatalogTriesSundayOnlyWhenTodayHasNoPhysicalBuilding() async throws {
+        // Monday on campus, still Sunday in UTC.
+        let day = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T16:15:00Z"))
+        let requests = CampusTestLockedBox<[RoomFilter]>([])
+        let remote = makeClassroomRemote(now: day, requests: requests) { filter in
+            filter.dateTimeSegmentCmd.startDateTime == "2026-12-21" ? [Self.room(99, virtual: true)] : [Self.room(2)]
+        }
+        let catalog = try await remote.buildings(campusID: 2)
+        XCTAssertEqual(catalog.map(\.id), [2])
+        XCTAssertEqual(requests.value.map(\.dateTimeSegmentCmd.endDateTime), ["2026-12-21", "2026-12-27"])
+        for filter in requests.value {
+            XCTAssertEqual(filter.campusId, "2")
+            XCTAssertEqual(filter.buildingId, "")
+            XCTAssertEqual(filter.dateTimeSegmentCmd.startDateTime, filter.dateTimeSegmentCmd.endDateTime)
+            XCTAssertEqual(filter.dateTimeSegmentCmd.units, (1...13).map(String.init))
+        }
+    }
+
+    func testClassroomSundayEmptyCatalogDoesNotRepeatTheSameDay() async throws {
+        let day = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T09:15:00Z"))
+        let requests = CampusTestLockedBox<[RoomFilter]>([])
+        let remote = makeClassroomRemote(now: day, requests: requests) { _ in [] }
+        let buildings = try await remote.buildings(campusID: 1)
+        XCTAssertTrue(buildings.isEmpty)
+        XCTAssertEqual(requests.value.count, 1)
+    }
+
+    func testClassroomWholeCampusUsesOneReadAndKeepsEqualRoomIDsInDifferentBuildings() async throws {
+        let day = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T16:15:00Z"))
+        let requests = CampusTestLockedBox<[RoomFilter]>([])
+        let remote = makeClassroomRemote(now: day, requests: requests) { _ in
+            [Self.room(2), Self.room(1), Self.room(2), Self.room(99, virtual: true)]
+        }
+        let query = FreeClassroomQuery(campusID: 1, buildingIDs: [], units: [15, 0], startDate: day,
+                                       endDate: day.addingTimeInterval(86_400))
+        let rooms = try await remote.rooms(query: query)
+        XCTAssertEqual(rooms.map(\.building.id), [1, 2])
+        XCTAssertEqual(requests.value.map(\.buildingId), [""])
+        let segment = try XCTUnwrap(requests.value.first?.dateTimeSegmentCmd)
+        XCTAssertEqual(segment.units, (1...13).map(String.init))
+        XCTAssertEqual(segment.startDateTime, "2026-12-21")
+        XCTAssertEqual(segment.endDateTime, "2026-12-22")
+    }
+
+    func testClassroomSelectedBuildingsAndUnitsAreDistinctAndSorted() async throws {
+        let requests = CampusTestLockedBox<[RoomFilter]>([])
+        let remote = makeClassroomRemote(now: .now, requests: requests) { _ in
+            [Self.room(1), Self.room(2), Self.room(3)]
+        }
+        let query = FreeClassroomQuery(campusID: 1, buildingIDs: [2, 1, 2], units: [13, 5, 1, 5, 15],
+                                       startDate: .now, endDate: .now)
+        let rooms = try await remote.rooms(query: query)
+        XCTAssertEqual(requests.value.map(\.buildingId), ["1", "2"])
+        XCTAssertEqual(requests.value.map(\.dateTimeSegmentCmd.units), [["1", "5", "13"], ["1", "5", "13"]])
+        XCTAssertEqual(rooms.map(\.building.id), [1, 2])
+    }
+
+    private struct RoomFilter: Decodable {
+        struct Segment: Decodable {
+            let startDateTime: String
+            let endDateTime: String
+            let units: [String]
+        }
+        let buildingId: String
+        let campusId: String
+        let dateTimeSegmentCmd: Segment
+    }
+
+    private static func room(_ building: Int, virtual: Bool = false) -> FreeClassroomRoom {
+        .init(building: .init(id: building, nameZh: "B\(building)", code: nil), code: "101", floor: 1, id: 101,
+              nameZh: "101", remark: nil, seats: 60, virtual: virtual)
+    }
+
+    private func makeClassroomRemote(now: Date, requests: CampusTestLockedBox<[RoomFilter]>,
+                                     reply: @escaping @Sendable (RoomFilter) -> [FreeClassroomRoom]) -> CampusFreeClassroomRemote {
+        let client = CampusAuthenticatedClient(campusAPI: CampusAuthenticatedClientAPIStub(cookies: "[]"),
+                                               session: Self.makeSession(), refreshCoordinator: SessionRefreshCoordinator())
+        CampusTestURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/student/ws/room-borrow/free-list")
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 1024)
+                while true {
+                    let n = stream.read(&buffer, maxLength: buffer.count)
+                    guard n > 0 else { break }
+                    data.append(contentsOf: buffer[..<n])
+                }
+            }
+            let filter = try JSONDecoder().decode(RoomFilter.self, from: data)
+            requests.withValue { $0.append(filter) }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, try JSONEncoder().encode(["roomList": reply(filter)]))
+        }
+        return CampusFreeClassroomRemote(client: client, now: { now })
+    }
+
     func testRoomSearchRefreshesOnceAndRepeatsTheReadOnlyPost() async throws {
         let api = CampusAuthenticatedClientAPIStub(cookies: "[]")
         let client = CampusAuthenticatedClient(campusAPI: api, session: Self.makeSession(),

@@ -63,6 +63,43 @@ final class ExperiencePolishUITests: XCTestCase {
         capture(app, "widget-guide-opened-schedule-sync")
     }
 
+    func testSharedScheduleCanBeImportedAndHidden() {
+        let app = launch(additionalArguments: ["--demo-session", "-schedule.show-all", "NO", "-schedule.sunday-first", "NO"])
+        app.tabBars.buttons["课表"].tap()
+        let settings = app.buttons["schedule.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let sharing = app.buttons["schedule.settings.share"]
+        XCTAssertTrue(sharing.waitForExistence(timeout: 4))
+        sharing.tap()
+        let input = app.textFields["schedule.share.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("DEMO2026")
+        app.buttons["schedule.share.receive"].tap()
+        let partner = app.buttons["schedule.course.shared:0"]
+        let own = app.buttons["schedule.course.demo-1"]
+        XCTAssertTrue(partner.waitForExistence(timeout: 5))
+        XCTAssertTrue(own.exists)
+        capture(app, "shared-timetable")
+        XCTAssertFalse(app.segmentedControls.buttons["对方"].exists)
+        func select(_ name: String) {
+            settings.tap()
+            sharing.tap()
+            let picker = app.buttons["schedule.share.mode"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 4))
+            picker.tap()
+            app.buttons[name].firstMatch.tap()
+            app.buttons["schedule.share.done"].tap()
+        }
+        select("对方")
+        XCTAssertTrue(own.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(partner.exists)
+        select("我的")
+        XCTAssertTrue(own.waitForExistence(timeout: 3))
+        XCTAssertTrue(partner.waitForNonExistence(timeout: 3))
+    }
+
     func testHomeRefreshPreservesCourseStatusAndNavigation() {
         let app = launch()
         let title = app.staticTexts["screen.home"]
@@ -161,8 +198,11 @@ final class ExperiencePolishUITests: XCTestCase {
         let app = launch()
         let balance = app.buttons["campus-card.balance"]
         XCTAssertTrue(balance.waitForExistence(timeout: 5))
+        XCTAssertTrue(balance.label.contains("校园卡"))
+        XCTAssertFalse(balance.label.contains("校园卡余额"))
         let collapsedHeight = balance.frame.height
-        balance.tap()
+        capture(app, "campus-card-payment-entry")
+        balance.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
         let code = app.buttons["campus-card.qr-refresh"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         // Existence precedes the expansion animation and asynchronous QR layout.

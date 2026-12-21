@@ -4,10 +4,18 @@
 <dict>
     <key>AHUTongAppGroupIdentifier</key>
     <string>$(AHUTONG_APP_GROUP)</string>
+    <key>AHUTongTestFlightVersion</key>
+    <string>$(AHUTONG_TESTFLIGHT_VERSION)</string>
+    <key>AHUTongTestFlightBuild</key>
+    <string>$(AHUTONG_TESTFLIGHT_BUILD)</string>
+    <key>AHUTongNoticeSubscriptions</key>
+    <string>$(AHUTONG_NOTICE_SUBSCRIPTIONS)</string>
     <key>AHUTongCanteenWriteKey</key>
     <string>$(AHUTONG_CANTEEN_WRITE_KEY_BASE64)</string>
     <key>AHUTongSentryDSN</key>
     <string>$(AHUTONG_SENTRY_DSN)</string>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>CFBundleDisplayName</key>
     <string>安大通</string>
     <key>CFBundleExecutable</key>
@@ -54,7 +62,7 @@
     <key>NSCameraUsageDescription</key>
     <string>用于扫描二维码并跳转美团、学习通等应用；相机画面只在本机识别。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>用于将安徽大学校历图片保存到系统照片。</string>
+    <string>用于将校历或年度报告分享图保存到系统照片。</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>
@@ -63,7 +71,9 @@
     <array>
         <string>one.ahu.edu.cn</string>
         <string>jw.ahu.edu.cn</string>
-        <string>adwmh.ahu.edu.cn</string>
+        <string>gmis.ahu.edu.cn</string>
+        <string>jwc.ahu.edu.cn</string>
+        <string>graschool.ahu.edu.cn</string>
         <string>mail.stu.ahu.edu.cn</string>
         <string>entryhz.qiye.163.com</string>
     </array>

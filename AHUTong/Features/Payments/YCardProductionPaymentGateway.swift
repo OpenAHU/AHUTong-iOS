@@ -143,7 +143,7 @@ struct YCardProductionPaymentSigner: Sendable {
         amount: String,
         thirdPartyJSON: String
     ) throws -> YCardSignedForm {
-        guard feeItemID == "488" || feeItemID == "431",
+        guard ElectricityController(rawValue: feeItemID) != nil || feeItemID == "431",
               Self.isJSONObject(thirdPartyJSON) else {
             throw YCardProductionPaymentError.invalidRequest
         }
@@ -524,8 +524,8 @@ enum YCardProductionPaymentOperation: Equatable, Sendable {
     case bathroomBalance(feeItemID: String)
     case bathroomCreate(feeItemID: String)
     case bathroomSubmit
-    case electricityRoom
-    case electricityCreate
+    case electricityRoom(ElectricityController)
+    case electricityCreate(ElectricityController)
     case electricityKeyboard
     case electricitySubmit
     case networkWarmUp
@@ -701,20 +701,18 @@ enum YCardProductionPaymentRequestPolicy {
                   form["third_party"].map(isJSONObject) == true else { throw disallowed }
         case .bathroomSubmit:
             try requireCampusAccountSubmit(form, signed: false)
-        case .electricityRoom:
-            try require(form, keys: [
-                "feeitemid", "type", "level", "campus", "building", "floor", "room"
-            ])
-            guard form["feeitemid"] == "488",
-                  form["type"] == "IEC",
-                  form["level"] == "4" else { throw disallowed }
+        case let .electricityRoom(controller):
+            try require(form, keys: Set(["feeitemid", "type", "level"] + controller.path))
+            guard form["feeitemid"] == controller.rawValue,
+                  form["type"] == "IEC", form["level"] == controller.roomLevel,
+                  controller.path.allSatisfy({ form[$0]?.isEmpty == false }) else { throw disallowed }
         case .electricityCreate, .networkCreate:
             try require(form, keys: [
                 "feeitemid", "tranamt", "flag", "source", "paystep", "abstracts",
                 "redirect_url", "third_party", "APP_ID", "TIMESTAMP", "SIGN_TYPE",
                 "NONCE", "SIGN"
             ])
-            let expectedFeeItem = operation == .electricityCreate ? "488" : "431"
+            let expectedFeeItem = if case let .electricityCreate(controller) = operation { controller.rawValue } else { "431" }
             guard form["feeitemid"] == expectedFeeItem,
                   form["flag"] == "choose",
                   form["source"] == "app",
@@ -1557,12 +1555,12 @@ actor YCardProductionPaymentGateway: PaymentGateway {
             case let (
                 .electricity,
                 .campusAccount,
-                .electricity(thirdPartyJSON)
+                .electricity(thirdPartyJSON, controller)
             ):
                 result = try await client.execute(
-                    .electricityCreate,
+                    .electricityCreate(controller),
                     formFields: try signer.chargeCreate(
-                        feeItemID: "488",
+                        feeItemID: controller.rawValue,
                         amount: request.amount.text,
                         thirdPartyJSON: thirdPartyJSON
                     ).fields
@@ -1906,24 +1904,20 @@ actor YCardProductionPaymentGateway: PaymentGateway {
                     YCardPaymentFormField("telPhone", phone)
                 ]
             )
-        case let .electricity(thirdPartyJSON):
-            guard let campus = Self.stringValue("area", in: thirdPartyJSON),
-                  let building = Self.stringValue("building", in: thirdPartyJSON),
-                  let floor = Self.stringValue("floor", in: thirdPartyJSON),
-                  let room = Self.stringValue("room", in: thirdPartyJSON) else {
-                throw YCardProductionPaymentError.invalidRequest
+        case let .electricity(thirdPartyJSON, controller):
+            let path = try controller.path.map { field in
+                guard let value = Self.stringValue(field == "campus" ? "area" : field, in: thirdPartyJSON) else {
+                    throw YCardProductionPaymentError.invalidRequest
+                }
+                return YCardPaymentFormField(field, value)
             }
             result = try await client.execute(
-                .electricityRoom,
+                .electricityRoom(controller),
                 formFields: [
-                    YCardPaymentFormField("feeitemid", "488"),
+                    YCardPaymentFormField("feeitemid", controller.rawValue),
                     YCardPaymentFormField("type", "IEC"),
-                    YCardPaymentFormField("level", "4"),
-                    YCardPaymentFormField("campus", campus),
-                    YCardPaymentFormField("building", building),
-                    YCardPaymentFormField("floor", floor),
-                    YCardPaymentFormField("room", room)
-                ]
+                    YCardPaymentFormField("level", controller.roomLevel)
+                ] + path
             )
         case .networkRecharge:
             do {

@@ -7,6 +7,7 @@ enum ScheduleWidgetStatus: String, Codable, Equatable, Sendable {
     case expired
     case sharingUnavailable
     case invalidImport
+    case importUnavailable
 }
 
 struct ScheduleWidgetCourse: Codable, Identifiable, Equatable, Sendable {
@@ -17,6 +18,8 @@ struct ScheduleWidgetCourse: Codable, Identifiable, Equatable, Sendable {
     let name: String
     let location: String
     let weekIndexes: [Int]?
+    var startMinute: Int?
+    var endMinute: Int?
 }
 
 struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
@@ -35,7 +38,9 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
                     endPeriod: $0.endPeriod,
                     name: $0.name,
                     location: $0.location,
-                    weekIndexes: $0.activeWeeks
+                    weekIndexes: $0.activeWeeks,
+                    startMinute: $0.startMinute,
+                    endMinute: $0.endMinute
                 )
             }
             .sorted { ($0.weekday, $0.startPeriod, $0.name) < ($1.weekday, $1.startPeriod, $1.name) }
@@ -60,7 +65,8 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
         case .signedOut: "尚未同步课表，请打开课表同步"
         case .expired: "请打开课表，重新同步本学期的课程。"
         case .sharingUnavailable: "无法自动同步，可以手动导入课表。"
-        case .invalidImport: "课表码无效，请重新复制。"
+        case .invalidImport: "分享码无效或已过期，请重新导入。"
+        case .importUnavailable: "分享课表暂时无法载入，稍后重试。"
         }
     }
 
@@ -78,8 +84,9 @@ struct ScheduleWidgetSnapshot: Codable, Equatable, Sendable {
         guard status == .ready || status == .empty else { return self }
         let offset = ScheduleCalendar.weekOffset(from: updatedAt, to: date, calendar: calendar)
         let week = currentWeek + offset
-        guard (1...20).contains(week) else { return .unavailable(.expired, updatedAt: updatedAt) }
         let source = allCourses ?? courses
+        let lastWeek = source.lazy.filter { $0.id.hasPrefix("shared:") }.compactMap { $0.weekIndexes?.max() }.max() ?? 0
+        guard (1...max(20, min(30, lastWeek))).contains(week) else { return .unavailable(.expired, updatedAt: updatedAt) }
         let active = source.filter { ($0.weekIndexes ?? [currentWeek]).contains(week) }
         return Self(
             status: active.isEmpty ? .empty : .ready,

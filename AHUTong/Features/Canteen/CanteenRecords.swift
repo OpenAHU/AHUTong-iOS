@@ -1,6 +1,8 @@
 import Foundation
 
 enum CanteenNames {
+    static let zones = [("北一区", "桔园"), ("北二区", "榴园"), ("北三区", "蕙园"),
+                     ("南一区", "梅园"), ("南二区", "桂园"), ("南三区", "梧桐园")]
     static func canonical(_ name: String) -> String {
         switch name {
         case "蕙园食堂": "蕙园"
@@ -13,8 +15,6 @@ enum CanteenNames {
     }
     static func location(_ text: String) -> (canteen: String, floor: String?)? {
         guard text.contains("食堂") || text.contains("餐厅") else { return nil }
-        let zones = [("北一区", "桔园"), ("北二区", "榴园"), ("北三区", "蕙园"),
-                     ("南一区", "梅园"), ("南二区", "桂园"), ("南三区", "梧桐园")]
         let known = zones.first { text.contains($0.0) }?.1
         let name = known ?? text.range(of: #"[\p{Han}]{1,10}(?:食堂|餐厅)"#, options: .regularExpression).map { String(text[$0]) }
         guard let name else { return nil }

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>安大通 alpha · 单机推送</title>
+<style>
+  :root {color-scheme:light dark; font:16px/1.55 system-ui,sans-serif; --gray:light-dark(#596476,#bac3cf); --blue:light-dark(#1559b9,#86bfff); --surface:light-dark(white,#202124)}
+  body {margin:0;background:light-dark(#f2f5f9,#111317)}
+  main {max-width:540px;margin:5vh auto;padding:0 18px}
+  small, p {color:var(--gray);font-size:14px}
+  h1 {margin:.2em 0;font-size:27px;letter-spacing:-.03em}
+  section {background:var(--surface);border-radius:22px;padding:20px;margin:16px 0}
+  label {font-weight:550}
+  input, textarea, button {font:inherit;border:0;box-sizing:border-box}
+  input, textarea {display:block;width:100%;border:1px solid #838c9b65;border-radius:12px;padding:10px 13px;margin:7px 0 15px;background:transparent;resize:vertical;color:inherit}
+  button {cursor:pointer;border-radius:24px;color:var(--blue);background:transparent;padding:10px 14px;font-weight:600}
+  #copy {background:#1264cc;color:white;width:100%}
+  summary {cursor:pointer;color:var(--blue)}
+  code {font-weight:600}
+  #sql {font:13px/1.5 ui-monospace,monospace}
+  #status {display:block;font-size:14px;color:var(--blue);margin-top:8px}
+</style>
+<main>
+  <small>安大通 alpha　/　APNs Sandbox</small>
+  <h1>向测试手机发通知</h1>
+  <p>只操作本地文字。请勿填写密码、学号或其他私人信息。</p>
+  <section>
+    <label for="title">标题</label>
+    <input id="title" maxlength="60" value="安大通 alpha · 推送测试">
+    <label for="body">正文</label>
+    <textarea rows="3" id="body" maxlength="240" placeholder="输入手机上要显示的内容"></textarea>
+    <button id="copy" type="button">复制发送命令</button>
+    <output id="status" aria-live="polite"></output>
+  </section>
+  <section>
+    <strong>到 Cloudflare 确认发送</strong>
+    <p>在 Edge 打开 D1 SQLite 数据库，选择 <code>ahutong-push-test</code>，在「控制台」粘贴命令并点「执行」。手机须开启「校园通知」中的「学校」。</p>
+    <p>每分钟检查一次，消息在排队后 15 分钟内有效。重复执行同一条命令只会排队一次。改动文字或点击「新建一条」会生成新编号。</p>
+    <button type="button" id="check">复制状态查询</button>
+    <button type="button" id="reset">新建一条</button>
+    <p>pending 表示等待处理，sent 表示 Apple 已接收。是否展示请查看手机通知中心。</p>
+    <details><summary>查看刚生成的命令</summary><textarea id="sql" rows="7" readonly aria-label="生成的 SQL"></textarea></details>
+  </section>
+</main>
+<script>
+  const el = id => document.getElementById(id)
+  let current = null
+  function command(title, body) {
+    const id = 'alpha-' + crypto.randomUUID()
+    const payload = JSON.stringify({aps:{alert:{title,body},sound:'default',category:'ahu.campus-notice'},channel:'campus'})
+    const hex = Array.from(new TextEncoder().encode(payload), byte => byte.toString(16).padStart(2,'0')).join('')
+    return {
+      send: `INSERT OR IGNORE INTO events(id,channel,payload,batch,expires) SELECT '${id}','campus',CAST(X'${hex}' AS TEXT),'alpha-manual',(unixepoch()+900)*1000 FROM alpha_single_recipient; INSERT OR IGNORE INTO deliveries(event,install,due) SELECT e.id,i.id,0 FROM events e CROSS JOIN alpha_single_recipient i WHERE e.id='${id}' AND e.expires>unixepoch()*1000 AND e.payload!='';`,
+      check: `SELECT state,attempts,last_result FROM deliveries WHERE event='${id}';`
+    }
+  }
+  async function copy(text, message) {
+    el('sql').value = text
+    try {
+      await navigator.clipboard.writeText(text)
+      el('status').textContent = message
+    } catch {
+      el('sql').parentElement.open = true
+      el('sql').select()
+      el('status').textContent = '请手动复制下方已选中的命令。'
+    }
+  }
+  function reset() {
+    current = null
+    el('sql').value = ''
+    el('status').textContent = ''
+  }
+  el('title').oninput = el('body').oninput = reset
+  el('reset').onclick = () => { reset(); el('status').textContent = '已准备好新消息，按需修改后复制。' }
+  el('copy').onclick = () => {
+    const title=el('title').value.trim(), body=el('body').value.trim()
+    if (!title || !body) { el('status').textContent='请填写标题和正文。'; return }
+    current ??= command(title,body)
+    copy(current.send,'命令已复制，待你在测试库执行。')
+  }
+  el('check').onclick = () => {
+    if (!current) { el('status').textContent='请先生成发送命令。'; return }
+    copy(current.check,'已复制状态查询，请在同一控制台执行。')
+  }
+</script>
+</html>

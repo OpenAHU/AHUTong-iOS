@@ -123,7 +123,8 @@ struct StudentMailView: View {
 
     init(appModel: AppModel) {
         let owner = if case let .authenticated(user) = appModel.sessionState { user.studentID } else { "" }
-        _model = StateObject(wrappedValue: StudentMailViewModel(owner: owner, campus: appModel.campusAPI))
+        _model = StateObject(wrappedValue: StudentMailViewModel(owner: owner, campus: appModel.campusAPI,
+                                                                    demo: appModel.isGraduatePreview || AppRuntime.isDemoSession))
     }
 
     private var visible: [StudentMailMessage] {
@@ -192,7 +193,7 @@ struct StudentMailView: View {
                         }
                     }
                     Button("重新连接", systemImage: "arrow.clockwise") { Task { await model.reconnect() } }
-                    NavigationLink("邮箱网页版", destination: StudentMailWebView(client: model.client))
+                    if !model.demo { NavigationLink("邮箱网页版", destination: StudentMailWebView(client: model.client)) }
                 } label: { Label("文件夹", systemImage: "folder") }
                 .menuStyle(.button)
                 .menuIndicator(.hidden)

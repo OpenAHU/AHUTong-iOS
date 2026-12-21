@@ -92,6 +92,26 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testFreeClassroomCampusSwitchReturnsLongheResults() {
+        let app = XCUIApplication()
+        launchDemo(app)
+        defer { app.terminate() }
+        openTool("tools.free-classroom", app: app)
+        let campus = app.descendants(matching: .any).matching(NSPredicate(format: "label == '龙河校区'")).firstMatch
+        XCTAssertTrue(campus.waitForExistence(timeout: 4))
+        campus.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == '龙河教学主楼'")).firstMatch.waitForExistence(timeout: 4))
+        let search = app.buttons["free-classroom.search"]
+        if !search.isHittable { app.swipeUp() }
+        search.tap()
+        XCTAssertTrue(app.staticTexts["共 3 间"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["72 座"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '龙河教学主楼'")).firstMatch.exists)
+        app.buttons["free-classroom.filters"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == '磬苑校区'")).firstMatch.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
     func testFreeClassroomsFromTools() {
         let app = XCUIApplication()
         launchDemo(app)
@@ -188,11 +208,55 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testNativeLoginFieldsAndGraduateSelection() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--reset-onboarding", "--demo-consent", "-appearance.mode", "dark"]
+        app.launch()
+        let account = app.textFields["login.account"]
+        let password = app.secureTextFields["login.password"]
+        let submit = app.buttons["login.submit"]
+        let graduate = app.buttons["login.graduate"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(password.exists)
+        XCTAssertEqual(app.staticTexts["login.title"].label, "登录")
+        XCTAssertTrue(app.staticTexts["登录信息保存在本机 Keychain"].exists)
+        XCTAssertGreaterThanOrEqual(submit.frame.height, 44)
+        XCTAssertLessThan(submit.frame.height, 72)
+        capture("login-compact", app: app)
+        XCTAssertTrue(app.buttons["login.web"].exists)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["请输入学号"].waitForExistence(timeout: 3))
+        graduate.tap()
+        XCTAssertEqual(submit.label, "登录研究生教务")
+        account.tap()
+        account.typeText("GRAD01\n")
+        password.typeText("mock")
+        waitForRendering()
+        capture("login-password", app: app)
+        let visibility = app.buttons["login.visibility"]
+        visibility.tap()
+        XCTAssertTrue(app.textFields["login.password"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["login.password"].value as? String, "mock")
+        visibility.tap()
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        password.typeText("2")
+        visibility.tap()
+        XCTAssertTrue(app.textFields["login.password"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["login.password"].value as? String, "mock2")
+        visibility.tap()
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        graduate.tap()
+        XCTAssertEqual(submit.label, "登录")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
+
+    @MainActor
     func testAndroidParityLoginAndReminderSystemStates() {
         let app = XCUIApplication()
         app.launchArguments = ["--reset-onboarding", "--demo-consent"]
         app.launch()
         XCTAssertTrue(app.staticTexts["login.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["login.graduate"].isHittable)
         XCTAssertTrue(app.buttons["login.experience"].exists)
         waitForRendering()
         capture("00-login", app: app)
@@ -268,6 +332,24 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testScheduleRetryDrivesToolbarAndBlocksOverlappingRefresh() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-session", "--demo-consent", "--demo-state=error", "--demo-slow-schedule-refresh"]
+        app.launch()
+        tabButton("schedule", app: app).tap()
+        let retry = app.buttons["schedule.retry"]
+        let toolbar = app.buttons["schedule.refresh"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        for button in [retry, toolbar] {
+            button.tap()
+            let busy = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "正在刷新"), object: toolbar)
+            wait(for: [busy], timeout: 1.5)
+            XCTAssertFalse(retry.isEnabled)
+            XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        }
+    }
+
+    @MainActor
     func testScheduleLoadingEmptyAndErrorStates() {
         let app = XCUIApplication()
         defer { app.terminate() }
@@ -338,7 +420,9 @@ final class AppShellUITests: XCTestCase {
             openTool("tools.free-classroom", app: app)
             if state == "error" {
                 XCTAssertTrue(app.buttons["free-classroom.retry"].waitForExistence(timeout: 5))
-                XCTAssertFalse(app.buttons["free-classroom.search"].isEnabled)
+                XCTAssertTrue(app.buttons["free-classroom.search"].isEnabled)
+                app.buttons["free-classroom.search"].tap()
+                XCTAssertTrue(app.buttons["free-classroom.retry-search"].waitForExistence(timeout: 4))
             } else {
                 app.buttons["free-classroom.search"].tap()
             }
@@ -529,23 +613,149 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsHasNoHiddenDebugEntry() {
+    private func openDebugPanel(additionalArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        launchDemo(app)
-        defer { app.terminate() }
+        launchDemo(app, additionalArguments: additionalArguments)
         tabButton("settings", app: app).tap()
         XCTAssertFalse(app.buttons["settings.debug"].exists)
-        XCTAssertFalse(app.staticTexts["Debug"].exists)
-        let appCard = app.descendants(matching: .any)
-            .matching(identifier: "settings.app-card")
-            .firstMatch
-        XCTAssertTrue(appCard.waitForExistence(timeout: 4))
-        appCard.tap(withNumberOfTaps: 8, numberOfTouches: 1)
-        XCTAssertFalse(app.descendants(matching: .any)["operations.debug.screen"].exists)
-        waitForRendering()
-        capture("33-settings", app: app)
+        let card = app.descendants(matching: .any)["settings.app-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap(withNumberOfTaps: 10, numberOfTouches: 1)
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 5))
+        return app
     }
 
+    @MainActor
+    func testTenTapsRevealDebugPanelAndSimulateUpdate() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        XCTAssertFalse(app.buttons["debug.update.check"].exists)
+        XCTAssertFalse(app.switches["年报仅使用校园卡数据"].exists)
+        let fps = app.switches["debug.fps"]
+        XCTAssertTrue(fps.isHittable)
+        fps.tapNativeSwitch()
+        let reading = app.staticTexts.matching(identifier: "debug.fps.value")
+            .matching(NSPredicate(format: "label MATCHES %@", "[1-9][0-9]* FPS")).firstMatch
+        XCTAssertTrue(reading.waitForExistence(timeout: 4))
+        capture("debug-panel", app: app)
+        app.buttons["debug.update.preview"].tap()
+        let alert = app.alerts["有可用更新"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "【模拟】")).firstMatch.exists)
+        XCTAssertTrue(alert.buttons["前往 TestFlight"].exists)
+        alert.buttons["暂不更新"].tap()
+        fps.tapNativeSwitch()
+        XCTAssertTrue(app.staticTexts["debug.fps.value"].waitForNonExistence(timeout: 3))
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["设备型号"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["最高刷新率"].exists)
+        capture("debug-device-info", app: app)
+    }
+
+    @MainActor
+    func testTimelineDemoSwitchesIdentityAndTimeWithoutChangingSettings() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        app.buttons["debug.timeline"].tap()
+        let identities = app.segmentedControls["debug.timeline.identity"]
+        let line = app.descendants(matching: .any)["schedule.now-line"].firstMatch
+        XCTAssertTrue(identities.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("13:10"))
+        capture("timeline-undergraduate-lunch", app: app)
+        identities.buttons["研究生"].tap()
+        let weekend = app.buttons["schedule.course.gmis|weekend"]
+        XCTAssertTrue(weekend.waitForExistence(timeout: 4))
+        XCTAssertTrue(line.label.contains("13:10"))
+        let lunch = line.frame.midY
+        let morningTop = weekend.frame.minY
+        capture("timeline-graduate-lunch", app: app)
+        app.buttons["debug.timeline.870"].tap()
+        XCTAssertTrue(line.label.contains("14:30"))
+        XCTAssertGreaterThan(line.frame.midY, lunch)
+        app.buttons["debug.timeline.510"].tap()
+        XCTAssertTrue(line.label.contains("08:30"))
+        XCTAssertLessThan(line.frame.midY, lunch)
+        app.switches["debug.timeline.enabled"].tapNativeSwitch()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(weekend.frame.minY, morningTop, accuracy: 1)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["debug.timeline"].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 4))
+        XCTAssertTrue(line.label.contains("13:10"))
+    }
+
+    @MainActor
+    func testGraduatePreviewReturnsToOriginalAccount() {
+        let app = openDebugPanel(additionalArguments: ["-schedule.now-line", "YES"])
+        defer { app.terminate() }
+        app.buttons["debug.graduate"].tap()
+        let exit = app.buttons["debug.graduate.exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        waitForRendering()
+        capture("graduate-preview", app: app)
+        XCTAssertTrue(app.buttons["campus-card.balance"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["home.payment.bathroom"].firstMatch.exists)
+        app.tabBars.buttons["debug.tab.schedule"].tap()
+        XCTAssertTrue(app.buttons["schedule.week.8"].waitForExistence(timeout: 5))
+        let weekend = app.buttons["schedule.course.gmis|weekend"]
+        XCTAssertTrue(weekend.waitForExistence(timeout: 5))
+        XCTAssertTrue(weekend.label.contains("26级MPA公共管理学"))
+        XCTAssertTrue(weekend.label.contains("文东401"))
+        let afternoon = app.buttons["schedule.course.gmis|seminar"]
+        XCTAssertTrue(afternoon.waitForExistence(timeout: 4))
+        capture("graduate-timetable", app: app)
+        // AX frames inset the card content. Measure five row pitches between corresponding edges.
+        XCTAssertEqual(afternoon.frame.minY - weekend.frame.minY, 5 * 52, accuracy: 1)
+        app.tabBars.buttons["debug.tab.tools"].tap()
+        app.buttons["tools.grade"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["矩阵分析"].waitForExistence(timeout: 4))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["tools.attendance"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["教务考勤"].firstMatch.waitForExistence(timeout: 4))
+        exit.tap()
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 4))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["AB220001"].waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testGraduatePreviewFloatingControlAndCardAndPublicTools() {
+        let app = openDebugPanel()
+        defer { app.terminate() }
+        app.buttons["debug.graduate"].tap()
+        let exit = app.buttons["debug.graduate.exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 4))
+        let card = app.buttons["campus-card.balance"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 4))
+        let top = card.frame.minY
+        let origin = exit.coordinate(withNormalizedOffset: CGVector(dx: -1, dy: 0.5))
+        origin.press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: 155, dy: -90)))
+        XCTAssertEqual(card.frame.minY, top, accuracy: 1)
+        XCTAssertGreaterThan(exit.frame.midX, app.frame.midX)
+        card.tap()
+        let expand = app.buttons["campus-card.qr-expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["模拟码"].exists)
+        capture("graduate-qr", app: app)
+        expand.tap()
+        let close = app.buttons["campus-card.qr-fullscreen-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["campus-card.fullscreen.qr-refresh"].firstMatch.label.contains("不可支付"))
+        close.tap()
+        app.buttons["campus-card.qr-collapse"].firstMatch.tap()
+        app.tabBars.buttons["debug.tab.tools"].tap()
+        let canteen = app.buttons["tools.canteen"].firstMatch
+        XCTAssertTrue(canteen.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["tools.identity-code"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["tools.exam"].exists)
+        capture("graduate-tools", app: app)
+        canteen.tap()
+        XCTAssertTrue(app.segmentedControls["canteen.period"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["canteen.my-records"].exists)
+        exit.tap()
+        XCTAssertTrue(app.buttons["debug.graduate"].waitForExistence(timeout: 4))
+    }
 
     @MainActor
     func testNetworkRechargeAndCMBPreference() {

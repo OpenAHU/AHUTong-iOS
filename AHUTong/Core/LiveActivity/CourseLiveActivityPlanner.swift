@@ -19,12 +19,12 @@ struct CourseLiveActivityPlanner: Sendable {
         let weekday = (calendar.component(.weekday, from: now) + 5) % 7 + 1
         let today = courses.compactMap { course -> CourseLiveActivityPlan? in
             guard course.isStructurallyValid,
-                  (1...13).contains(course.startPeriod),
-                  course.duration <= 14 - course.startPeriod,
+                  (1...20).contains(course.startPeriod),
+                  course.duration <= 21 - course.startPeriod,
                   course.weekday == weekday,
                   course.occurs(inWeek: currentWeek),
-                  let start = ScheduleCalendar.startTime(period: course.startPeriod, on: now, calendar: calendar),
-                  let end = ScheduleCalendar.endTime(period: course.endPeriod, on: now, calendar: calendar),
+                  let start = ScheduleCalendar.startTime(course: course, on: now, calendar: calendar),
+                  let end = ScheduleCalendar.endTime(course: course, on: now, calendar: calendar),
                   end > now else { return nil }
             return CourseLiveActivityPlan(
                 courseID: course.id,

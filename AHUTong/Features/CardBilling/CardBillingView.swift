@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CardBillingView: View {
     private let api: any CampusCoreAPI
+    private let demo: Bool
     @StateObject private var model: CardBillingViewModel
     @State private var month = Date()
     @State private var allTime = false
@@ -12,6 +13,7 @@ struct CardBillingView: View {
     @State private var maximum = ""
     init(appModel: AppModel) {
         api = appModel.campusAPI
+        demo = appModel.isGraduatePreview || AppRuntime.isDemoSession
         _model = StateObject(wrappedValue: CardBillingViewModel(remote: OfficialCardBillingRemote(api: appModel.campusAPI)))
     }
     private var range: CardBillRange? { allTime ? CardBillRange(from: "2020-01-01", to: CardBillRange.month(containing: Date()).to) : .month(containing: month) }
@@ -32,7 +34,7 @@ struct CardBillingView: View {
                         .nativeNumericTransition(value: summary.income)
                 }
                 if let summaryError = model.summaryError { Text(summaryError).font(.footnote).foregroundStyle(.secondary) }
-                NavigationLink("消费统计") { CardBillingStatsView(api: api, range: range) }
+                NavigationLink("消费统计") { CardBillingStatsView(api: api, range: range, demo: demo) }
                     .accessibilityIdentifier("billing.stats")
             } header: { Text(allTime ? "全部时间" : String(CardBillRange.month(containing: month).from.prefix(7))) }
             Section {
@@ -53,7 +55,7 @@ struct CardBillingView: View {
                 }
                 if model.records.isEmpty, !model.isLoading, model.error == nil { Text("该时间范围暂无账单").foregroundStyle(.secondary) }
                 if filtered.isEmpty, !model.records.isEmpty { Text("已加载账单中暂无符合金额的记录").foregroundStyle(.secondary) }
-                if model.isLoading { ProgressView("正在查询账单").frame(maxWidth: .infinity) }
+                if model.isLoading { CenteredLoadingRow("正在查询账单") }
                 if let error = model.error { Text(error).foregroundStyle(.secondary) }
                 if model.hasMore, !model.isLoading {
                     Button(model.error == nil ? "加载更多" : "重试") { Task { await model.loadMore(range: range, type: type == "all" ? nil : type) } }
@@ -66,7 +68,7 @@ struct CardBillingView: View {
         .task(id: queryID) { await refresh() }
         .refreshable { await refresh() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("筛选", systemImage: "line.3.horizontal.decrease") { showsFilters = true }.accessibilityIdentifier("billing.filters")
             }
         }
@@ -85,7 +87,7 @@ struct CardBillingView: View {
             }.componentSheet()
         }
     }
-    private func refresh() async { await model.refresh(range: range, type: type == "all" ? nil : type, demo: AppRuntime.isDemoSession) }
+    private func refresh() async { await model.refresh(range: range, type: type == "all" ? nil : type, demo: demo) }
 }
 
 private struct CardBillDetailView: View {
@@ -109,7 +111,9 @@ private struct CardBillDetailView: View {
 private struct CardBillingStatsView: View {
     let range: CardBillRange?
     @StateObject private var model: CardBillingViewModel
-    init(api: any CampusCoreAPI, range: CardBillRange?) {
+    private let demo: Bool
+    init(api: any CampusCoreAPI, range: CardBillRange?, demo: Bool) {
+        self.demo = demo
         self.range = range
         _model = StateObject(wrappedValue: CardBillingViewModel(remote: OfficialCardBillingRemote(api: api)))
     }
@@ -151,5 +155,5 @@ private struct CardBillingStatsView: View {
         .task { await load() }
         .refreshable { await load() }
     }
-    private func load() async { await model.loadAnalytics(range: range, demo: AppRuntime.isDemoSession) }
+    private func load() async { await model.loadAnalytics(range: range, demo: demo) }
 }

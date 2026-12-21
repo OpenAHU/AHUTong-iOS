@@ -4,32 +4,30 @@ import XCTest
 
 final class CampusWebAuthenticationTests: XCTestCase {
     @MainActor
-    func testBothSilentLoginModesUseOneMinuteWithoutExtendingVisibleNavigation() {
-        let credentials = LoginCredentials(studentID: "fixture", password: "test-only")
-        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenAcademic(credentials).timeout, 60)
-        XCTAssertEqual(CampusWebLoginEngine.Mode.hiddenCampusCard(credentials).timeout, 60)
-        XCTAssertEqual(CampusWebLoginEngine.Mode.visibleAcademic.timeout, 30)
+    func testNativeRenewalAndManualPageHaveSeparateTimeouts() {
+        XCTAssertEqual(CampusCardLoginFlow.renewalTimeout, .seconds(60))
+        XCTAssertEqual(CampusWebLoginEngine.navigationTimeout, 30)
     }
 
     func testCampusServiceDialogsOnlySurfaceFromTrustedMainFrame() {
         XCTAssertEqual(
             CampusWebDialogPolicy.message(
-                " 请输入正确的图形验证码 ", scheme: "https", host: "adwmh.ahu.edu.cn",
-                isMainFrame: true, scope: .campusCard
+                " 请输入正确的图形验证码 ", scheme: "https", host: "one.ahu.edu.cn",
+                isMainFrame: true
             ),
             "请输入正确的图形验证码"
         )
         XCTAssertNil(CampusWebDialogPolicy.message(
-            "test-only", scheme: "http", host: "adwmh.ahu.edu.cn",
-            isMainFrame: true, scope: .campusCard
+            "test-only", scheme: "http", host: "one.ahu.edu.cn",
+            isMainFrame: true
         ))
         XCTAssertNil(CampusWebDialogPolicy.message(
             "test-only", scheme: "https", host: "example.com",
-            isMainFrame: true, scope: .campusCard
+            isMainFrame: true
         ))
         XCTAssertNil(CampusWebDialogPolicy.message(
-            "test-only", scheme: "https", host: "adwmh.ahu.edu.cn",
-            isMainFrame: false, scope: .campusCard
+            "test-only", scheme: "https", host: "one.ahu.edu.cn",
+            isMainFrame: false
         ))
     }
 
@@ -44,6 +42,9 @@ final class CampusWebAuthenticationTests: XCTestCase {
         )
         let credentials = LoginCredentials(studentID: "AB220001", password: "test-only")
 
+        XCTAssertFalse(CampusCardAutomaticLoginPolicy.canAttempt(
+            snapshot: snapshot, credentials: .init(studentID: "OTHER", password: "test-only"), isActive: true
+        ))
         XCTAssertTrue(CampusCardAutomaticLoginPolicy.canAttempt(
             snapshot: snapshot, credentials: credentials, isActive: true
         ))
@@ -89,39 +90,31 @@ final class CampusWebAuthenticationTests: XCTestCase {
 
     func testNavigationPolicyAllowsOnlyExpectedHTTPSHosts() throws {
         XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://one.ahu.edu.cn/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://one.ahu.edu.cn/cas/login"))
         ))
         XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "http://one.ahu.edu.cn/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "http://one.ahu.edu.cn/cas/login"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://example.com/cas/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://example.com/cas/login"))
         ))
-        XCTAssertTrue(CampusWebNavigationPolicy.isAllowed(
-            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/tologin")),
-            scope: .campusCard
+        XCTAssertFalse(CampusWebNavigationPolicy.isAllowed(
+            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/tologin"))
         ))
     }
 
     func testSuccessRoutesAreExactSchoolDestinations() throws {
         XCTAssertTrue(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home")),
-            scope: .academic
-        ))
-        XCTAssertTrue(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/user/success")),
-            scope: .campusCard
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/home"))
         ))
         XCTAssertFalse(CampusWebNavigationPolicy.isSuccess(
-            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/sso/login")),
-            scope: .academic
+            try XCTUnwrap(URL(string: "https://adwmh.ahu.edu.cn/index/user/success"))
+        ))
+        XCTAssertFalse(CampusWebNavigationPolicy.isSuccess(
+            try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/sso/login"))
         ))
     }
 
@@ -148,12 +141,66 @@ final class CampusWebAuthenticationTests: XCTestCase {
         ]))
 
         let cookies = CampusWebCookiePolicy.cookies(
-            from: [allowed, external, insecure],
-            scope: .academic
+            from: [allowed, external, insecure]
         )
 
         XCTAssertEqual(cookies.map(\.name), ["SESSION", "PLAIN"])
         XCTAssertTrue(cookies.allSatisfy { $0.secure == true })
+    }
+
+    func testLegacyStudentSessionBeatsRootOnlyOnAcademicHostRegardlessOfOrder() throws {
+        func session(_ host: String, _ path: String, _ value: String) -> CampusCookie {
+            CampusCookie(name: "SESSION", value: value, domain: host, path: path, secure: true, httpOnly: true)
+        }
+        let student = session("jw.ahu.edu.cn", "/student/", "current")
+        let root = session(".JW.AHU.EDU.CN", "/", "stale")
+        let card = session("ycard.ahu.edu.cn", "/", "wallet")
+        let graduate = session("gmis.ahu.edu.cn", "/", "graduate")
+        let separate = session("jw.ahu.edu.cn", "/another", "other")
+        let report = try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/for-std/course-table"))
+        for pair in [[root, student], [student, root]] {
+            let input = pair + [card, graduate, separate]
+            let clean = try XCTUnwrap(CampusCookieMerger.normalizedStudentCookies(input))
+            XCTAssertEqual(clean.filter { $0.matches(report) }, [student])
+            XCTAssertTrue([card, graduate, separate].allSatisfy(clean.contains))
+            XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(clean), clean)
+        }
+        XCTAssertNil(CampusCookieMerger.normalizedStudentCookies([root, card, graduate]))
+    }
+
+    func testRenewalReplacesLegacyAcademicIdentityAndKeepsUnrelatedSessions() throws {
+        func cookie(_ path: String, _ value: String) -> CampusCookie {
+            CampusCookie(name: "SESSION", value: value, domain: "jw.ahu.edu.cn", path: path, secure: true, httpOnly: true)
+        }
+        let original = [cookie("/", "old"), cookie("/student", "expired")]
+        let incoming = cookie("/student/", "new")
+        let renewed = CampusCookieMerger.merge(existing: original, incoming: [incoming])
+        XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(renewed), [incoming])
+        XCTAssertEqual(CampusCookieMerger.normalizedStudentCookies(original), [original[1]])
+    }
+
+    func testNativeSnapshotUsesActualHostsAndPathsAfterCampusCardRequests() throws {
+        let rows = [
+            #"{"raw_cookie":"SESSION=campus==; HttpOnly; Secure","path":["/",false],"domain":{"HostOnly":"ycard.ahu.edu.cn"},"expires":"SessionEnd"}"#,
+            #"{"raw_cookie":"SESSION=student; Secure; Path=/student/","path":["/student/",true],"domain":{"Suffix":"jw.ahu.edu.cn"},"expires":{"AtUtc":"2099-01-01T00:00:00Z"}}"#,
+            #"{"raw_cookie":"OTHER=stale","path":["/",false],"domain":{"HostOnly":"jw.ahu.edu.cn"},"expires":{"AtUtc":"2000-01-01T00:00:00Z"}}"#,
+            #"{"raw_cookie":"PORTAL=ok; Secure","path":["/cas",false],"domain":{"HostOnly":"one.ahu.edu.cn"},"expires":"SessionEnd"}"#
+        ]
+        let data = try JSONEncoder().encode(["cookies": rows.joined(separator: "\n") + "\n"])
+        let cookies = try RustCookieSnapshot.decode(data)
+        XCTAssertEqual(cookies.count, 3)
+        let card = try XCTUnwrap(URL(string: "https://ycard.ahu.edu.cn/bill"))
+        let academic = try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/for-std/course-table"))
+        XCTAssertEqual(cookies.filter { $0.matches(card) }.map(\.value), ["campus=="])
+        XCTAssertEqual(cookies.filter { $0.matches(academic) }.map(\.value), ["student"])
+        XCTAssertEqual(cookies.first { $0.name == "PORTAL" }?.path, "/cas")
+        XCTAssertEqual(cookies.first { $0.matches(card) }?.httpOnly, true)
+    }
+
+    func testNativeSnapshotRejectsMissingOriginInsteadOfGuessingAcademicDomain() throws {
+        let raw = #"{"raw_cookie":"SESSION=other","path":["/",false],"expires":"SessionEnd"}"#
+        XCTAssertThrowsError(try RustCookieSnapshot.decode(JSONEncoder().encode(["cookies": raw])))
+        XCTAssertEqual(try RustCookieSnapshot.decode(JSONEncoder().encode(["cookies": ""])), [])
     }
 
     func testCookieMergerReplacesOnlySameIdentity() {

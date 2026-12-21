@@ -12,6 +12,9 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
     let startPeriod: Int
     let courseID: String
     let weekIndexes: [Int]
+    let startMinute: Int?
+    let endMinute: Int?
+    let periodTimes: [Range<Int>]?
 
     var id: String {
         [courseID, name, String(weekday), String(startPeriod), location]
@@ -51,7 +54,10 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         duration: Int,
         startPeriod: Int,
         courseID: String,
-        weekIndexes: [Int]
+        weekIndexes: [Int],
+        startMinute: Int? = nil,
+        endMinute: Int? = nil,
+        periodTimes: [Range<Int>]? = nil
     ) {
         let normalizedWeeks = Array(Set(weekIndexes.filter { $0 > 0 })).sorted()
         self.weekday = weekday
@@ -65,6 +71,22 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.startPeriod = startPeriod
         self.courseID = courseID
         self.weekIndexes = normalizedWeeks
+        if let periodTimes, periodTimes.count == duration,
+           periodTimes.first?.lowerBound == startMinute, periodTimes.last?.upperBound == endMinute,
+           periodTimes.allSatisfy({ !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound < 1440 }),
+           zip(periodTimes, periodTimes.dropFirst()).allSatisfy({ $0.upperBound <= $1.lowerBound }) {
+            self.periodTimes = periodTimes
+        } else {
+            self.periodTimes = nil
+        }
+        if let startMinute, let endMinute, (0..<1440).contains(startMinute),
+           endMinute > startMinute, endMinute < 1440 {
+            self.startMinute = startMinute
+            self.endMinute = endMinute
+        } else {
+            self.startMinute = nil
+            self.endMinute = nil
+        }
     }
 
     func occurs(inWeek week: Int) -> Bool {
@@ -82,7 +104,7 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         case duration = "length"
         case startPeriod = "startTime"
         case courseID = "courseId"
-        case weekIndexes
+        case weekIndexes, startMinute, endMinute, periodTimes
     }
 
     init(from decoder: any Decoder) throws {
@@ -98,7 +120,10 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
             duration: container.lossyInt(forKey: .duration),
             startPeriod: container.lossyInt(forKey: .startPeriod),
             courseID: container.string(forKey: .courseID),
-            weekIndexes: (try? container.decode([Int].self, forKey: .weekIndexes)) ?? []
+            weekIndexes: (try? container.decode([Int].self, forKey: .weekIndexes)) ?? [],
+            startMinute: try? container.decode(Int.self, forKey: .startMinute),
+            endMinute: try? container.decode(Int.self, forKey: .endMinute),
+            periodTimes: try? container.decode([Range<Int>].self, forKey: .periodTimes)
         )
     }
 }

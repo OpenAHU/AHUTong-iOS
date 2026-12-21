@@ -3,12 +3,27 @@ import Foundation
 struct User: Codable, Equatable, Hashable, Identifiable, Sendable {
     let name: String
     let studentID: String
+    let isPostgraduate: Bool
+
+    init(name: String, studentID: String, isPostgraduate: Bool = false) {
+        self.name = name
+        self.studentID = studentID
+        self.isPostgraduate = isPostgraduate
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(name: try values.decode(String.self, forKey: .name),
+                  studentID: try values.decode(String.self, forKey: .studentID),
+                  isPostgraduate: try values.decodeIfPresent(Bool.self, forKey: .isPostgraduate) ?? false)
+    }
 
     var id: String { studentID }
 
     enum CodingKeys: String, CodingKey {
         case name
         case studentID = "xh"
+        case isPostgraduate
     }
 
     func academicYears(asOf date: Date, calendar: Calendar) -> [String] {

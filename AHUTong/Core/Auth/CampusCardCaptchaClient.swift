@@ -28,12 +28,12 @@ struct CampusCardCaptchaClient: Sendable {
 
     private let session: URLSession
 
-    init(session: URLSession = Self.makeSession()) {
+    init(session: URLSession = CampusCardLoginClient.schoolSession) {
         self.session = session
     }
 
     func fetch(cookies: [CampusCookie]) async throws -> CampusCardCaptchaImage {
-        let schoolCookies = cookies.filter { $0.matches(Self.endpoint) && !$0.value.isEmpty }
+        var jar = CampusCookieJar.campusCard(cookies)
 
         var request = URLRequest(url: Self.endpoint, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.httpMethod = "GET"
@@ -41,12 +41,7 @@ struct CampusCardCaptchaClient: Sendable {
         request.timeoutInterval = 10
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        if !schoolCookies.isEmpty {
-            request.setValue(
-                schoolCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; "),
-                forHTTPHeaderField: "Cookie"
-            )
-        }
+        jar.attach(to: &request)
 
         let data: Data
         let response: URLResponse
@@ -60,9 +55,7 @@ struct CampusCardCaptchaClient: Sendable {
             throw CampusCardCaptchaFetchError.network
         }
         guard let response = response as? HTTPURLResponse,
-              response.url?.scheme == "https",
-              response.url?.host?.lowercased() == "adwmh.ahu.edu.cn",
-              response.url?.path == "/remind/authcode" else {
+              response.url == Self.endpoint else {
             throw CampusCardCaptchaFetchError.redirected
         }
         guard response.statusCode == 200 else {
@@ -75,20 +68,11 @@ struct CampusCardCaptchaClient: Sendable {
             throw CampusCardCaptchaFetchError.invalidImage
         }
 
-        let fields = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
-            guard let name = item.key as? String else { return }
-            result[name] = String(describing: item.value)
-        }
-        let received = HTTPCookie.cookies(withResponseHeaderFields: fields, for: Self.endpoint)
-        let accepted = CampusWebCookiePolicy.cookies(from: received, scope: .campusCard)
-        let merged = CampusCookieMerger.merge(existing: schoolCookies, incoming: accepted)
-        guard !merged.filter({ $0.matches(Self.endpoint) && !$0.value.isEmpty }).isEmpty else {
+        jar.receive(response, for: Self.endpoint)
+        guard jar.values.contains(where: { $0.matches(CampusCardLoginClient.endpoint) && !$0.value.isEmpty }) else {
             throw CampusCardCaptchaFetchError.missingSchoolSession
         }
-        return CampusCardCaptchaImage(
-            data: data,
-            cookies: merged
-        )
+        return CampusCardCaptchaImage(data: data, cookies: jar.values)
     }
 
     private static func isSupportedImage(_ data: Data) -> Bool {
@@ -101,29 +85,5 @@ struct CampusCardCaptchaClient: Sendable {
         return bytes.count >= 12
             && bytes.starts(with: Array("RIFF".utf8))
             && Array(bytes[8..<12]) == Array("WEBP".utf8)
-    }
-
-    private static func makeSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCache = nil
-        return URLSession(
-            configuration: configuration,
-            delegate: CampusCaptchaRedirectBlocker(),
-            delegateQueue: nil
-        )
-    }
-}
-
-private final class CampusCaptchaRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }

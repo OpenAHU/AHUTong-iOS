@@ -45,6 +45,7 @@ struct HomeCourseSummary: Equatable {
     }
 
     static func range(for course: Course) -> ClosedRange<Int> {
+        if let start = course.startMinute, let end = course.endMinute { return start...end }
         let start = timetable[course.startPeriod]?.lowerBound ?? 0
         let end = timetable[course.endPeriod]?.upperBound ?? start
         return start...end
@@ -54,7 +55,7 @@ struct HomeCourseSummary: Equatable {
         1: 480...525, 2: 530...575, 3: 590...635, 4: 640...685,
         5: 690...735, 6: 840...885, 7: 890...935, 8: 950...995,
         9: 1_000...1_045, 10: 1_050...1_095, 11: 1_140...1_185,
-        12: 1_190...1_235, 13: 1_240...1_285
+        12: 1_190...1_235, 13: 1_240...1_285, 14: 1_290...1_335
     ]
 
     private static func durationText(_ minutes: Int) -> String {
@@ -114,6 +115,7 @@ struct HomeDayHeader<Weather: View>: View {
                 }
                 weather
             }
+            .frame(minHeight: 44)
             .padding(.leading, 32)
             .padding(.trailing, 16)
             .padding(.top, 8)
@@ -249,33 +251,32 @@ struct HomeWeatherCard: View {
     let configuration: WeatherHomeConfiguration
 
     var body: some View {
-        AndroidCard(radius: 20, background: AndroidParityPalette.primaryContainer(colorScheme)) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if configuration.showLocation {
-                        Text(weather.locationName).font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .bottom, spacing: 8) {
-                        if configuration.showTemperature {
-                            Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--")
-                                .font(.system(size: 32, weight: .light))
-                                .nativeNumericTransition(value: weather.temperature)
-                        }
-                        if configuration.showCondition {
-                            Text(weather.weather ?? "").font(.body)
-                        }
-                    }
-                    Text(HomeWeatherPresentation.detail(
-                        weather: weather,
-                        showsAirQuality: configuration.showAirQuality
-                    ))
-                        .font(.caption2).foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if configuration.showLocation {
+                    Text(weather.locationName).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundStyle(.orange)
+                HStack(alignment: .bottom, spacing: 8) {
+                    if configuration.showTemperature {
+                        Text(weather.temperature.map { "\(Int($0.rounded()))°" } ?? "--")
+                            .font(.system(size: 32, weight: .light))
+                            .nativeNumericTransition(value: weather.temperature)
+                    }
+                    if configuration.showCondition {
+                        Text(weather.weather ?? "").font(.body)
+                    }
+                }
+                Text(HomeWeatherPresentation.detail(
+                    weather: weather,
+                    showsAirQuality: configuration.showAirQuality
+                ))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .padding(16)
+            Spacer()
+            Image(systemName: "cloud.sun.fill").font(.system(size: 34)).foregroundStyle(.orange)
         }
+        .padding(16)
+        .componentSurface(20, fill: AndroidParityPalette.primaryContainer(colorScheme))
         .padding(.horizontal, 16)
     }
 }

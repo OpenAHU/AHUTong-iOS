@@ -16,6 +16,11 @@ final class AttendanceViewModel: ObservableObject {
     @Published private(set) var retryAt: Date?
     init(remote: any AttendanceRemote) { self.remote = remote }
 
+    func appeals(for record: AttendanceRecord, demo: Bool) async throws -> [AttendanceAppeal] {
+        if demo { return record.canAppeal ? [.example] : [] }
+        return try await remote.appealHistory(for: record)
+    }
+
     func recover(status: Int) async {
         guard let failedPage, !isLoading, activeStatus == status else { return }
         await load(status: status, refresh: failedPage == 1, demo: false, automatic: true)
@@ -77,6 +82,13 @@ final class AttendanceViewModel: ObservableObject {
 struct AttendanceView: View {
     @StateObject private var model: AttendanceViewModel
     @State private var status = 0
+    private var demo = AppRuntime.isDemoSession
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+    init(sample: GraduateSample) {
+        demo = false
+        _model = StateObject(wrappedValue: AttendanceViewModel(remote: sample))
+    }
+    #endif
     init(appModel: AppModel) {
         _model = StateObject(wrappedValue: AttendanceViewModel(remote: OfficialAttendanceRemote(api: appModel.campusAPI)))
     }
@@ -91,7 +103,7 @@ struct AttendanceView: View {
             Section {
                 ForEach(Array(model.records.enumerated()), id: \.offset) { _, record in
                     NavigationLink {
-                        AttendanceDetailView(record: record)
+                        AttendanceDetailView(record: record) { try await model.appeals(for: record, demo: demo) }
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .firstTextBaseline) {
@@ -128,7 +140,7 @@ struct AttendanceView: View {
             }
         }
     }
-    private func load(refresh: Bool) async { await model.load(status: status, refresh: refresh, demo: AppRuntime.isDemoSession) }
+    private func load(refresh: Bool) async { await model.load(status: status, refresh: refresh, demo: demo) }
     private func statusColor(_ value: Int) -> Color {
         switch value { case 1: .green; case 2: .orange; case 3: .red; default: .secondary }
     }
@@ -136,6 +148,7 @@ struct AttendanceView: View {
 
 private struct AttendanceDetailView: View {
     let record: AttendanceRecord
+    let history: () async throws -> [AttendanceAppeal]
     var body: some View {
         ComponentForm {
             Section {
@@ -148,6 +161,8 @@ private struct AttendanceDetailView: View {
                 if !record.teacher.isEmpty { LabeledContent("教师", value: record.teacher) }
                 LabeledContent("打卡时间", value: record.punchTime.isEmpty ? "未记录" : record.punchTime)
                 if !record.courseCode.isEmpty { LabeledContent("课程代码", value: record.courseCode) }
+                NavigationLink("申诉记录") { AppealHistoryView(query: history) }
+                    .accessibilityIdentifier("attendance.history")
             } footer: {
                 if record.canAppeal { Text("记录如有异议，请在校方教务考勤中申诉。") }
             }

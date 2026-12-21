@@ -5,7 +5,8 @@ import XCTest
 
 final class ScheduleWidgetLayoutTests: XCTestCase {
     private func course(_ id: String, day: Int, start: Int, end: Int) -> ScheduleWidgetCourse {
-        .init(id: id, weekday: day, startPeriod: start, endPeriod: end, name: ["高等数学", "大学英语", "程序设计", "计算机网络", "线性代数"][max(0, day - 1) % 5], location: "博学南楼A301", weekIndexes: [7])
+        .init(id: id, weekday: day, startPeriod: start, endPeriod: end, name: ["高等数学", "大学英语", "程序设计", "计算机网络", "线性代数", "大学物理", "体育"][max(0, day + start - 2) % 7],
+              location: start == 1 ? "博学南楼A301" : start == 7 ? "笃行北楼B203" : "文典阁205", weekIndexes: [7])
     }
     func testWeeklyLayoutPreservesWeekendAndOverlappingCourses() {
         let courses = [course("a", day: 6, start: 1, end: 2), course("b", day: 6, start: 2, end: 3), course("c", day: 6, start: 5, end: 6), course("d", day: 7, start: 11, end: 13)]
@@ -23,6 +24,49 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         XCTAssertEqual(agenda.map(\.day), [2])
         XCTAssertEqual(agenda[0].courses.map(\.id), ["next"])
     }
+    func testAgendaFollowsCustomBellTimesAndRetainsLateClasses() throws {
+        let calendar = ScheduleCalendar.campus
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 19, hour: 21, minute: 59)))
+        var record = course("late", day: 1, start: 13, end: 14)
+        record.startMinute = 20 * 60 + 40
+        record.endMinute = 22 * 60 + 30
+        let snapshot = ScheduleWidgetSnapshot(status: .ready, currentWeek: 7, updatedAt: now, courses: [record], allCourses: [record])
+        let end = now.addingTimeInterval(31 * 60)
+        XCTAssertEqual(ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 1).first?.courses, [record])
+        XCTAssertTrue(ScheduleWidgetTimeline.dates(source: snapshot, now: now).contains(end))
+        XCTAssertTrue(ScheduleWidgetAgenda.make(snapshot: snapshot, date: end, limit: 1).isEmpty)
+    }
+
+    func testTimelineChangesWeekOnMondayAndIncludesNextWeekCourses() throws {
+        let calendar = ScheduleCalendar.campus
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 22)))
+        let monday = now.addingTimeInterval(2 * 3600)
+        let snapshot = ScheduleWidgetSnapshot(status: .empty, currentWeek: 6, updatedAt: now, courses: [],
+                                              allCourses: [course("morning", day: 1, start: 1, end: 2)])
+        let dates = ScheduleWidgetTimeline.dates(source: snapshot, now: now)
+        XCTAssertTrue(dates.contains(monday))
+        XCTAssertTrue(dates.contains(monday.addingTimeInterval(8 * 3600)))
+        XCTAssertEqual(dates, Set(dates).sorted())
+    }
+
+    func testWidgetThemePropagatesWithoutOverwritingTimetable() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let theme = WidgetTheme(tint: AndroidThemeColor.irisPurple, appearance: "dark")
+        XCTAssertFalse(try theme.publish(in: nil))
+        XCTAssertTrue(try theme.publish(in: folder))
+        XCTAssertEqual(WidgetTheme.read(in: folder), theme)
+        XCTAssertFalse(try theme.publish(in: folder))
+        XCTAssertTrue(WidgetTheme.read(in: folder).isDark(system: .light))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["widget-theme.json"])
+    }
+
+    @MainActor
+    func testCampusCardActionUsesExistingAuthenticatedShortcut() {
+        XCTAssertEqual(ShortcutDestination(url: ScheduleWidgetContent.campusCardURL), .paymentCode)
+    }
+
     @MainActor
     func testRenderLightAndDarkScheduleAtWidgetSizes() throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-19T00:00:00Z"))
@@ -33,8 +77,8 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         for dark in [false, true] {
             for family in [WidgetFamily.systemSmall, .systemMedium, .systemLarge] {
                 let size = CGSize(width: family == .systemSmall ? 170 : 354, height: family == .systemLarge ? 370 : 170)
-                let content = ScheduleWidgetContent(date: now, snapshot: snapshot, family: family, dark: dark, manual: false)
-                    .padding(14).background(dark ? Color(red: 0.065, green: 0.09, blue: 0.14) : Color(red: 0.96, green: 0.97, blue: 0.99))
+                let content = ScheduleWidgetContent(date: now, snapshot: snapshot, family: family, dark: dark, manual: dark, tint: dark ? AndroidThemeColor.irisPurple : AndroidThemeColor.defaultValue)
+                    .padding(14).background(dark ? Color(white: 0.08) : Color(red: 0.975, green: 0.97, blue: 0.992))
                     .frame(width: size.width, height: size.height)
                     .environment(\.colorScheme, dark ? .dark : .light)
                 let renderer = ImageRenderer(content: content)

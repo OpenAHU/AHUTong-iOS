@@ -37,7 +37,7 @@ enum DiagnosticLogExport {
     static func encrypt(_ text: String, publicDER: Data) throws -> Data {
         // Android exports use a SubjectPublicKeyInfo public key; Security takes
         // the contained PKCS#1 RSA key. Never ship or request the private key.
-        let keyData = try rsaKey(in: publicDER)
+        let keyData = try RSAPublicKey.rawKey(in: publicDER)
         let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]
         guard let publicKey = SecKeyCreateWithData(keyData as CFData, attributes as CFDictionary, nil) else { throw DiagnosticFeedbackError.encryption }
         let key = SymmetricKey(size: .bits256)
@@ -70,8 +70,10 @@ enum DiagnosticLogExport {
         try encrypted.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
+}
 
-    private static func rsaKey(in data: Data) throws -> Data {
+enum RSAPublicKey {
+    static func rawKey(in data: Data) throws -> Data {
         var index = 0
         func value(_ tag: UInt8) throws -> Data {
             guard index + 2 <= data.count, data[index] == tag else { throw DiagnosticFeedbackError.encryption }

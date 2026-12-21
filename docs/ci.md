@@ -12,7 +12,7 @@ python3 -m unittest discover -s scripts/tests -v
 xcodegen generate --spec project.yml
 ```
 
-Swift 单元测试方法上限为 600。UI、Python 和 Rust 测试单独统计。新增 UI 测试后检查 `.github/ci-test-shards.json`，每个测试只能分到一组。下面的命令可查看一组测试的实际选择器。
+Swift 单元测试方法上限为 800。UI、Python 和 Rust 测试单独统计。新增 UI 测试后检查 `.github/ci-test-shards.json`，每个测试只能分到一组。下面的命令可查看一组测试的实际选择器。
 
 ```bash
 python3 scripts/ci-test-shards.py options ui-settings

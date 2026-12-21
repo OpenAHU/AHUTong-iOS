@@ -2,6 +2,10 @@ import UIKit
 
 @MainActor
 enum CampusForegroundReadiness {
+    static func waitForActiveApp() async throws -> Bool {
+        try await wait(isReady: { UIApplication.shared.applicationState == .active })
+    }
+
     /// Shortcut launches can reach the model before the scene has a key window.
     /// Wait briefly for that transition; never keep a background login alive.
     static func wait(

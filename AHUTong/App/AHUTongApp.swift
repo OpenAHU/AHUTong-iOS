@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct AHUTongApp: App {
+    @UIApplicationDelegateAdaptor(CampusNotificationDelegate.self) private var notifications
+
     #if DEBUG
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivityFixtureStatus = ""

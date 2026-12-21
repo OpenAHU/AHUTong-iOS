@@ -2,6 +2,24 @@ import XCTest
 @testable import AHUTong
 
 final class RefreshAnimationTests: XCTestCase {
+    @MainActor
+    func testRetryAndToolbarShareOneRequestAndFinishingAnimation() async throws {
+        let refresh = ToolbarRefresh()
+        var calls = 0
+        refresh.start(disabled: true) { XCTFail("Disabled refresh") }
+        XCTAssertNil(refresh.animation)
+        let finished = expectation(description: "refresh")
+        refresh.start(disabled: false) { calls += 1; finished.fulfill() }
+        let started = try XCTUnwrap(refresh.animation?.start)
+        refresh.start(disabled: false) { calls += 1 }
+        XCTAssertTrue(refresh.isRunning)
+        await fulfillment(of: [finished], timeout: 1)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(refresh.animation?.start, started)
+        XCTAssertNotNil(refresh.animation?.completion)
+        XCTAssertFalse(refresh.isRunning)
+    }
+
     func testImmediateResponseFillsHoldsAndFades() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let animation = RefreshAnimation(start: start, completion: start)

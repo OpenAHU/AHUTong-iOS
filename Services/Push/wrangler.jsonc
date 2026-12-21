@@ -1,0 +1,45 @@
+{
+  "name": "ahutong-push-test",
+  "main": "src/index.mjs",
+  "compatibility_date": "2025-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "vars": {
+    "PUSH_MODE": "off",
+    "NOTICE_SOURCES": ""
+  },
+  "triggers": {
+    "crons": [
+      "* * * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ahutong-push-test",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "SUBSCRIPTIONS_LIMIT",
+      "namespace_id": "574031",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    },
+    {
+      "name": "WEBHOOK_LIMIT",
+      "namespace_id": "574032",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    }
+  ]
+}

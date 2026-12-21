@@ -6,7 +6,12 @@ extension EnvironmentValues {
 
 extension View {
     func componentSurface(_ radius: CGFloat, fill: Color, tint: Color? = nil, border: Bool = false) -> some View {
-        modifier(ComponentSurface(radius: radius, fill: fill, tint: tint, border: border))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return modifier(ComponentSurface(shape: shape, fill: fill, tint: tint, border: border))
+    }
+
+    func componentCapsule(fill: some ShapeStyle) -> some View {
+        modifier(ComponentSurface(shape: Capsule(), fill: fill, tint: nil, border: false))
     }
 
     // A partial-height sheet already provides its own system glass surface.
@@ -20,15 +25,14 @@ extension View {
     }
 }
 
-private struct ComponentSurface: ViewModifier {
+private struct ComponentSurface<Surface: InsettableShape, Fill: ShapeStyle>: ViewModifier {
     @Environment(\.componentGlass) private var enabled
-    let radius: CGFloat
-    let fill: Color
+    let shape: Surface
+    let fill: Fill
     let tint: Color?
     let border: Bool
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(iOS 26, *), enabled {
             content.environment(\.componentGlass, false)
                 .glassEffect(.regular.tint(tint), in: shape)
@@ -77,6 +81,22 @@ private struct ComponentRowBackground: View {
         } else {
             Color(uiColor: .secondarySystemGroupedBackground)
         }
+    }
+}
+
+struct CenteredLoadingRow: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ProgressView()
+            Text(title).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
     }
 }
 

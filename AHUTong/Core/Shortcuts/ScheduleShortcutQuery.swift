@@ -137,7 +137,13 @@ struct ScheduleShortcutResult: Equatable, Sendable {
         let lines = courses.map { course in
             let location = course.location.trimmingCharacters(in: .whitespacesAndNewlines)
             let periods = course.startPeriod == course.endPeriod ? "\(course.startPeriod)" : "\(course.startPeriod)–\(course.endPeriod)"
-            return "\(periods)节 \(course.name) \(location.isEmpty ? "地点待公布" : location)"
+            let time: String
+            if let start = course.startMinute, let end = course.endMinute {
+                time = String(format: " %02d:%02d–%02d:%02d", start / 60, start % 60, end / 60, end % 60)
+            } else {
+                time = ""
+            }
+            return "\(periods)节\(time) \(course.name) \(location.isEmpty ? "地点待公布" : location)"
         }
         return Self(
             status: .courses,

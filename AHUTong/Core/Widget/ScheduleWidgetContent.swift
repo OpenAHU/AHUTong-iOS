@@ -1,6 +1,38 @@
 import SwiftUI
 import WidgetKit
 
+extension ScheduleWidgetCourse {
+    func start(on date: Date) -> Date? {
+        guard let startMinute else { return ScheduleCalendar.startTime(period: startPeriod, on: date) }
+        return ScheduleCalendar.campus.date(bySettingHour: startMinute / 60, minute: startMinute % 60, second: 0, of: date)
+    }
+
+    func end(on date: Date) -> Date? {
+        guard let endMinute else { return ScheduleCalendar.endTime(period: endPeriod, on: date) }
+        return ScheduleCalendar.campus.date(bySettingHour: endMinute / 60, minute: endMinute % 60, second: 0, of: date)
+    }
+}
+
+enum ScheduleWidgetTimeline {
+    // Update on the actual school bell, including custom GMIS class times.
+    static func dates(source: ScheduleWidgetSnapshot, now: Date) -> [Date] {
+        let calendar = ScheduleCalendar.campus
+        let today = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? now.addingTimeInterval(86400)
+        let limit = now.addingTimeInterval(86400)
+        var changes: Set<Date> = [now, tomorrow, limit]
+        for day in [today, tomorrow] {
+            let weekday = (calendar.component(.weekday, from: day) + 5) % 7 + 1
+            for course in source.resolved(at: day).courses where course.weekday == weekday {
+                for time in [course.start(on: day), course.end(on: day)].compactMap({ $0 }) where time > now && time < limit {
+                    changes.insert(time)
+                }
+            }
+        }
+        return changes.sorted()
+    }
+}
+
 struct ScheduleWidgetAgenda: Sendable {
     let day: Int
     let courses: [ScheduleWidgetCourse]
@@ -9,7 +41,7 @@ struct ScheduleWidgetAgenda: Sendable {
         let days = Array(today...7)
         return days.map { day in
             Self(day: day, courses: snapshot.courses.filter { course in
-                course.weekday == day && (day != today || (ScheduleCalendar.endTime(period: course.endPeriod, on: date) ?? date) > date)
+                course.weekday == day && (day != today || course.end(on: date).map { $0 > date } ?? true)
             }.sorted { $0.startPeriod < $1.startPeriod })
         }.filter { !$0.courses.isEmpty }.prefix(limit).map { $0 }
     }
@@ -38,27 +70,61 @@ struct ScheduleWidgetContent: View {
     let family: WidgetFamily
     let dark: Bool
     let manual: Bool
-    private var background: Color { dark ? Color(red: 0.065, green: 0.09, blue: 0.14) : Color(red: 0.96, green: 0.97, blue: 0.99) }
-    private var ink: Color { dark ? Color(red: 0.94, green: 0.96, blue: 1) : Color(red: 0.07, green: 0.12, blue: 0.21) }
-    private var secondary: Color { dark ? Color(red: 0.73, green: 0.79, blue: 0.88) : Color(red: 0.29, green: 0.35, blue: 0.45) }
-    private var card: Color { dark ? Color(red: 0.14, green: 0.23, blue: 0.37) : Color(red: 0.84, green: 0.90, blue: 0.99) }
+    var tint = AndroidThemeColor.defaultValue
+    private var background: Color { dark ? Color(white: 0.08) : Color(red: 0.975, green: 0.97, blue: 0.992) }
+    private var ink: Color { dark ? .white : Color(white: 0.10) }
+    private var secondary: Color { ink.opacity(dark ? 0.76 : 0.69) }
+    private var theme: Color { AndroidThemeColor.color(for: tint) }
+    private var accent: Color {
+        let rgb = AndroidThemeColor.rgbComponents(for: tint)
+        let brightness = 0.2126 * rgb.red + 0.7152 * rgb.green + 0.0722 * rgb.blue
+        let weight = dark ? min(0.76, 0.35 / max(0.01, 1 - brightness)) : min(0.9, 0.39 / max(0.01, brightness))
+        let base = dark ? 1 - weight : 0
+        return Color(red: base + weight * rgb.red, green: base + weight * rgb.green, blue: base + weight * rgb.blue)
+    }
+
+    static let campusCardURL = URL(string: "ahutong://payment-code")!
+    private var today: Int { (ScheduleCalendar.campus.component(.weekday, from: date) + 5) % 7 + 1 }
+    private var large: Bool { family == .systemLarge || family == .systemExtraLarge }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(family == .systemLarge ? "本周课表" : "接下来").font(.system(.headline, design: .rounded))
-                Spacer(minLength: 2)
-                if snapshot.status == .ready || snapshot.status == .empty {
-                    Text("第\(snapshot.currentWeek)周").font(.caption).foregroundStyle(secondary)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                if manual && family != .systemSmall {
+                    Image(systemName: "person.2.fill").font(.caption2).foregroundStyle(accent)
+                        .accessibilityLabel("分享课表")
                 }
+                if snapshot.status == .ready || snapshot.status == .empty {
+                    Text("第\(snapshot.currentWeek)周")
+                        .font(.system(.subheadline, design: .rounded, weight: .bold)).monospacedDigit()
+                } else {
+                    Text("课表").font(.subheadline.bold())
+                }
+                Spacer(minLength: 1)
+                #if !LOCAL_SCHEDULE
+                Link(destination: Self.campusCardURL) {
+                    HStack(spacing: 4) {
+                        if family != .systemSmall { Image(systemName: "creditcard.fill") }
+                        Text("校园卡")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, family == .systemSmall ? 7 : 9)
+                    .frame(minHeight: 26)
+                    .background(theme.opacity(dark ? 0.24 : 0.13), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .layoutPriority(1)
+                .accessibilityHint("打开安大通校园卡付款码")
+                #endif
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             if snapshot.status == .ready {
-                if family == .systemLarge { weeklyGrid } else { agenda }
+                if large { weeklyGrid } else { agenda }
             } else { status }
-            if family != .systemSmall, snapshot.status == .ready || snapshot.status == .empty {
-                Text(manual ? "手动导入" : "同步 \(snapshot.updatedAt.formatted(.dateTime.month().day().hour().minute()))")
-                    .font(.system(size: 9)).foregroundStyle(secondary)
-            }
         }
         .foregroundStyle(ink)
         .containerBackground(background, for: .widget)
@@ -69,39 +135,74 @@ struct ScheduleWidgetContent: View {
         #endif
     }
 
+    private func title(_ day: Int) -> String {
+        if day == today { return "今天" }
+        if day == today + 1 { return "明天" }
+        return "周" + weekday(day)
+    }
+
     private var agenda: some View {
         let days = ScheduleWidgetAgenda.make(snapshot: snapshot, date: date, limit: family == .systemSmall ? 1 : 2)
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .top, spacing: 10) {
             ForEach(days, id: \.day) { item in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("周\(weekday(item.day))").font(.caption.bold()).foregroundStyle(secondary)
-                    ForEach(item.courses.prefix(2)) { course in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(course.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                            Text("\(course.startPeriod)–\(course.endPeriod)节 · \(ScheduleTextFormatter.shortLocation(course.location))")
-                                .font(.system(size: 10)).lineLimit(1).foregroundStyle(secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(title(item.day)).foregroundStyle(item.day == today ? accent : secondary)
+                        if item.courses.count > 2 {
+                            Text("共\(item.courses.count)门").foregroundStyle(secondary)
                         }
+                    }.font(.caption2.bold()).lineLimit(1)
+                    ForEach(item.courses.prefix(2)) { course in
+                        let start = course.start(on: date)
+                        let current = item.day == today && (start ?? .distantFuture) <= date && course.end(on: date) != nil
+                        HStack(spacing: 6) {
+                            Capsule().fill(theme.opacity(current ? 1 : 0.48)).frame(width: 3)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(course.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                                HStack(spacing: 4) {
+                                    if current {
+                                        Text("上课中").foregroundStyle(accent)
+                                    } else if let start {
+                                        let time = ScheduleCalendar.campus.dateComponents([.hour, .minute], from: start)
+                                        Text(String(format: "%02d:%02d", time.hour ?? 0, time.minute ?? 0)).monospacedDigit()
+                                    } else {
+                                        Text("第\(course.startPeriod)节")
+                                    }
+                                    Text(ScheduleTextFormatter.shortLocation(course.location)).truncationMode(.head)
+                                }.lineLimit(1).font(.system(size: 11)).foregroundStyle(secondary).minimumScaleFactor(0.85)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityElement(children: .combine)
                     }
-                    if item.courses.count > 2 { Text("另\(item.courses.count - 2)门，点按查看").font(.system(size: 9)).foregroundStyle(secondary) }
                     Spacer(minLength: 0)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if days.isEmpty { Text("今天课程已结束，点按查看本周课表").font(.caption).foregroundStyle(secondary) }
+            if days.isEmpty {
+                Label("本周课程已结束", systemImage: "checkmark.circle")
+                    .font(.subheadline).foregroundStyle(secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var weeklyGrid: some View {
         let days = snapshot.courses.contains { $0.weekday > 5 } ? 1...7 : 1...5
-        let periods = max(10, min(13, snapshot.courses.map(\.endPeriod).max() ?? 10))
+        let periods = max(10, min(20, snapshot.courses.map(\.endPeriod).max() ?? 10))
         return VStack(spacing: 3) {
             HStack(spacing: 3) {
                 Color.clear.frame(width: 13, height: 13)
-                ForEach(days, id: \.self) { day in Text(weekday(day)).font(.system(size: 10, weight: .semibold)).frame(maxWidth: .infinity).foregroundStyle(secondary) }
+                ForEach(days, id: \.self) { day in
+                    Text(weekday(day)).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity).padding(.vertical, 2)
+                        .foregroundStyle(day == today ? accent : secondary)
+                        .background(accent.opacity(day == today ? 0.12 : 0), in: Capsule())
+                }
             }
             GeometryReader { proxy in
-                let row = proxy.size.height / CGFloat(periods)
+                let row = max(0, proxy.size.height / CGFloat(periods))
                 HStack(alignment: .top, spacing: 3) {
                     VStack(spacing: 0) {
                         ForEach(1...periods, id: \.self) { period in
@@ -112,24 +213,26 @@ struct ScheduleWidgetContent: View {
                         ZStack(alignment: .top) {
                             VStack(spacing: 0) {
                                 ForEach(1...periods, id: \.self) { _ in
-                                    Rectangle().fill(secondary.opacity(0.07)).frame(height: max(0, row - 1)).padding(.bottom, 1)
+                                    Rectangle().fill(day == today ? accent.opacity(0.08) : secondary.opacity(0.045)).frame(height: max(0, row - 1)).padding(.bottom, 1)
                                 }
                             }
                             ForEach(ScheduleWidgetBlock.make(courses: snapshot.courses, day: day)) { block in
+                                let height = CGFloat(block.end - block.start + 1) * row
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(block.courses.map(\.name).joined(separator: " / "))
-                                        .font(.system(size: 10, weight: .semibold)).lineLimit(block.end > block.start ? 2 : 1)
+                                        .font(.system(size: 10, weight: .semibold)).lineLimit(height >= 44 ? 2 : 1)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    if block.end > block.start {
+                                    if height >= 31 {
                                         Text(block.courses.count > 1 ? "\(block.courses.count)门重叠" : ScheduleTextFormatter.shortLocation(block.courses[0].location))
-                                            .font(.system(size: 9)).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.head).foregroundStyle(secondary)
+                                            .font(.system(size: 9, design: .rounded)).lineLimit(1)
+                                            .allowsTightening(true).minimumScaleFactor(0.70).truncationMode(.head).foregroundStyle(secondary)
                                     }
                                     Spacer(minLength: 0)
                                 }
-                                .padding(3)
+                                .padding(.horizontal, 2).padding(.vertical, height < 22 ? 0 : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(0, CGFloat(block.end - block.start + 1) * row - 2), alignment: .top)
-                                .background(card, in: RoundedRectangle(cornerRadius: 4))
+                                .background(theme.opacity(day == today ? 0.29 : 0.14), in: RoundedRectangle(cornerRadius: 5))
                                 .clipped()
                                 .offset(y: CGFloat(block.start - 1) * row)
                                 .accessibilityLabel(Text(blockLabel(block, day: day)))
@@ -156,8 +259,13 @@ struct ScheduleWidgetContent: View {
         #else
         case .expired: manual ? "请重新导入本学期的课表" : "请打开安大通，更新本学期的课表"
         #endif
-        case .sharingUnavailable: "无法自动同步。可在安大通「小工具」里复制课表码。"
-        case .invalidImport: "课表码无效，请重新复制完整的课表码。"
+        #if LOCAL_SCHEDULE
+        case .sharingUnavailable: "请打开安大通检查课表同步。"
+        #else
+        case .sharingUnavailable: "请到「课表设置 → 共享课表」生成分享码。"
+        #endif
+        case .invalidImport: "分享码无效或已过期，请重新导入。"
+        case .importUnavailable: "分享课表暂时无法载入，稍后重试。"
         }
         return VStack(spacing: 8) {
             Image(systemName: snapshot.status == .empty ? "calendar.badge.checkmark" : "calendar.badge.exclamationmark").font(.title2)

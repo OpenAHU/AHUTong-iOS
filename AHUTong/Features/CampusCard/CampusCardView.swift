@@ -30,7 +30,7 @@ final class CampusCardViewModel: ObservableObject {
     private let api: any CampusCoreAPI
     private let cacheKey: String
     private var updatedKey: String { cacheKey + ".updatedAt" }
-    private let defaults: UserDefaults
+    private let defaults: UserDefaults?
     private let now: @Sendable () -> Date
     // The API does not supply an expiry time. Reuse a prefetched code only briefly.
     private static let maximumQRCodeAge: TimeInterval = 15
@@ -48,7 +48,7 @@ final class CampusCardViewModel: ObservableObject {
     private var lastBalanceAttempt: Date?
 
     init(
-        api: any CampusCoreAPI, userID: String, defaults: UserDefaults = .standard,
+        api: any CampusCoreAPI, userID: String, defaults: UserDefaults? = .standard,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.api = api
@@ -83,15 +83,15 @@ final class CampusCardViewModel: ObservableObject {
             if case .failed = balanceState { return "余额暂不可用" }
             return nil
         }
-        guard let date = defaults.object(forKey: updatedKey) as? Date else { return "缓存金额" }
+        guard let date = defaults?.object(forKey: updatedKey) as? Date else { return "缓存金额" }
         let today = Calendar.current.isDate(date, inSameDayAs: now())
         let format = today ? Date.FormatStyle().hour().minute() : Date.FormatStyle().month().day().hour().minute()
         return "\(date.formatted(format)) 更新"
     }
 
     private func recordBalance(_ value: Double) {
-        defaults.set(value, forKey: cacheKey)
-        defaults.set(now(), forKey: updatedKey)
+        defaults?.set(value, forKey: cacheKey)
+        defaults?.set(now(), forKey: updatedKey)
         balanceState = .loaded(value)
     }
 
@@ -284,7 +284,7 @@ final class CampusCardViewModel: ObservableObject {
     }
 
     private var cachedBalance: Double? {
-        defaults.object(forKey: cacheKey) == nil ? nil : defaults.double(forKey: cacheKey)
+        defaults?.object(forKey: cacheKey) == nil ? nil : defaults?.double(forKey: cacheKey)
     }
 }
 
@@ -295,25 +295,28 @@ struct CampusCardPanel: View {
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var model: CampusCardViewModel
     @State private var showsQRCode = false
+    @State private var panelVisible = false
+    @State private var presentedRequest: UUID?
     @Binding private var showsFullQRCode: Bool
-    @State private var previousBrightness: CGFloat?
     @State private var expandedHeight: CGFloat = 280
     private let demo: Bool
+    private let preview: Bool
     private let paymentCodeRequestID: UUID?
     private let onFullQRCodeDismiss: () -> Void
     private let onRecharge: () -> Void
 
     init(
-        api: any CampusCoreAPI, userID: String, demo: Bool,
+        api: any CampusCoreAPI, userID: String, demo: Bool, preview: Bool = false,
         paymentCodeRequestID: UUID? = nil, showsFullQRCode: Binding<Bool>,
         onFullQRCodeDismiss: @escaping () -> Void, onRecharge: @escaping () -> Void
     ) {
         self.demo = demo
+        self.preview = preview
         self.paymentCodeRequestID = paymentCodeRequestID
         _showsFullQRCode = showsFullQRCode
         self.onFullQRCodeDismiss = onFullQRCodeDismiss
         self.onRecharge = onRecharge
-        _model = StateObject(wrappedValue: CampusCardViewModel(api: api, userID: userID))
+        _model = StateObject(wrappedValue: CampusCardViewModel(api: api, userID: userID, defaults: preview ? nil : .standard))
     }
 
     var body: some View {
@@ -335,7 +338,7 @@ struct CampusCardPanel: View {
         .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
         .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.86), value: showsQRCode)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: expandedHeight)
-        .sensoryFeedback(.selection, trigger: showsQRCode)
+        .campusFeedback(.selection, trigger: showsQRCode)
         .onGeometryChange(for: CGFloat.self) { min(150, max(100, $0.size.width - 32)) } action: { inlineQRSize = $0 }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -349,14 +352,13 @@ struct CampusCardPanel: View {
         .retryOnReconnect {
             if !showsFullQRCode { await model.recoverIfNeeded(demo: demo) }
         }
-        .task(id: paymentCodeRequestID) {
-            guard paymentCodeRequestID != nil, !Task.isCancelled else { return }
+        .background(CardPresentationHost(visible: $panelVisible))
+        .task(id: scenePhase == .active && panelVisible ? paymentCodeRequestID : nil) {
+            guard panelVisible, scenePhase == .active, let request = paymentCodeRequestID,
+                  presentedRequest != request, !Task.isCancelled else { return }
+            presentedRequest = request
             showsQRCode = true
             showsFullQRCode = true
-            guard scenePhase == .active else { return }
-            // A new shortcut rebuilds the home stack. Join its initial read
-            // instead of cancelling an in-flight request or silent renewal.
-            await model.loadQRCode(demo: demo, retryFailure: true)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -382,7 +384,7 @@ struct CampusCardPanel: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .navigationTitle("付款码")
+                .navigationTitle(preview ? "模拟码 · 不可支付" : "付款码")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -395,12 +397,7 @@ struct CampusCardPanel: View {
             }
             .preferredColorScheme(.dark)
             .tint(.white)
-            .onAppear { updateBrightness(boost: scenePhase == .active) }
-            .onChange(of: scenePhase) { _, phase in
-                updateBrightness(boost: phase == .active)
-                if phase == .background { model.invalidateQRCode() }
-            }
-            .onDisappear { updateBrightness(boost: false) }
+            .background(PaymentScreenBrightness(active: !preview && scenePhase == .active))
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 await model.loadQRCode(demo: demo, retryFailure: true)
@@ -409,30 +406,29 @@ struct CampusCardPanel: View {
         }
     }
 
-    private func updateBrightness(boost: Bool) {
-        if boost {
-            if previousBrightness == nil { previousBrightness = UIScreen.main.brightness }
-            UIScreen.main.brightness = 1
-        } else if let previousBrightness {
-            UIScreen.main.brightness = previousBrightness
-            self.previousBrightness = nil
-        }
-    }
-
     private var balanceCard: some View {
         HStack(spacing: 0) {
             Button { showsQRCode = true } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("校园卡余额").font(.headline.bold())
-                    balanceText.font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.72)
-                    balanceNote
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("校园卡").font(.headline.bold())
+                        balanceText.font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.72)
+                        balanceNote
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
+                .frame(maxHeight: .infinity)
+                .padding(.leading, 16)
+                .padding(.trailing, 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("campus-card.balance")
+            .accessibilityHint(preview ? "展开模拟付款码" : "展开付款码")
 
             Divider().padding(.vertical, 22)
 
@@ -455,6 +451,10 @@ struct CampusCardPanel: View {
                     .accessibilityLabel("收起校园码")
                     .accessibilityIdentifier("campus-card.qr-collapse")
                 Spacer()
+                if preview {
+                    Text("模拟码").font(.caption.bold())
+                    Spacer()
+                }
                 if case .loaded = model.qrState {
                     Button { showsFullQRCode = true } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -538,7 +538,7 @@ struct CampusCardPanel: View {
                     .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.gray, lineWidth: 1) }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("校园卡付款码，点按刷新")
+            .accessibilityLabel(preview ? "模拟码，不可支付，点按刷新" : "校园卡付款码，点按刷新")
             .accessibilityIdentifier("\(prefix).qr-refresh")
         case .loading:
             ProgressView().frame(width: size, height: size)
@@ -562,6 +562,33 @@ struct CampusCardPanel: View {
             .accessibilityIdentifier("\(prefix).qr-load")
         }
     }
+}
+
+// A tab's SwiftUI task can run before its controller is ready to present a cover.
+private struct CardPresentationHost: UIViewControllerRepresentable {
+    @Binding var visible: Bool
+
+    final class Controller: UIViewController {
+        var visibilityChanged: ((Bool) -> Void)?
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            visibilityChanged?(true)
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            visibilityChanged?(false)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        controller.view.backgroundColor = .clear
+        controller.visibilityChanged = { visible = $0 }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
 }
 
 private struct PaymentQRCode: View {
@@ -598,4 +625,30 @@ private struct PaymentQRCode: View {
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
+}
+
+/// Follow the presenting window across displays and restore each screen on departure.
+private struct PaymentScreenBrightness: UIViewRepresentable {
+    let active: Bool
+    final class Probe: UIView {
+        private weak var boosted: UIScreen?
+        private var original: CGFloat = 0
+        var active = false { didSet { sync() } }
+        override func didMoveToWindow() { super.didMoveToWindow(); sync() }
+        override func layoutSubviews() { super.layoutSubviews(); sync() }
+
+        func sync() {
+            let screen = active ? window?.windowScene?.screen : nil
+            guard screen !== boosted else { return }
+            boosted?.brightness = original
+            boosted = screen
+            if let screen {
+                original = screen.brightness
+                screen.brightness = 1
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.active = active }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.active = false }
 }

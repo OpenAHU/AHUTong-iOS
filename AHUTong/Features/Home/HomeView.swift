@@ -30,6 +30,12 @@ struct HomeWidgetLayout: Codable, Equatable, Sendable {
         case slots
     }
 
+    func available(postgraduate: Bool) -> Self {
+        guard postgraduate else { return self }
+        let hidden = Set(ToolItem.allCases.filter { !$0.isAvailable(postgraduate: true) }.map(\.homeID))
+        return Self(slots: slots.map { $0.flatMap { hidden.contains($0) ? nil : $0 } })
+    }
+
     mutating func add(_ id: String) {
         guard ToolItem.allCases.contains(where: { $0.homeID == id }), !slots.contains(id),
               let index = slots.firstIndex(where: { $0 == nil }) else { return }
@@ -144,6 +150,17 @@ final class HomeViewModel: ObservableObject {
                 if Task.isCancelled && needsScheduleData { nextRefresh = now() }
             }
         }
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        if let sample = api as? GraduateSample {
+            isDemo = true
+            hasCourseList = true
+            currentWeekIsKnown = true
+            courses = sample.schedule()
+            currentWeek = sample.week
+            referenceDate = sample.date
+            return
+        }
+        #endif
         if demo {
             hasCourseList = true
             currentWeekIsKnown = true
@@ -289,6 +306,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var weatherModel = WeatherViewModel()
     @StateObject private var model: HomeViewModel
     @State private var layout: HomeWidgetLayout
@@ -306,6 +324,10 @@ struct HomeView: View {
     @AppStorage("weather.home.show-condition") private var weatherHomeShowsCondition = true
     @AppStorage("weather.home.show-air-quality") private var weatherHomeShowsAirQuality = true
     @State private var showsCardRecharge = false
+    @State private var previewRecharge = false
+    @State private var annualEntry = false
+    @State private var annualConsent = false
+    @State private var annualUser: User?
     private let appModel: AppModel
     private let layoutStore: JSONStore<HomeWidgetLayout>
     private let onOpenSchedule: () -> Void
@@ -329,7 +351,7 @@ struct HomeView: View {
         if case let .authenticated(user) = appModel.sessionState { userID = user.studentID } else { userID = "guest" }
         _model = StateObject(wrappedValue: HomeViewModel(api: appModel.campusAPI, userID: userID, store: appModel.scheduleStore))
         layoutStore = JSONStore(
-            store: UserScopedStore(store: AppPersistence.migratingDefaults(), userID: userID),
+            store: UserScopedStore(store: appModel.scheduleStore, userID: userID),
             key: "home.widget-layout.v2"
         )
         _layout = State(initialValue: HomeWidgetLayout())
@@ -340,17 +362,18 @@ struct HomeView: View {
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
                     ScrollView {
-                        LazyVStack(spacing: 24) {
-                            if !isEditing {
-                                overview
-                            }
+                        AdaptiveHomeContent(editing: isEditing) {
+                            overview
+                        } cards: {
                             homeWidgetLayout.id("home.payment-code")
                         }
-                        .padding(.top, isEditing ? 12 : 0)
-                        .padding(.bottom, 16)
                     }
                     .refreshable {
                         refreshAnimation += 1
+                        if appModel.isGraduatePreview {
+                            await model.load(demo: true, refresh: true)
+                            return
+                        }
                         NotificationCenter.default.post(name: .homeRefreshRequested, object: nil)
                         async let schedule: Void = model.load(demo: AppRuntime.isDemoSession, refresh: true)
                         async let weather: Void = weatherModel.refresh()
@@ -370,24 +393,65 @@ struct HomeView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .alert("模拟模式不支持充值", isPresented: $previewRecharge) {
+            Button("好", role: .cancel) {}
+        }
+        .alert("2026 年度报告", isPresented: $annualConsent) {
+            Button("取消", role: .cancel) {}
+            Button("进入") {
+                if case let .authenticated(user) = appModel.sessionState { annualUser = user }
+            }
+        } message: {
+            if appModel.isPostgraduate {
+                Text("消费、课表和考勤仅在本机统计。课表只统计能确认教学周的学期，缺少的数据会跳过。页面会播放音乐，请留意音量。")
+            } else {
+                Text("学籍、消费、课表、考试和考勤数据仅在本机统计。页面会播放音乐，请留意音量。")
+            }
+        }
+        .fullScreenCover(item: $annualUser) { user in
+            AnnualReportView(appModel: appModel, user: user, onOpenSchedule: onOpenSchedule)
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+            if let sample = appModel.campusAPI as? GraduateSample, !sample.online {
+                annualEntry = false
+                return
+            }
+            #endif
+            if AppRuntime.usesIsolatedUITestStorage {
+                annualEntry = demo && ProcessInfo.processInfo.arguments.contains("--demo-annual")
+            } else if case .authenticated = appModel.sessionState {
+                annualEntry = await AnnualReportResources.shared.entryEnabled()
+            } else {
+                annualEntry = false
+            }
+        }
         .navigationDestination(isPresented: $showsCardRecharge) {
             CardRechargeView(appModel: appModel).androidDetailScreen()
         }
         .task {
-            await loadLayout()
-            await weatherModel.start()
+            if !appModel.isGraduatePreview {
+                await loadLayout()
+                await weatherModel.start()
+            }
         }
         .retryOnReconnect {
+            guard !appModel.isGraduatePreview else { return }
             await model.recoverIfNeeded()
             if effectiveShowWeatherOnHome { await weatherModel.recoverIfNeeded() }
         }
         .onChange(of: layout) { _, newValue in
             Task { try? await layoutStore.save(newValue) }
         }
-        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: editFeedback)
-        .sensoryFeedback(.selection, trigger: isRemoveTargeted) { _, targeted in targeted }
+        .campusFeedback(.impact(weight: .light, intensity: 0.6), trigger: editFeedback)
+        .campusFeedback(.selection, trigger: isRemoveTargeted) { _, targeted in targeted }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            if appModel.isGraduatePreview {
+                await model.load(demo: true)
+                return
+            }
             while !Task.isCancelled {
                 async let schedule: Void = model.refreshOnEntry(demo: AppRuntime.isDemoSession)
                 async let weather: Void = refreshHomeWeatherIfNeeded()
@@ -397,7 +461,7 @@ struct HomeView: View {
             }
         }
         .onAppear {
-            if requestEdit {
+            if requestEdit && !appModel.isGraduatePreview {
                 beginEditing()
                 requestEdit = false
             }
@@ -409,16 +473,18 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var overview: some View {
-        atAGlance
-        if !model.todayCourses.isEmpty { todayCourseList }
-        if effectiveShowWeatherOnHome,
-           effectiveWeatherHomeMode == .detailed,
-           case let .loaded(snapshot) = weatherModel.state {
-            NavigationLink(value: ToolItem.weather) {
-                HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+        VStack(spacing: 24) {
+            atAGlance
+            if !model.todayCourses.isEmpty { todayCourseList }
+            if effectiveShowWeatherOnHome,
+               effectiveWeatherHomeMode == .detailed,
+               case let .loaded(snapshot) = weatherModel.state {
+                NavigationLink(value: ToolItem.weather) {
+                    HomeWeatherCard(weather: snapshot.response, configuration: weatherHomeConfiguration)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.weather")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.weather")
         }
     }
 
@@ -432,7 +498,21 @@ struct HomeView: View {
     private var overviewContent: some View {
         HomeDayHeader(referenceDate: model.referenceDate, summary: model.summary,
                       refreshAnimation: refreshAnimation, onOpenSchedule: onOpenSchedule) {
-            if effectiveShowWeatherOnHome,
+            if annualEntry, case .authenticated = appModel.sessionState {
+                Button { annualConsent = true } label: {
+                    Label("年度报告", systemImage: "paperplane.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 40)
+                        .componentCapsule(fill: .thinMaterial)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressFeedbackStyle(cornerRadius: 22))
+                .accessibilityIdentifier("home.annual")
+            } else if effectiveShowWeatherOnHome,
                effectiveWeatherHomeMode == .compact,
                case let .loaded(snapshot) = weatherModel.state {
                 NavigationLink(value: ToolItem.weather) {
@@ -449,27 +529,34 @@ struct HomeView: View {
                        onOpenSchedule: onOpenSchedule)
     }
 
+    @State private var cardRowWidth: CGFloat = 0
+
     private var homeWidgetLayout: some View {
         VStack(spacing: 16) {
-            HStack(alignment: .top, spacing: 16) {
+            let stack = typeSize.isAccessibilitySize || (cardRowWidth > 0 && cardRowWidth < 314)
+            let row = stack ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            row {
                 CampusCardPanel(
-                    api: appModel.campusAPI, userID: userID, demo: demo,
-                    paymentCodeRequestID: paymentCodeRequestID,
+                    api: appModel.campusAPI, userID: userID, demo: demo && !appModel.isGraduatePreview,
+                    preview: appModel.isGraduatePreview, paymentCodeRequestID: paymentCodeRequestID,
                     showsFullQRCode: $showsFullQRCode,
                     onFullQRCodeDismiss: onFullQRCodeDismiss
                 ) {
-                    showsCardRecharge = true
+                    if appModel.isGraduatePreview { previewRecharge = true }
+                    else { showsCardRecharge = true }
                 }
                     .frame(maxWidth: .infinity)
 
                 if isEditing || layout.slots[0] != nil || layout.slots[1] != nil {
-                    VStack(spacing: 8) {
+                    let slots = stack ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
+                    slots {
                         homeSlot(index: 0, height: 66)
                         homeSlot(index: 1, height: 66)
                     }
-                    .frame(width: 132)
+                    .frame(width: stack ? nil : 132)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardRowWidth = $0 }
 
             ForEach([2, 4, 6], id: \.self) { index in
                 if isEditing || layout.slots[index] != nil || layout.slots[index + 1] != nil {
@@ -614,7 +701,7 @@ struct HomeView: View {
     }
 
     private var effectiveShowWeatherOnHome: Bool {
-        showWeatherOnHome || demoForcesCompactWeather
+        !appModel.isGraduatePreview && (showWeatherOnHome || demoForcesCompactWeather)
     }
 
     private var effectiveWeatherHomeMode: WeatherHomeMode {
@@ -664,7 +751,9 @@ struct HomeView: View {
                 .accessibilityHint("仅从首页移除，小工具页仍可使用")
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(ToolItem.allCases.filter { !layout.slots.contains($0.homeID) }) { tool in
+                    ForEach(ToolItem.allCases.filter {
+                        $0.isAvailable(postgraduate: appModel.isPostgraduate) && !layout.slots.contains($0.homeID)
+                    }) { tool in
                         Button {
                             withAnimation(editAnimation) { layout.add(tool.homeID) }
                             editFeedback += 1
@@ -694,14 +783,14 @@ struct HomeView: View {
 
     private func loadLayout() async {
         if let stored = try? await layoutStore.load() {
-            layout = stored
+            layout = stored.available(postgraduate: appModel.isPostgraduate)
             return
         }
         let defaults = UserDefaults.standard
         if defaults.integer(forKey: "home.widget-layout-version") == 2,
            let data = defaults.data(forKey: "home.widget-layout"),
            let legacy = try? JSONDecoder().decode(HomeWidgetLayout.self, from: data) {
-            layout = legacy
+            layout = legacy.available(postgraduate: appModel.isPostgraduate)
             try? await layoutStore.save(legacy)
             defaults.removeObject(forKey: "home.widget-layout")
             defaults.removeObject(forKey: "home.widget-layout-version")
@@ -730,5 +819,35 @@ private extension Array {
 private extension Color {
     init(hex: UInt) {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+struct AdaptiveHomeContent<Overview: View, Cards: View>: View {
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var available: CGFloat = 0
+    let editing: Bool
+    @ViewBuilder let overview: Overview
+    @ViewBuilder let cards: Cards
+
+    var body: some View {
+        let columns = AdaptiveHomeContentLayout.sideBySide(width: width, type: type, editing: editing, available: available)
+        let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+                             : AnyLayout(VStackLayout(spacing: 24))
+        layout {
+            if !editing { overview.frame(maxWidth: .infinity) }
+            cards.frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: columns ? 1150 : 640)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+        .padding(.top, editing ? 12 : columns ? 18 : 0)
+        .padding(.bottom, 16)
+    }
+}
+
+enum AdaptiveHomeContentLayout {
+    static func sideBySide(width: UserInterfaceSizeClass?, type: DynamicTypeSize, editing: Bool, available: CGFloat = .infinity) -> Bool {
+        width == .regular && available >= 640 && !type.isAccessibilitySize && !editing
     }
 }

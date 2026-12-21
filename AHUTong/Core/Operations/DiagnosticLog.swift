@@ -9,6 +9,7 @@ enum DiagnosticLogCategory: String, CaseIterable, Identifiable, Sendable {
 /// Consent-gated process memory. A request keeps its starting generation so
 /// switching accounts cannot append the old account's response to the new log.
 final class DiagnosticLog: @unchecked Sendable {
+    @TaskLocal static var suppressNetworkCapture = false
     static let shared = DiagnosticLog()
     struct Entry: Sendable { let category: DiagnosticLogCategory; let time: TimeInterval; let text: String }
     private let lock = NSLock()
@@ -122,7 +123,7 @@ extension URLSession {
     /// Wraps only App-owned data requests; never intercepts Sentry, WebKit or a
     /// streamed download. Bodies stay in memory until the user selects them.
     func diagnosticData(for request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (Data, URLResponse) {
-        guard let generation = DiagnosticLog.shared.activeGeneration else { return try await data(for: request, delegate: delegate) }
+        guard !DiagnosticLog.suppressNetworkCapture, let generation = DiagnosticLog.shared.activeGeneration else { return try await data(for: request, delegate: delegate) }
         let started = ProcessInfo.processInfo.systemUptime
         let span = AppDiagnostics.shared.startNetwork(request, generation: generation)
         do {

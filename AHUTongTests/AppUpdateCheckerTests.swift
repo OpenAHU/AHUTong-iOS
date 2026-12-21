@@ -30,6 +30,38 @@ final class AppUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(reopened.available?.message, "安大通 1.0.10 build 1 已发布。")
     }
 
+    @MainActor
+    func testMissingOrBrokenTestFlightManifestUsesShortRetryAndDoesNotLoseNextRelease() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = Data(#"{"version":"1.0.0","build":4,"joinCode":"abcdefgh"}"#.utf8)
+        let monitor = TestFlightUpdateMonitor(transport: UpdateTransportStub(responses: [
+            (Data(), 404), (Data("unavailable".utf8), 200), (data, 200)
+        ]), defaults: defaults)
+        let current = ReleaseDiagnostics(version: "1.0.0", build: "3")
+        for seconds in [0, 240, 300, 590] {
+            await monitor.check(installed: current, now: now.addingTimeInterval(Double(seconds)))
+            XCTAssertNil(monitor.available)
+        }
+        await monitor.check(installed: current, now: now.addingTimeInterval(600))
+        XCTAssertEqual(monitor.available?.number, [1, 0, 0, 4])
+        XCTAssertNil(defaults.array(forKey: "updates.last-presented-testflight"))
+    }
+
+    @MainActor
+    func testLateAcknowledgementCannotLowerTestFlightMarker() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = TestFlightUpdateMonitor(defaults: defaults)
+        for build in [6, 4] {
+            let data = Data(#"{"version":"1.0.0","build":\#(build),"joinCode":"abcdefgh"}"#.utf8)
+            monitor.markPresented(try XCTUnwrap(TestFlightUpdate(data: data, installed: .init(version: "1", build: "3"))))
+        }
+        XCTAssertEqual(defaults.array(forKey: "updates.last-presented-testflight") as? [Int], [1, 0, 0, 6])
+    }
+
     func testTestFlightIgnoresSameOlderAndInvalidBuilds() {
         let installed = ReleaseDiagnostics(version: "1.0.0", build: "3")
         for json in [
@@ -43,6 +75,25 @@ final class AppUpdateCheckerTests: XCTestCase {
         ] {
             XCTAssertNil(TestFlightUpdate(data: Data(json.utf8), installed: installed))
         }
+    }
+
+    @MainActor
+    func testPushRechecksAvailabilityAndSharesTheForegroundMarker() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let body = Data(#"{"version":"1.0.0","build":6,"joinCode":"abcdefgh"}"#.utf8)
+        let transport = UpdateTransportStub(responses: Array(repeating: (body, 200), count: 4))
+        let monitor = TestFlightUpdateMonitor(transport: transport, defaults: defaults)
+        let installed = ReleaseDiagnostics(version: "1.0.0", build: "5")
+        let outdated = try await monitor.resolvePush([1,0,0,7], installed: installed, userTapped: true)
+        XCTAssertNil(outdated)
+        let next = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: false)
+        monitor.markPresented(try XCTUnwrap(next))
+        let repeated = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: false)
+        XCTAssertNil(repeated)
+        let tapped = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: true)
+        XCTAssertEqual(tapped?.destination.absoluteString, "https://testflight.apple.com/join/abcdefgh")
     }
 
     func testSemanticVersionComparison() {

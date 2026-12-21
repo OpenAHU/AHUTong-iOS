@@ -178,7 +178,7 @@ private struct ContributorAvatarRow: View {
         .onChange(of: scenePhase) { _, _ in updatePlayback() }
         .onChange(of: staticBrowsing) { _, _ in updatePlayback() }
         .onChange(of: selectedCellID) { _, _ in updatePlayback() }
-        .sensoryFeedback(.selection, trigger: selectedCellID)
+        .campusFeedback(.selection, trigger: selectedCellID)
         .onAppear { updatePlayback() }
         .onDisappear { clock.setPaused(true) }
     }

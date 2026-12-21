@@ -118,7 +118,7 @@ struct CanteenDrawView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 12)
                 } footer: { Text("热度来自正餐消费样本，数据仅供参考。") }
-                if model.isLoading { ProgressView("正在获取可选窗口").frame(maxWidth: .infinity) }
+                if model.isLoading { CenteredLoadingRow("正在获取可选窗口") }
                 if let error = model.error {
                     Section { Text(error); Button("重试") { Task { await load(refresh: true) } } }
                 } else if !model.isLoading, candidates.isEmpty {
@@ -145,8 +145,8 @@ struct CanteenDrawView: View {
             .task(id: drawID) { if let drawID { await draw(id: drawID) } }
             .onDisappear { drawID = nil; result = nil; rolling = nil }
             .onChange(of: scenePhase) { _, phase in if phase != .active { drawID = nil } }
-            .sensoryFeedback(.selection, trigger: step)
-            .sensoryFeedback(.success, trigger: result?.id)
+            .campusFeedback(.selection, trigger: step)
+            .campusFeedback(.success, trigger: result?.id)
             .onChange(of: result?.id) { _, id in
                 if id != nil {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {

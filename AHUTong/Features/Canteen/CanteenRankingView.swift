@@ -101,11 +101,13 @@ struct CanteenRankingView: View {
         .refreshable { await load(refresh: true) }
         .toolbar {
             RefreshToolbar("刷新", disabled: model.isLoading, action: { await load(refresh: true) }) { refresh in
-                NavigationLink { CanteenRecordsView(appModel: appModel) } label: {
-                    Label("我的记录", systemImage: "person.crop.rectangle")
+                if !appModel.isGraduatePreview {
+                    NavigationLink { CanteenRecordsView(appModel: appModel) } label: {
+                        Label("我的记录", systemImage: "person.crop.rectangle")
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("canteen.my-records")
                 }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("canteen.my-records")
                 NavigationLink { CanteenDrawView(query: query) } label: {
                     Label("吃什么", systemImage: "shuffle")
                 }

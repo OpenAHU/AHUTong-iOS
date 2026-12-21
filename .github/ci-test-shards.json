@@ -1,11 +1,13 @@
 {
   "ui-navigation": [
+    "AnnualReportUITests",
     "AppShellUITests/testOnboardingPrivacyDisclaimerAndCommunityReachHome",
     "AppShellUITests/testSchoolCalendarFromTools",
     "AppShellUITests/testStudyRepositoryFromTools",
     "AppShellUITests/testGradesFromTools",
     "AppShellUITests/testExamsFromTools",
     "AppShellUITests/testFreeClassroomsFromTools",
+    "AppShellUITests/testFreeClassroomCampusSwitchReturnsLongheResults",
     "AppShellUITests/testLostFoundDetailFromTools",
     "AppShellUITests/testLostFoundPublishFromTools",
     "AppShellUITests/testScheduleSupportsHorizontalWeekPaging",
@@ -17,6 +19,8 @@
   "ui-services": [
     "StudentMailUITests",
     "AppShellUITests/testAndroidParityLoginAndReminderSystemStates",
+    "AppShellUITests/testNativeLoginFieldsAndGraduateSelection",
+    "AppShellUITests/testScheduleRetryDrivesToolbarAndBlocksOverlappingRefresh",
     "AppShellUITests/testScheduleLoadingEmptyAndErrorStates",
     "AppShellUITests/testGradesLoadingEmptyAndErrorStates",
     "AppShellUITests/testExamsLoadingEmptyAndErrorStates",
@@ -26,6 +30,7 @@
     "PhoneBookUITests",
     "ExperiencePolishUITests/testDeveloperPopoverDismissalResumesItsRowAndDoubleTapOpensQQ",
     "ExperiencePolishUITests/testWidgetInstallationGuideCanBeReadAndDismissed",
+    "ExperiencePolishUITests/testSharedScheduleCanBeImportedAndHidden",
     "CampusLifeUITests"
   ],
   "ui-payments": [
@@ -33,7 +38,6 @@
     "AppShellUITests/testCampusCardDemoPaymentConfirmation",
     "AppShellUITests/testBathroomDemoPaymentConfirmation",
     "AppShellUITests/testElectricityDemoPaymentConfirmation",
-    "AppShellUITests/testSettingsHasNoHiddenDebugEntry",
     "PaymentLocalParityUITests",
     "CampusCardPriorityUITests",
     "ReadOnlyServicesUITests"
@@ -44,6 +48,10 @@
     "ExperiencePolishUITests/testHeaderActionsRemainUsableWithNativeMaterials"
   ],
   "ui-settings": [
+    "AppShellUITests/testTenTapsRevealDebugPanelAndSimulateUpdate",
+    "AppShellUITests/testTimelineDemoSwitchesIdentityAndTimeWithoutChangingSettings",
+    "AppShellUITests/testGraduatePreviewReturnsToOriginalAccount",
+    "AppShellUITests/testGraduatePreviewFloatingControlAndCardAndPublicTools",
     "SettingsExperienceUITests",
     "StartupScheduleUITests",
     "ExperiencePolishUITests/testCampusCodeExpandsWithLargerSquareAndCollapses",

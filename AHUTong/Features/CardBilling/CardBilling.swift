@@ -91,8 +91,13 @@ enum CardBillingContract {
         }
         if summary || values["timeFrom"] != nil || values["timeTo"] != nil {
             guard let from = values["timeFrom"], let to = values["timeTo"], from <= to,
-                  validDay(from), validDay(to) else { throw YCardReadOnlyError.disallowedEndpoint }
+                  (validDay(from) && validDay(to)) || (!summary && annualBounds(from: from, to: to)) else { throw YCardReadOnlyError.disallowedEndpoint }
         }
+    }
+    private static func annualBounds(from: String, to: String) -> Bool {
+        let year = String(from.prefix(4))
+        guard let number = Int(year), (2020...2100).contains(number) else { return false }
+        return from == "\(year)-01-01 00:00:00" && to == "\(year)-12-31 23:59:59"
     }
     private static func validDay(_ text: String) -> Bool {
         let formatter = DateFormatter()

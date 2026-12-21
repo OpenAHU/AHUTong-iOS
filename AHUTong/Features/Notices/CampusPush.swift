@@ -1,0 +1,347 @@
+import CryptoKit
+import SwiftUI
+import UserNotifications
+
+enum PushDestination: Equatable, Sendable {
+    case notice(NoticeChannel, URL?)
+    case testFlight([Int])
+
+    init?(_ content: UNNotificationContent, installed: ReleaseDiagnostics = .testFlightBaseline()) {
+        let data = content.userInfo
+        switch content.categoryIdentifier {
+        case "ahu.campus-notice":
+            guard let name = data["channel"] as? String, let channel = NoticeChannel(rawValue: name) else { return nil }
+            self = .notice(channel, (data["url"] as? String).flatMap(channel.article))
+        case "ahu.testflight":
+            guard let version = data["version"] as? String, let build = data["build"] as? Int,
+                  let next = TestFlightManifest(version: version, build: build, joinCode: "").number,
+                  let current = installed.testFlightNumber, current.lexicographicallyPrecedes(next) else { return nil }
+            self = .testFlight(next)
+        default: return nil
+        }
+    }
+}
+
+struct PushSelection: Equatable, Sendable {
+    var campuses: Set<NoticeChannel>
+    var updates: Bool
+
+    init(_ stored: [String]? = nil, supportsUpdates: Bool) {
+        campuses = stored.map { Set($0.compactMap(NoticeChannel.init(rawValue:))) } ?? Set(NoticeChannel.allCases)
+        updates = supportsUpdates && (stored?.contains("testflight") ?? true)
+    }
+
+    var values: [String] {
+        (campuses.map(\.rawValue) + (updates ? ["testflight"] : [])).sorted()
+    }
+
+    func eligible(forPostgraduate postgraduate: Bool) -> Self {
+        var allowed = self
+        if !postgraduate { allowed.campuses.remove(.graduate) }
+        return allowed
+    }
+
+    var isEmpty: Bool { campuses.isEmpty && !updates }
+}
+
+@MainActor
+final class CampusPush: ObservableObject {
+    static let shared = CampusPush()
+    private let subscriptions: NoticeSubscriptions?
+    private let defaults: UserDefaults
+    private let key = "campus-notices.subscriptions"
+    private let deleteKey = "campus-notices.pending-delete"
+    private let selectionKey = "push.preferences"
+    @Published private(set) var selection: PushSelection
+    @Published private(set) var postgraduate = false
+    private var preferences: PushSelection
+    @Published private(set) var enabled: Bool
+    @Published private(set) var updating = false
+    @Published private(set) var feedback: String?
+    @Published private(set) var permissionDenied = false
+    #if AHUTONG_ALPHA
+    @Published private(set) var deviceDigest: String?
+    #endif
+    @Published var route: PushDestination?
+    @Published var foregroundUpdate: [Int]?
+
+    private var allowed = false
+    private var saving = false
+    private var waitingForToken = false
+    private var pendingToken: Data?
+    private var lastSync: Date?
+    private var timeout: Task<Void, Never>?
+
+    private init() {
+        subscriptions = NoticeSubscriptions.configured
+        let store = AppRuntime.sessionDefaults
+        defaults = store
+        let active = store.stringArray(forKey: key) ?? []
+        let stored = store.stringArray(forKey: selectionKey) ?? (active.isEmpty ? nil : active)
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        let initial = PushSelection(stored, supportsUpdates: true)
+        #else
+        let initial = PushSelection(stored, supportsUpdates: false)
+        #endif
+        preferences = initial
+        selection = initial
+        // Preserve the original choices before migrating an installation's active channels.
+        if let stored, store.object(forKey: selectionKey) == nil { store.set(stored, forKey: selectionKey) }
+        enabled = !active.isEmpty && !initial.isEmpty
+    }
+
+    var configured: Bool { subscriptions != nil && !AppRuntime.usesIsolatedUITestStorage }
+    private var current: PushSelection { enabled ? selection : PushSelection([], supportsUpdates: false) }
+
+    func accepts(_ destination: PushDestination) -> Bool {
+        guard enabled && configured else { return false }
+        switch destination {
+        case .notice(let channel, _): return selection.campuses.contains(channel)
+        case .testFlight: return selection.updates
+        }
+    }
+
+    func restore(allowed: Bool, postgraduate: Bool = false) {
+        guard configured else { return }
+        self.allowed = allowed
+        self.postgraduate = allowed && postgraduate
+        let filtered = preferences.eligible(forPostgraduate: self.postgraduate)
+        let changed = selection != filtered
+        selection = filtered
+        if let route, !accepts(route) { self.route = nil }
+        if !allowed && enabled {
+            setEnabled(false)
+        } else if allowed && enabled && changed {
+            setEnabled(!selection.isEmpty)
+        } else if !updating && (enabled || defaults.bool(forKey: deleteKey)),
+                  lastSync.map({ Date().timeIntervalSince($0) >= 3600 }) ?? true {
+            synchronize()
+        }
+    }
+
+    func changeSelection(_ desired: PushSelection) {
+        let filtered = desired.eligible(forPostgraduate: postgraduate)
+        guard !updating, filtered != selection else { return }
+        selection = filtered
+        preferences.updates = filtered.updates
+        for channel in NoticeChannel.allCases where postgraduate || channel != .graduate {
+            if filtered.campuses.contains(channel) { preferences.campuses.insert(channel) }
+            else { preferences.campuses.remove(channel) }
+        }
+        if enabled { setEnabled(!filtered.isEmpty) }
+        else { defaults.set(preferences.values, forKey: selectionKey) }
+    }
+
+    func request(_ enable: Bool) async {
+        guard configured, allowed, !updating, enable != enabled else { return }
+        if enable {
+            guard !selection.isEmpty else { return }
+            updating = true
+            let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            updating = false
+            guard granted == true else { permissionDenied = true; return }
+        }
+        guard allowed else { return }
+        setEnabled(enable)
+    }
+
+    private func setEnabled(_ enable: Bool) {
+        permissionDenied = false
+        enabled = enable
+        // Persist choices separately so a filtered undergraduate sync never disables a graduate default.
+        defaults.set(preferences.values, forKey: selectionKey)
+        defaults.set(current.values, forKey: key)
+        defaults.set(!enabled, forKey: deleteKey)
+        if let route, !accepts(route) { self.route = nil }
+        if !current.updates { foregroundUpdate = nil }
+        if !enabled {
+            pendingToken = nil
+            #if AHUTONG_ALPHA
+            deviceDigest = nil
+            #endif
+            UIApplication.shared.unregisterForRemoteNotifications()
+        }
+        lastSync = nil
+        synchronize()
+    }
+
+    func synchronize() {
+        guard !saving, configured else { return }
+        feedback = nil
+        updating = true
+        timeout?.cancel()
+        if !enabled {
+            waitingForToken = false
+            save(token: nil)
+        } else if allowed {
+            waitingForToken = true
+            timeout = Task {
+                try? await Task.sleep(for: .seconds(20))
+                if !Task.isCancelled { registrationFailed() }
+            }
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func registrationFailed() {
+        guard waitingForToken else { return }
+        waitingForToken = false
+        updating = false
+        feedback = "暂时无法注册通知"
+    }
+
+    func received(_ deviceToken: Data) {
+        guard configured, allowed, enabled else { return }
+        waitingForToken = false
+        timeout?.cancel()
+        #if AHUTONG_ALPHA
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        deviceDigest = SHA256.hash(data: Data(hex.utf8)).map { String(format: "%02x", $0) }.joined()
+        #endif
+        if saving { pendingToken = deviceToken; return }
+        save(token: deviceToken)
+    }
+
+    private func save(token: Data?) {
+        guard let subscriptions else { return }
+        let requested = current
+        saving = true
+        updating = true
+        Task {
+            do {
+                try await subscriptions.sync(requested.campuses, token: token, installed: requested.updates ? .testFlightBaseline() : nil)
+                if requested.isEmpty { defaults.removeObject(forKey: deleteKey) }
+                feedback = nil
+                lastSync = Date()
+            } catch {
+                feedback = requested.isEmpty ? "退订待同步" : "订阅尚未同步"
+                lastSync = nil
+            }
+            saving = false
+            updating = false
+            if current != requested { pendingToken = nil; synchronize() }
+            else if let latest = pendingToken {
+                pendingToken = nil
+                if latest != token && enabled { save(token: latest) }
+            }
+        }
+    }
+}
+
+struct PushPreferencesView: View {
+    @ObservedObject private var push = CampusPush.shared
+    #if AHUTONG_ALPHA
+    @State private var copiedDigest = false
+    #endif
+
+    var body: some View {
+        ComponentForm {
+            Section {
+                Toggle("接收通知", isOn: Binding(get: { push.enabled }, set: { enabled in
+                    Task { await push.request(enabled) }
+                }))
+                .disabled(push.updating || push.selection.isEmpty)
+                if push.updating { CenteredLoadingRow("正在同步…") }
+                if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("在系统设置中允许通知", destination: url)
+                } else if let feedback = push.feedback {
+                    Button("\(feedback)，重试") { push.synchronize() }.disabled(push.updating)
+                }
+            } footer: {
+                Text("开启后会发送推送令牌、随机订阅标识和所选栏目。关闭后取消设备登记。")
+            }
+            #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+            Section {
+                Toggle("TestFlight 更新", isOn: Binding(get: { push.selection.updates }, set: { value in
+                    var selection = push.selection
+                    selection.updates = value
+                    push.changeSelection(selection)
+                }))
+                .accessibilityIdentifier("preferences.testflight-notifications")
+                .disabled(push.updating)
+            } footer: {
+                Text("订阅更新时同步应用版本和构建号，仅在有可安装的新版本时推送。")
+            }
+            #endif
+            #if AHUTONG_ALPHA
+            if let digest = push.deviceDigest {
+                Section("沙盒验证") {
+                    Button {
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": digest]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                        copiedDigest = true
+                    } label: {
+                        Label(copiedDigest ? "已复制到本机，2 分钟内有效" : "复制本机推送摘要",
+                              systemImage: copiedDigest ? "checkmark.circle" : "doc.on.doc")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .task(id: copiedDigest) {
+                        guard copiedDigest else { return }
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { copiedDigest = false }
+                    }
+                }
+            }
+            #endif
+            Section("校园通知") {
+                ForEach(NoticeChannel.allCases.filter { push.postgraduate || $0 != .graduate }) { channel in
+                    Toggle(channel.title, isOn: Binding(get: { push.selection.campuses.contains(channel) }, set: { value in
+                        var selection = push.selection
+                        if value { selection.campuses.insert(channel) } else { selection.campuses.remove(channel) }
+                        push.changeSelection(selection)
+                    }))
+                }.disabled(push.updating)
+            }
+        }
+        .navigationTitle("推送通知")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+final class CampusNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        CampusPush.shared.received(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        CampusPush.shared.registrationFailed()
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completion: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        if notification.request.identifier == DebugSession.notificationID {
+            completion([.banner, .list, .sound])
+            return
+        }
+        #endif
+        let destination = PushDestination(notification.request.content)
+        Task { @MainActor in
+            guard let destination, CampusPush.shared.accepts(destination) else { completion([]); return }
+            if case let .testFlight(number) = destination {
+                CampusPush.shared.foregroundUpdate = number
+                completion([])
+            } else { completion([.banner, .list, .sound]) }
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completion: @escaping @Sendable () -> Void) {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { completion(); return }
+        let destination = PushDestination(response.notification.request.content)
+        let identifier = response.notification.request.identifier
+        Task { @MainActor in
+            #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+            if identifier == DebugSession.notificationID { DebugSession.shared.prompt = TestFlightUpdate.preview() }
+            #endif
+            if let destination, CampusPush.shared.accepts(destination) { CampusPush.shared.route = destination }
+            completion()
+        }
+    }
+}

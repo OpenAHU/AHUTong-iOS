@@ -2,12 +2,12 @@ import SwiftUI
 
 @MainActor
 final class FreeClassroomViewModel: ObservableObject {
-    @Published var selectedCampusID = 1
-    @Published var buildings: [ClassroomBuilding] = []
-    @Published var selectedBuildingIDs: Set<Int> = []
-    @Published var selectedUnits: Set<Int> = []
-    @Published var startDate = DemoDataState.referenceDate
-    @Published var endDate = DemoDataState.referenceDate
+    @Published private(set) var selectedCampusID = 1
+    @Published private(set) var buildings: [ClassroomBuilding] = []
+    @Published private(set) var selectedBuildingIDs: Set<Int> = []
+    @Published private(set) var selectedUnits: Set<Int> = []
+    @Published private(set) var startDate: Date
+    @Published private(set) var endDate: Date
     @Published private(set) var buildingsLoading = false
     @Published private(set) var rooms: LoadableState<[FreeClassroomRoom]> = .idle
 
@@ -15,6 +15,7 @@ final class FreeClassroomViewModel: ObservableObject {
 
     private let remote: any FreeClassroomRemote
     private let demo: Bool
+    private var catalog: [Int: (day: Date, buildings: [ClassroomBuilding])] = [:]
     private var buildingRequest = UUID()
     private var roomRequest = UUID()
     private var searchTask: Task<[FreeClassroomRoom], Error>?
@@ -26,10 +27,9 @@ final class FreeClassroomViewModel: ObservableObject {
     init(remote: any FreeClassroomRemote, demo: Bool = false) {
         self.remote = remote
         self.demo = demo
-        if !demo {
-            startDate = Date()
-            endDate = startDate
-        }
+        let today = ScheduleCalendar.campus.startOfDay(for: Date())
+        startDate = today
+        endDate = today
     }
 
     private func resetResults() {
@@ -40,6 +40,8 @@ final class FreeClassroomViewModel: ObservableObject {
     }
 
     func loadBuildings() async {
+        let campus = selectedCampusID
+        let today = ScheduleCalendar.campus.startOfDay(for: Date())
         let id = UUID()
         buildingRequest = id
         buildingsLoading = true
@@ -48,11 +50,16 @@ final class FreeClassroomViewModel: ObservableObject {
         selectedBuildingIDs = []
         resetResults()
         defer { if buildingRequest == id { buildingsLoading = false } }
+        if let saved = catalog[campus], saved.day == today {
+            buildings = saved.buildings
+            return
+        }
         do {
             if demo && DemoDataState.current == .error { throw CampusWebError.server("获取教学楼失败，请重试") }
-            let result = try await remote.buildings(campusID: selectedCampusID)
+            let result = try await remote.buildings(campusID: campus)
             guard buildingRequest == id, !Task.isCancelled else { return }
             buildings = result
+            if !result.isEmpty { catalog[campus] = (today, result) }
         } catch {
             guard buildingRequest == id, !Task.isCancelled else { return }
             buildingError = AppErrorState(error: error, route: "freeclassroomview")
@@ -63,6 +70,12 @@ final class FreeClassroomViewModel: ObservableObject {
         guard selectedCampusID != id else { return }
         selectedCampusID = id
         await loadBuildings()
+    }
+
+    func selectAllBuildings() {
+        guard !selectedBuildingIDs.isEmpty else { return }
+        resetResults()
+        selectedBuildingIDs.removeAll()
     }
 
     func toggleBuilding(_ id: Int) {
@@ -83,26 +96,30 @@ final class FreeClassroomViewModel: ObservableObject {
 
     func setStartDate(_ value: Date, now: Date = Date()) {
         resetResults()
-        let calendar = Calendar.current
+        let calendar = ScheduleCalendar.campus
         startDate = max(calendar.startOfDay(for: value), calendar.startOfDay(for: now))
         if endDate < startDate { endDate = startDate }
     }
 
     func setEndDate(_ value: Date) {
         resetResults()
-        endDate = max(Calendar.current.startOfDay(for: value), startDate)
+        endDate = max(ScheduleCalendar.campus.startOfDay(for: value), startDate)
     }
 
     func useDayOffset(_ offset: Int, now: Date = Date()) {
         resetResults()
-        let calendar = Calendar.current
+        let calendar = ScheduleCalendar.campus
         let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) ?? now
         startDate = day
         endDate = day
     }
 
+    func cancelSearch() {
+        if rooms.isLoading { resetResults() }
+    }
+
     func search() async {
-        guard !buildingsLoading, !buildings.isEmpty, !rooms.isLoading else { return }
+        guard !buildingsLoading, !rooms.isLoading else { return }
         let id = UUID()
         roomRequest = id
         rooms = .loading
@@ -120,16 +137,26 @@ final class FreeClassroomViewModel: ObservableObject {
         }
         let query = FreeClassroomQuery(
             campusID: selectedCampusID,
-            buildingIDs: selectedBuildingIDs.isEmpty ? buildings.map(\.id).sorted() : selectedBuildingIDs.sorted(),
+            buildingIDs: selectedBuildingIDs.sorted(),
             units: selectedUnits.sorted(), startDate: startDate, endDate: endDate
         )
         let task = Task { [remote] in try await remote.rooms(query: query) }
         searchTask = task
         defer { if roomRequest == id { searchTask = nil } }
         do {
-            let result = try await task.value
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
             guard roomRequest == id else { return }
+            try Task.checkCancellation()
+            if buildings.isEmpty && !result.isEmpty {
+                buildings = ClassroomBuilding.catalog(from: result)
+                catalog[query.campusID] = (ScheduleCalendar.campus.startOfDay(for: Date()), buildings)
+                buildingError = nil
+            }
             rooms = result.isEmpty ? .empty : .loaded(result)
+        } catch is CancellationError {
+            if roomRequest == id { rooms = .idle }
         } catch {
             guard roomRequest == id else { return }
             rooms = .failed(AppErrorState(error: error, route: "freeclassroomview"))
@@ -165,7 +192,8 @@ struct FreeClassroomView: View {
         }
         .navigationTitle("空闲教室")
         .toolbar(.visible, for: .navigationBar)
-        .task { await model.loadBuildings() }
+        .task { if model.buildings.isEmpty { await model.loadBuildings() } }
+        .onDisappear { model.cancelSearch() }
         .accessibilityIdentifier("free-classroom.screen")
     }
 
@@ -187,13 +215,15 @@ struct FreeClassroomView: View {
                     VStack(alignment: .leading) {
                         Text(error.message).foregroundStyle(.secondary)
                             .accessibilityIdentifier("free-classroom.error")
+                        Text("也可直接查询全校区").font(.caption).foregroundStyle(.secondary)
                         Button("重新加载教学楼") { Task { await model.loadBuildings() } }
                             .accessibilityIdentifier("free-classroom.retry")
                     }
                 } else if model.buildings.isEmpty {
-                    Text("当前校区暂无教学楼").foregroundStyle(.secondary)
+                    Text("暂无楼栋选项，可直接查询全校区").foregroundStyle(.secondary)
                 } else {
                     chipRow {
+                        chip("全部", selected: model.selectedBuildingIDs.isEmpty) { model.selectAllBuildings() }
                         ForEach(model.buildings) { building in
                             chip(building.nameZh, selected: model.selectedBuildingIDs.contains(building.id)) {
                                 model.toggleBuilding(building.id)
@@ -219,11 +249,12 @@ struct FreeClassroomView: View {
                     .foregroundStyle(.secondary)
             }
             filterCard("选择日期") {
+                let calendar = ScheduleCalendar.campus
                 HStack(spacing: 8) {
-                    chip("今天", selected: Calendar.current.isDateInToday(model.startDate) && Calendar.current.isDateInToday(model.endDate)) {
+                    chip("今天", selected: calendar.isDateInToday(model.startDate) && calendar.isDateInToday(model.endDate)) {
                         model.useDayOffset(0)
                     }
-                    chip("明天", selected: Calendar.current.isDateInTomorrow(model.startDate) && Calendar.current.isDateInTomorrow(model.endDate)) {
+                    chip("明天", selected: calendar.isDateInTomorrow(model.startDate) && calendar.isDateInTomorrow(model.endDate)) {
                         model.useDayOffset(1)
                     }
                     Spacer()
@@ -232,7 +263,7 @@ struct FreeClassroomView: View {
                     DatePicker(
                         "开始",
                         selection: Binding(get: { model.startDate }, set: { model.setStartDate($0) }),
-                        in: Calendar.current.startOfDay(for: Date())...,
+                        in: ScheduleCalendar.campus.startOfDay(for: Date())...,
                         displayedComponents: .date
                     )
                     .labelsHidden()
@@ -246,6 +277,8 @@ struct FreeClassroomView: View {
                     .labelsHidden()
                     .datePickerStyle(.compact)
                 }
+                .environment(\.calendar, ScheduleCalendar.campus)
+                .environment(\.timeZone, ScheduleCalendar.campus.timeZone)
             }
         }
     }
@@ -263,11 +296,12 @@ struct FreeClassroomView: View {
             .componentButton(prominent: true)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .disabled(model.buildingsLoading || model.rooms.isLoading || model.buildings.isEmpty)
+            .disabled(model.buildingsLoading || model.rooms.isLoading)
             .accessibilityIdentifier("free-classroom.search")
             Button(collapsed ? "展开筛选条件" : "收起筛选条件", systemImage: collapsed ? "chevron.down" : "chevron.up") {
                 withAnimation { collapsed.toggle() }
             }
+            .accessibilityIdentifier("free-classroom.filters")
             .labelStyle(.iconOnly)
             .componentButton()
             .buttonBorderShape(.capsule)
@@ -278,11 +312,13 @@ struct FreeClassroomView: View {
 
     private var results: some View {
         AndroidCard(radius: 32) {
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 HStack {
                     Text("查询结果").font(.headline)
                     Spacer()
-                    Text("共 \(model.rooms.value?.count ?? 0) 间").foregroundStyle(.secondary)
+                    if let count = model.rooms.value?.count {
+                        Text("共 \(count) 间").foregroundStyle(.secondary)
+                    }
                 }
                 switch model.rooms {
                 case .idle:
@@ -293,15 +329,22 @@ struct FreeClassroomView: View {
                     AndroidEmptyState(text: "暂无符合条件的空闲教室").accessibilityIdentifier("free-classroom.empty")
                 case let .failed(error):
                     VStack(spacing: 8) {
-                        Text("查询失败").font(.headline)
+                        Text("查询失败").font(.headline).accessibilityIdentifier("free-classroom.error")
                         Text(error.message).font(.caption).foregroundStyle(.secondary)
+                        Button("重试") { Task { await model.search() } }
+                            .accessibilityIdentifier("free-classroom.retry-search")
                     }
-                    .accessibilityIdentifier("free-classroom.error")
                 case let .loaded(rooms):
-                    ForEach(rooms) { room in
+                    ForEach(rooms, id: \.key) { room in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(room.nameZh).font(.headline)
-                            Text("\(room.building.nameZh)  \(room.floor)层  \(room.remark ?? "")")
+                            HStack {
+                                Text(room.nameZh).font(.headline)
+                                Spacer()
+                                if room.seats > 0 {
+                                    Text("\(room.seats) 座").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            Text([room.building.nameZh, "\(room.floor) 层", room.remark].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

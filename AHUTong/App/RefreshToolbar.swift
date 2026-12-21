@@ -5,11 +5,12 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     private let disabled: Bool
     private let action: @MainActor () async -> Void
     private let controls: (RefreshTrigger) -> Controls
-    @State private var animation: RefreshAnimation?
+    @State private var refresh: ToolbarRefresh
 
-    init(_ title: LocalizedStringKey, disabled: Bool = false,
+    init(_ title: LocalizedStringKey, disabled: Bool = false, refresh: ToolbarRefresh = .init(),
          action: @escaping @MainActor () async -> Void,
          @ViewBuilder controls: @escaping (RefreshTrigger) -> Controls = { $0 }) {
+        _refresh = State(initialValue: refresh)
         self.title = title
         self.disabled = disabled
         self.action = action
@@ -17,13 +18,21 @@ struct RefreshToolbar<Controls: View>: ToolbarContent {
     }
 
     var body: some ToolbarContent {
-        ToolActionToolbar(animation: animation) {
-            controls(RefreshTrigger(title: title, disabled: disabled, busy: animation?.isRunning == true, action: refresh))
+        ToolActionToolbar(animation: refresh.animation) {
+            controls(RefreshTrigger(title: title, disabled: disabled, busy: refresh.isRunning) {
+                refresh.start(disabled: disabled, action: action)
+            })
         }
     }
+}
 
-    private func refresh() {
-        guard animation?.isRunning != true, !disabled else { return }
+@MainActor @Observable
+final class ToolbarRefresh {
+    private(set) var animation: RefreshAnimation?
+    var isRunning: Bool { animation?.isRunning == true }
+
+    func start(disabled: Bool, action: @escaping @MainActor () async -> Void) {
+        guard !isRunning, !disabled else { return }
         animation = RefreshAnimation(start: .now)
         Task { @MainActor in
             await action()
@@ -130,6 +139,7 @@ struct RefreshAnimation {
 }
 
 private struct ToolbarIconStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -138,7 +148,9 @@ private struct ToolbarIconStyle: ButtonStyle {
             .foregroundStyle(.tint)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.91 : 1)
             .opacity(configuration.isPressed ? 0.48 : (enabled ? 1 : 0.45))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -147,7 +159,7 @@ private struct RefreshOutline: View {
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion && animation.isRunning)) { timeline in
+        TimelineView(.animation(paused: reduceMotion && animation.isRunning)) { timeline in
             Canvas { context, size in
                 let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 1.25, dy: 1.25)
                 let path = Capsule().path(in: bounds)

@@ -13,11 +13,15 @@ struct SettingsView: View {
     @ObservedObject var appModel: AppModel
     @State private var showClearConfirmation = false
     @State private var showUpdateLog = false
-    #if !AHUTONG_TESTFLIGHT
+    #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
     @State private var updateResult: AppUpdateResult?
     @State private var isCheckingUpdate = false
     #endif
     @State private var showsPrivacyConsent = false
+    #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+    @State private var taps = VersionTapSequence()
+    @State private var showDiagnostics = false
+    #endif
 
     var body: some View {
         ComponentForm {
@@ -50,7 +54,7 @@ struct SettingsView: View {
                     showClearConfirmation = true
                 }
                 .accessibilityIdentifier("settings.clear-data")
-                #if !AHUTONG_TESTFLIGHT
+                #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
                 settingsButton(isCheckingUpdate ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                     guard !isCheckingUpdate else { return }
                     isCheckingUpdate = true
@@ -74,6 +78,12 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.large)
         .toolbar(.visible, for: .navigationBar)
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        .navigationDestination(isPresented: $showDiagnostics) {
+            DebugPanel(online: onboardingModel.consent.privacyDecision == .accepted).androidDetailScreen()
+        }
+        .onDisappear { taps = VersionTapSequence() }
+        #endif
         .navigationDestination(for: SettingsRoute.self) { route in
             switch route {
             case .preferences:
@@ -110,7 +120,7 @@ struct SettingsView: View {
             • 优化培养方案加载，修复失物招领「我的帖子」部分数据无法读取的问题。
             """)
         }
-        #if !AHUTONG_TESTFLIGHT
+        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         .alert("检查更新", isPresented: Binding(
             get: { updateResult != nil },
             set: { if !$0 { updateResult = nil } }
@@ -152,7 +162,18 @@ struct SettingsView: View {
         .padding(.horizontal, 24).padding(.vertical, 16)
 
         .componentSurface(26, fill: AndroidParityPalette.primaryContainer(colorScheme))
-        .accessibilityElement(children: .combine)
+        #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if taps.register(at: ProcessInfo.processInfo.systemUptime) {
+                toastCenter.dismiss()
+                showDiagnostics = true
+            } else if taps.remaining <= 4 {
+                toastCenter.show("再点 \(taps.remaining) 次进入调试模式", duration: .seconds(1))
+            }
+        }
+        #endif
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.app-card")
     }
 
@@ -167,6 +188,12 @@ struct SettingsView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("settings.account-id")
+            if appModel.isPostgraduate {
+                Label("研究生教务", systemImage: "graduationcap")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
             Button {
                 if appModel.isExperienceMode {
                     if onboardingModel.consent.privacyDecision == .accepted {
@@ -369,6 +396,7 @@ private struct AndroidPreferencesView: View {
     @ObservedObject private var onboardingModel: OnboardingViewModel
     @ObservedObject private var appModel: AppModel
     @StateObject private var model: PreferencesModel
+    @AppStorage(CampusHaptics.key, store: AppRuntime.sessionDefaults) private var haptics = true
     @AppStorage("notifications.course-reminders") private var reminders = false
     @AppStorage("notifications.live-activity") private var liveActivity = false
     @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
@@ -429,6 +457,10 @@ private struct AndroidPreferencesView: View {
                                      isOn: $prefersCMB, identifier: "preferences.cmb-card-recharge")
                 }
                 Section("通知") {
+                    if CampusPush.shared.configured && !appModel.isGraduatePreview {
+                        NavigationLink("推送通知") { PushPreferencesView() }
+                            .accessibilityIdentifier("preferences.push")
+                    }
                     preferenceToggle(
                         title: "课前提醒", detail: "上课前 10 分钟提醒下一节课",
                         isOn: Binding(get: { reminders }, set: { enabled in
@@ -437,7 +469,7 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.course-reminders"
                     )
                     .disabled(model.isUpdatingReminders)
-                    if model.isUpdatingReminders { ProgressView("正在更新提醒…").font(.footnote) }
+                    if model.isUpdatingReminders { CenteredLoadingRow("正在更新提醒…").font(.footnote) }
                 }
                 Section {
                     preferenceToggle(
@@ -448,7 +480,7 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.island-reminder"
                     )
                     .disabled(model.isUpdatingLiveActivity)
-                    if model.isUpdatingLiveActivity { ProgressView("正在更新实时活动…").font(.footnote) }
+                    if model.isUpdatingLiveActivity { CenteredLoadingRow("正在更新实时活动…").font(.footnote) }
                     Button("管理系统实时活动权限") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }
@@ -456,6 +488,11 @@ private struct AndroidPreferencesView: View {
                 } header: { Text("通知增强") } footer: {
                     Text("打开 App 或刷新课表时更新")
                 }
+            }
+
+            Section("交互") {
+                preferenceToggle(title: "触感反馈", detail: "点按、切换和扫码时轻触提示",
+                                 isOn: $haptics, identifier: "preferences.haptics")
             }
 
             Section("外观") {
@@ -546,7 +583,7 @@ private struct AndroidPreferencesView: View {
             }
         }
         .accessibilityIdentifier(identifier)
-        .sensoryFeedback(.selection, trigger: isOn.wrappedValue)
+        .campusFeedback(.selection, trigger: isOn.wrappedValue)
     }
 
     private var customColorValue: String {
@@ -669,6 +706,13 @@ enum IOSLicenseCatalog {
             url: URL(string: "https://github.com/getsentry/sentry-cocoa")!,
             license: "MIT License",
             bundledDocuments: ["Sentry-LICENSE.txt"]
+        ),
+        IOSLicenseEntry(
+            name: "ZIPFoundation 0.9.21",
+            author: "Thomas Zoechling",
+            url: URL(string: "https://github.com/weichsel/ZIPFoundation")!,
+            license: "MIT License",
+            bundledDocuments: ["ZIPFoundation-LICENSE.txt"]
         ),
         IOSLicenseEntry(
             name: "holiday-cn",

@@ -41,12 +41,12 @@ final class LostFoundViewModel: ObservableObject {
     private let pageSize = 20
 
     init(appModel: AppModel) {
-        demo = AppRuntime.isDemoSession
+        demo = appModel.isGraduatePreview || AppRuntime.isDemoSession
         campusAPI = appModel.campusAPI
         remote = demo ? DemoLostFoundRemote() : CampusLostFoundRemote(campusAPI: appModel.campusAPI)
         if case let .authenticated(user) = appModel.sessionState { currentUserID = user.studentID } else { currentUserID = "" }
         let scoped = UserScopedStore(
-            store: AppPersistence.migratingFileCache(),
+            store: appModel.isGraduatePreview ? appModel.scheduleStore : AppPersistence.migratingFileCache(),
             userID: currentUserID.isEmpty ? "demo" : currentUserID
         )
         itemCache = scoped
@@ -101,7 +101,11 @@ final class LostFoundViewModel: ObservableObject {
         isLoggingIntoCampus = true
         defer { isLoggingIntoCampus = false }
         do {
-            try await campusAPI.refreshSession(scope: .campusCard)
+            let coordinator = SessionRefreshCoordinator.shared
+            let observed = await coordinator.revision(scope: .campusCard)
+            try await coordinator.refresh(scope: .campusCard, observedRevision: observed) { [campusAPI] in
+                try await campusAPI.refreshSession(scope: .campusCard)
+            }
             needsCampusLogin = false
             await load()
         } catch {
@@ -334,7 +338,7 @@ struct LostFoundView: View {
     private var content: some View {
         switch model.state {
         case .idle, .loading:
-            ProgressView("加载失物招领…").padding(64)
+            CenteredLoadingRow("加载失物招领…").padding(64)
                 .accessibilityIdentifier("lost-found.loading")
         case .empty:
             ContentUnavailableView("暂无相关帖子", systemImage: "tray")
@@ -566,7 +570,7 @@ private struct LostFoundMyPostsView: View {
             }
             switch model.myPostsState {
             case .idle, .loading:
-                ProgressView("加载我的帖子…")
+                CenteredLoadingRow("加载我的帖子…")
             case .empty:
                 ContentUnavailableView("暂无帖子", systemImage: "tray")
             case let .failed(error):

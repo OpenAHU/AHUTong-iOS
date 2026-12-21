@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+char *ahutong_cas_form_value(const char *input);
 char *ahutong_start_server(uint16_t port);
 void ahutong_stop_server(void);
 void ahutong_free_string(char *value);

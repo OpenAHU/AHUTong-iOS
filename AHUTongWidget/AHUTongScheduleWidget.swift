@@ -8,18 +8,30 @@ import WidgetKit
 enum ScheduleWidgetAppearance: String, AppEnum {
     case system, light, dark
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "外观"
+    #if LOCAL_SCHEDULE
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.system: "跟随系统", .light: "浅色", .dark: "深色"]
+    #else
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.system: "跟随应用", .light: "浅色", .dark: "深色"]
+    #endif
 }
 
 struct ScheduleWidgetConfiguration: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "课表设置"
-    static let description = IntentDescription("课表码留空时自动同步。无法同步时，可粘贴安大通生成的课表码。")
+    #if LOCAL_SCHEDULE
+    static let description = IntentDescription("课表码留空时自动同步。")
+    #else
+    static let description = IntentDescription("课表码留空时自动同步。可粘贴 8 位分享码，首次导入后保留本学期副本。")
+    #endif
     @Parameter(title: "外观", default: .system) var appearance: ScheduleWidgetAppearance
     @Parameter(title: "课表码") var scheduleCode: String?
 
     var isManual: Bool { !(scheduleCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    func source() -> ScheduleWidgetSnapshot {
+    func source() async -> ScheduleWidgetSnapshot {
+        #if LOCAL_SCHEDULE
         WidgetScheduleCode.snapshot(for: scheduleCode, shared: ScheduleWidgetSnapshotStore.loadSharedSnapshot)
+        #else
+        await WidgetShareStore.shared.snapshot(for: scheduleCode)
+        #endif
     }
 }
 
@@ -28,6 +40,7 @@ struct ScheduleWidgetEntry: TimelineEntry {
     let snapshot: ScheduleWidgetSnapshot
     var appearance: ScheduleWidgetAppearance = .system
     var manual = false
+    var theme = WidgetTheme()
 }
 
 struct ScheduleWidgetProvider: AppIntentTimelineProvider {
@@ -37,17 +50,18 @@ struct ScheduleWidgetProvider: AppIntentTimelineProvider {
     func snapshot(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> ScheduleWidgetEntry {
         if context.isPreview && !configuration.isManual { return ScheduleWidgetEntry(date: Date(), snapshot: .make(courses: Self.placeholderCourses, currentWeek: 1), appearance: configuration.appearance) }
         let now = Date()
-        return ScheduleWidgetEntry(date: now, snapshot: configuration.source().resolved(at: now),
-                                   appearance: configuration.appearance, manual: configuration.isManual)
+        return ScheduleWidgetEntry(date: now, snapshot: await configuration.source().resolved(at: now),
+                                   appearance: configuration.appearance, manual: configuration.isManual, theme: .read())
     }
     func timeline(for configuration: ScheduleWidgetConfiguration, in context: Context) async -> Timeline<ScheduleWidgetEntry> {
         let now = Date()
-        let source = configuration.source()
-        let entries = (0...48).compactMap { Calendar.current.date(byAdding: .minute, value: $0 * 30, to: now) }.map {
+        let source = await configuration.source()
+        let theme = WidgetTheme.read()
+        let entries = ScheduleWidgetTimeline.dates(source: source, now: now).map {
             ScheduleWidgetEntry(date: $0, snapshot: source.resolved(at: $0),
-                                appearance: configuration.appearance, manual: configuration.isManual)
+                                appearance: configuration.appearance, manual: configuration.isManual, theme: theme)
         }
-        return Timeline(entries: entries, policy: .atEnd)
+        return Timeline(entries: entries, policy: source.status == .importUnavailable ? .after(now.addingTimeInterval(300)) : .atEnd)
     }
     private static let placeholderCourses = (1...5).flatMap { day in
         [Course(weekday: day, startWeek: 1, endWeek: 16, location: "博学南楼 A301", name: day.isMultiple(of: 2) ? "计算机网络" : "移动应用开发", teacher: "", duration: 2, startPeriod: day.isMultiple(of: 2) ? 3 : 1, courseID: "widget-\(day)", weekIndexes: Array(1...16))]
@@ -60,8 +74,8 @@ struct AHUTongScheduleWidgetView: View {
     let entry: ScheduleWidgetEntry
     var body: some View {
         ScheduleWidgetContent(date: entry.date, snapshot: entry.snapshot, family: family,
-                              dark: entry.appearance == .dark || (entry.appearance == .system && colorScheme == .dark),
-                              manual: entry.manual)
+                              dark: entry.appearance == .dark || (entry.appearance == .system && entry.theme.isDark(system: colorScheme)),
+                              manual: entry.manual, tint: entry.theme.tint)
     }
 }
 
@@ -73,7 +87,7 @@ struct AHUTongScheduleWidget: Widget {
         }
         .configurationDisplayName("安大通课表")
         .description("查看课程与地点，支持深浅色配置")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 

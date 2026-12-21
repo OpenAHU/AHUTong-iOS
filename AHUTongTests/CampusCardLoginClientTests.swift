@@ -31,6 +31,28 @@ final class CampusCardLoginClientTests: XCTestCase {
         XCTAssertEqual(cookies.first(where: { $0.name == "JSESSIONID" })?.value, "rotated-test-only")
     }
 
+    func testFormPreservesSpecialCharactersAndSendsOnlyCampusServiceCookies() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CampusCardLoginTestURLProtocol.self]
+        configuration.httpCookieStorage = nil
+        let client = CampusCardLoginClient(session: URLSession(configuration: configuration))
+        let password = "a+b c&?=测试"
+        let credentials = LoginCredentials(studentID: "AB220001", password: password)
+        let cookies = [
+            CampusCookie(name: "JSESSIONID", value: "initial-test-only", domain: "adwmh.ahu.edu.cn", path: "/", secure: true, httpOnly: true),
+            CampusCookie(name: "CASTGC", value: "fixture", domain: ".ahu.edu.cn", path: "/", secure: true, httpOnly: true),
+            CampusCookie(name: "SESSION", value: "fixture", domain: "jw.ahu.edu.cn", path: "/", secure: true, httpOnly: true)
+        ]
+        let refreshed = try await client.login(credentials: credentials, captcha: "1234", cookies: cookies)
+        let request = try XCTUnwrap(CampusCardLoginTestURLProtocol.lastRequest.value)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "JSESSIONID=initial-test-only")
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertFalse(refreshed.contains { ["CASTGC", "SESSION"].contains($0.name) })
+        let form = String(decoding: try XCTUnwrap(CampusCardLoginTestURLProtocol.lastBody.value), as: UTF8.self)
+        XCTAssertTrue(form.contains("pwd=a%2Bb%20c%26%3F%3D"))
+        XCTAssertEqual(URLComponents(string: "?" + form)?.queryItems?.first { $0.name == "pwd" }?.value, password)
+    }
+
     func testMissingCaptchaSessionDoesNotSendLoginRequest() async {
         let client = CampusCardLoginClient()
 

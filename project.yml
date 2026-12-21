@@ -23,6 +23,7 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     CLANG_ENABLE_MODULES: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    AHUTONG_NOTICE_SUBSCRIPTIONS: ""
     AHUTONG_CANTEEN_WRITE_KEY_BASE64: ""
     AHUTONG_ACTIONS_RUN_NUMBER: 0
     AHUTONG_APP_GROUP: group.com.openahu.ahutong.shared
@@ -43,6 +44,9 @@ settings:
     TestFlight: *releaseSettings
 
 packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.21
   Sentry:
     url: https://github.com/getsentry/sentry-apple-binaries.git
     exactVersion: 9.31.0
@@ -53,7 +57,7 @@ targetTemplates:
     settings:
       base:
         MARKETING_VERSION: &tfVersion 1.0.0
-        CURRENT_PROJECT_VERSION: &tfBuild 3
+        CURRENT_PROJECT_VERSION: &tfBuild 5
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LOCAL_SCHEDULE"
         AHUTONG_SCHEDULE_ID: &tfID org.openahu.ahutong
         AHUTONG_APP_GROUP: group.$(AHUTONG_SCHEDULE_ID).shared
@@ -78,6 +82,7 @@ targets:
       - path: AHUTong/Core/Networking/NetworkTransport.swift
       - path: AHUTong/Features/Home/HomeDayViews.swift
       - path: AHUTong/Features/Schedule/ScheduleWeekGrid.swift
+      - path: AHUTong/Features/Schedule/ScheduleClock.swift
       - path: AHUTong/Features/Schedule/ScheduleWeekPresentation.swift
       - path: AHUTong/Features/Tools/ToolCard.swift
       - path: AHUTong/Features/PhoneBook
@@ -148,6 +153,7 @@ targets:
         buildPhase: resources
     dependencies:
       - target: AHUTongWidget
+      - package: ZIPFoundation
       - package: Sentry
         product: Sentry-Static
     settings:
@@ -159,9 +165,12 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: $(AHUTONG_SCHEDULE_ID)
           AHUTONG_APP_GROUP: group.$(AHUTONG_SCHEDULE_ID).shared
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) AHUTONG_TESTFLIGHT"
+          "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": AHUTong/AHUTongPush.entitlements
           "ONLY_ACTIVE_ARCH[sdk=iphonesimulator*]": YES
           EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) AppUpdateChecker.swift"
       base:
+        AHUTONG_TESTFLIGHT_VERSION: *tfVersion
+        AHUTONG_TESTFLIGHT_BUILD: *tfBuild
         PRODUCT_BUNDLE_IDENTIFIER: com.openahu.ahutong
         PRODUCT_NAME: AHUTong
         MARKETING_VERSION: 1.0.9
@@ -173,6 +182,7 @@ targets:
         INFOPLIST_FILE: AHUTong/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        HEADER_SEARCH_PATHS: "$(inherited) $(SDKROOT)/usr/include/libxml2"
         SWIFT_OBJC_BRIDGING_HEADER: AHUTong/Support/AHUTong-Bridging-Header.h
         CODE_SIGN_ENTITLEMENTS: AHUTong/AHUTong.entitlements
         LIBRARY_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)"
@@ -204,6 +214,7 @@ targets:
     sources:
       - path: AHUTongWidget
       - path: AHUTong/Core/Widget
+      - path: AHUTong/Core/Models/Semester.swift
       - path: AHUTong/Core/Models/Course.swift
       - path: AHUTong/Core/LiveActivity/CourseActivityAttributes.swift
     settings:
