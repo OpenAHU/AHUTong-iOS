@@ -198,8 +198,11 @@ final class ExperiencePolishUITests: XCTestCase {
         let app = launch()
         let balance = app.buttons["campus-card.balance"]
         XCTAssertTrue(balance.waitForExistence(timeout: 5))
+        XCTAssertTrue(balance.label.contains("校园卡"))
+        XCTAssertFalse(balance.label.contains("校园卡余额"))
         let collapsedHeight = balance.frame.height
-        balance.tap()
+        capture(app, "campus-card-payment-entry")
+        balance.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
         let code = app.buttons["campus-card.qr-refresh"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         // Existence precedes the expansion animation and asynchronous QR layout.

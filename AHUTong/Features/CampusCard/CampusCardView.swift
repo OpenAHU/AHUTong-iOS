@@ -409,17 +409,26 @@ struct CampusCardPanel: View {
     private var balanceCard: some View {
         HStack(spacing: 0) {
             Button { showsQRCode = true } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("校园卡余额").font(.headline.bold())
-                    balanceText.font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.72)
-                    balanceNote
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("校园卡").font(.headline.bold())
+                        balanceText.font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.72)
+                        balanceNote
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
+                .frame(maxHeight: .infinity)
+                .padding(.leading, 16)
+                .padding(.trailing, 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("campus-card.balance")
+            .accessibilityHint(preview ? "展开模拟付款码" : "展开付款码")
 
             Divider().padding(.vertical, 22)
 
