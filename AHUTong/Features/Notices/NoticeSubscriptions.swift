@@ -6,8 +6,6 @@ struct NoticeSubscriptions: Sendable {
         return Self(endpoint: endpoint)
     }
 
-    var manifestURL: URL { endpoint.deletingLastPathComponent().appending(path: "testflight.json") }
-
     let endpoint: URL
     let secure: any SecureStore
     let transport: any NetworkTransport
@@ -26,14 +24,11 @@ struct NoticeSubscriptions: Sendable {
     private struct Registration: Encodable {
         let deviceToken: String
         let channels: [String]
-        let version: String?
-        let build: Int?
     }
 
-    // One random credential per installation and endpoint. The APNs token itself is never cached.
-    func sync(_ channels: Set<NoticeChannel>, token: Data?, installed: ReleaseDiagnostics? = nil) async throws {
-        let desired = channels.map(\.rawValue) + (installed == nil ? [] : ["testflight"])
-        if let installed, installed.testFlightNumber == nil { throw CampusWebError.invalidResponse }
+    // Keep the installation credential across idempotent retries. Tokens stay in memory.
+    func sync(_ channels: Set<NoticeChannel>, token: Data?) async throws {
+        let desired = channels.map(\.rawValue)
         let account = endpoint.absoluteString
         var credential = try await secure.data(forAccount: account)
         if credential == nil {
@@ -53,8 +48,7 @@ struct NoticeSubscriptions: Sendable {
             request.httpMethod = "PUT"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let payload = Registration(deviceToken: token.map { String(format: "%02x", $0) }.joined(),
-                                       channels: desired.sorted(), version: installed?.version,
-                                       build: installed.flatMap { Int($0.build) })
+                                       channels: desired.sorted())
             request.httpBody = try JSONEncoder().encode(payload)
         }
         let (_, response) = try await DiagnosticLog.$suppressNetworkCapture.withValue(true) {

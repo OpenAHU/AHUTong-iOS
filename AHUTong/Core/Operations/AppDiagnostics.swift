@@ -6,10 +6,12 @@ enum DiagnosticSignal: String, CaseIterable, Sendable {
     case widgetWriteFailed = "widget-write-failed"
     case sessionRefreshFailed = "session-refresh-failed"
     case verification = "installation-verification"
+    case pushSyncFailed = "push-sync-failed"
 }
 
 enum DiagnosticStage: String, CaseIterable, Sendable {
     case startup, widgetPublish, refresh, verification
+    case pushRegistration, pushSubscription, pushRemoval
 }
 
 enum DiagnosticFailure: String, CaseIterable, Sendable {
@@ -20,6 +22,8 @@ enum DiagnosticFailure: String, CaseIterable, Sendable {
 
     static func classify(_ error: Error) -> Self {
         if let url = error as? URLError { return url.code == .timedOut ? .timedOut : .network }
+        if error is SecureStoreError { return .credentialsUnavailable }
+        if error is NetworkError { return .service }
         if error is DecodingError { return .invalidResponse }
         if let web = error as? CampusWebAuthenticationError {
             return switch web {
@@ -68,6 +72,7 @@ struct DiagnosticRecord: Hashable, Sendable {
     let failure: DiagnosticFailure
     var scope: CampusSessionScope? = nil
     var networkCode: Int? = nil
+    var httpStatus: Int? = nil
     var widgetIssue: WidgetSharingResolution.Issue? = nil
 
     var tags: [String: String] {
@@ -75,6 +80,7 @@ struct DiagnosticRecord: Hashable, Sendable {
                       "ahu.failure": failure.rawValue]
         if let scope { values["ahu.scope"] = scope.rawValue }
         if let networkCode { values["ahu.network_code"] = String(networkCode) }
+        if let httpStatus { values["ahu.http_status"] = String(httpStatus) }
         if let widgetIssue { values["ahu.widget_issue"] = widgetIssue.rawValue }
         return values
     }
@@ -143,6 +149,7 @@ enum DiagnosticsSanitizer {
             case "ahu.failure": DiagnosticFailure(rawValue: value) != nil
             case "ahu.scope": CampusSessionScope(rawValue: value) != nil
             case "ahu.widget_issue": WidgetSharingResolution.Issue(rawValue: value) != nil
+            case "ahu.http_status": Int(value).map { (100...599).contains($0) } ?? false
             case "ahu.network_code": Int(value).map { (-1_200 ... -1).contains($0) } ?? false
             case "dau_id": UUID(uuidString: value) != nil
             case "ui.route": value.range(of: #"^[a-z][a-z0-9._-]{0,79}$"#, options: .regularExpression) != nil
@@ -315,8 +322,10 @@ final class AppDiagnostics: @unchecked Sendable {
             inspectWidgetSharing()
             return
         }
-        record(DiagnosticRecord(signal: signal, stage: stage, failure: .classify(error),
-                                scope: scope, networkCode: (error as? URLError)?.code.rawValue))
+        var item = DiagnosticRecord(signal: signal, stage: stage, failure: .classify(error),
+                                    scope: scope, networkCode: (error as? URLError)?.code.rawValue)
+        if case NetworkError.unacceptableStatusCode(let code) = error { item.httpStatus = code }
+        record(item)
     }
 
     func inspectWidgetSharing() {

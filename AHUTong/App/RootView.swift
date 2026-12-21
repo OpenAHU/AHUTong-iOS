@@ -48,11 +48,7 @@ struct RootView: View {
     #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
     @ObservedObject private var debug = DebugSession.shared
     #endif
-    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-    @StateObject private var updateMonitor = TestFlightUpdateMonitor()
-    @State private var updatePrompt: TestFlightUpdate?
-    @State private var resolvingUpdate = false
-    #else
+    #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
     #endif
@@ -110,10 +106,12 @@ struct RootView: View {
                                         .appBackground()
                                 }
                                 .toolbar { rootToolbar(for: tab) }
+                                #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
                                 .task(id: selectedTab == tab && canPresentUpdate) {
                                     guard selectedTab == tab, canPresentUpdate else { return }
                                     await checkForUpdate()
                                 }
+                                #endif
                         }
                         .tabItem {
                             Label {
@@ -153,9 +151,7 @@ struct RootView: View {
         .overlay { DebugFPSOverlay() }
         .modifier(TestFlightPrompt(update: $debug.prompt))
         #endif
-        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        .modifier(TestFlightPrompt(update: $updatePrompt, acknowledged: updateMonitor.markPresented))
-        #else
+        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         .alert("有可用更新", isPresented: Binding(
             get: { updatePrompt != nil }, set: { if !$0 { updatePrompt = nil } }
         )) {
@@ -196,19 +192,9 @@ struct RootView: View {
             }
         }
         .retryOnReconnect {
-            if push.feedback != nil && !push.updating { restoreCampusPush() }
+            if push.needsRetry && !push.updating { restoreCampusPush() }
         }
         .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
-        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        .onChange(of: push.permitsUpdateChecks) { _, permitted in
-            if !permitted { updatePrompt = nil }
-        }
-        .onChange(of: push.foregroundUpdate) { _, number in
-            guard let number else { return }
-            push.foregroundUpdate = nil
-            if canPresentUpdate { resolveUpdate(number, userTapped: false) }
-        }
-        #endif
         .onChange(of: selectedTab) { previous, current in
             AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection
@@ -264,24 +250,19 @@ struct RootView: View {
         }
     }
 
+    #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
     // The tab root's task is cancelled when a destination (including payment) covers it.
     private func checkForUpdate() async {
         await updateMonitor.check()
         guard canPresentUpdate, !Task.isCancelled, updatePrompt == nil,
               let update = updateMonitor.available else { return }
         updatePrompt = update
-        #if !AHUTONG_TESTFLIGHT && !AHUTONG_ALPHA
         updateMonitor.markPresented(update)
-        #endif
     }
 
     private var canPresentUpdate: Bool {
         #if DEBUG || AHUTONG_ALPHA || AHUTONG_TESTFLIGHT
         if debug.prompt != nil { return false }
-        #endif
-        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        guard push.permitsUpdateChecks, onboardingModel.consent.privacyDecision == .accepted,
-              !toolsSearchPresented, !resolvingUpdate else { return false }
         #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
@@ -292,6 +273,8 @@ struct RootView: View {
         case .loading, .signedOut: return false
         }
     }
+
+    #endif
 
     private var tabSelection: Binding<AppTab> {
         Binding(get: { selectedTab }, set: { tab in
@@ -426,42 +409,8 @@ struct RootView: View {
             resetNavigationRoot(.tools)
             selectedTab = .tools
             toolsPath.append(channel)
-        case let .testFlight(number):
-            #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-            resolveUpdate(number, userTapped: true)
-            #else
-            break
-            #endif
         }
     }
-
-    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-    private func resolveUpdate(_ number: [Int], userTapped: Bool) {
-        guard !resolvingUpdate, push.enabled, push.selection.updates else { return }
-        resolvingUpdate = true
-        Task {
-            defer { resolvingUpdate = false }
-            do {
-                let update = try await updateMonitor.resolvePush(number, userTapped: userTapped)
-                guard push.enabled, push.selection.updates, scenePhase == .active,
-                      onboardingModel.consent.privacyDecision == .accepted else { return }
-                guard let update else {
-                    if userTapped { toastCenter.show("当前没有可安装的新版本") }
-                    return
-                }
-                if userTapped {
-                    updatePrompt = nil
-                    openURL(update.destination) { opened in
-                        if opened { updateMonitor.markPresented(update) }
-                        else { toastCenter.show("无法打开 TestFlight") }
-                    }
-                } else if updatePrompt == nil { updatePrompt = update }
-            } catch {
-                if userTapped { toastCenter.show("暂时无法核实新版本，请稍后重试") }
-            }
-        }
-    }
-    #endif
 
     private var availableTabs: [AppTab] {
         if case .experience = appModel.sessionState {
