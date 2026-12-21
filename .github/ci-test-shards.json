@@ -49,6 +49,7 @@
   ],
   "ui-settings": [
     "AppShellUITests/testTenTapsRevealDebugPanelAndSimulateUpdate",
+    "AppShellUITests/testTimelineDemoSwitchesIdentityAndTimeWithoutChangingSettings",
     "AppShellUITests/testGraduatePreviewReturnsToOriginalAccount",
     "AppShellUITests/testGraduatePreviewFloatingControlAndCardAndPublicTools",
     "SettingsExperienceUITests",
