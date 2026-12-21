@@ -95,7 +95,7 @@ struct ToolDestination: View {
         case .exam: ExamView(appModel: appModel).id(accountID)
         case .schoolCalendar: SchoolCalendarView()
         case .programCompletion: ProgramCompletionView(appModel: appModel)
-        case .freeClassroom: FreeClassroomView(appModel: appModel)
+        case .freeClassroom: FreeClassroomView(appModel: appModel).id(accountID)
         case .attendance: AttendanceView(appModel: appModel).id(accountID)
         case .lostFound: LostFoundView(appModel: appModel).id(accountID)
         case .weather: WeatherView()

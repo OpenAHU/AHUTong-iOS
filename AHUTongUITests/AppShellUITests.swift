@@ -92,6 +92,26 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testFreeClassroomCampusSwitchReturnsLongheResults() {
+        let app = XCUIApplication()
+        launchDemo(app)
+        defer { app.terminate() }
+        openTool("tools.free-classroom", app: app)
+        let campus = app.descendants(matching: .any).matching(NSPredicate(format: "label == '龙河校区'")).firstMatch
+        XCTAssertTrue(campus.waitForExistence(timeout: 4))
+        campus.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == '龙河教学主楼'")).firstMatch.waitForExistence(timeout: 4))
+        let search = app.buttons["free-classroom.search"]
+        if !search.isHittable { app.swipeUp() }
+        search.tap()
+        XCTAssertTrue(app.staticTexts["共 3 间"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["72 座"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '龙河教学主楼'")).firstMatch.exists)
+        app.buttons["free-classroom.filters"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == '磬苑校区'")).firstMatch.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
     func testFreeClassroomsFromTools() {
         let app = XCUIApplication()
         launchDemo(app)
@@ -395,7 +415,9 @@ final class AppShellUITests: XCTestCase {
             openTool("tools.free-classroom", app: app)
             if state == "error" {
                 XCTAssertTrue(app.buttons["free-classroom.retry"].waitForExistence(timeout: 5))
-                XCTAssertFalse(app.buttons["free-classroom.search"].isEnabled)
+                XCTAssertTrue(app.buttons["free-classroom.search"].isEnabled)
+                app.buttons["free-classroom.search"].tap()
+                XCTAssertTrue(app.buttons["free-classroom.retry-search"].waitForExistence(timeout: 4))
             } else {
                 app.buttons["free-classroom.search"].tap()
             }
