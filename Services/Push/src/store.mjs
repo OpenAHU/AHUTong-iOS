@@ -49,9 +49,10 @@ export async function subscribe(db, id, item, now, secret) {
 }
 
 export async function getManifest(db, now) {
-  const row = await db.prepare("SELECT manifest FROM feeds WHERE channel='testflight' AND checked>? AND expires>?")
-    .bind(now - 15 * minute, now).first();
-  return row?.manifest ? JSON.parse(row.manifest) : null;
+  const row = await db.prepare("SELECT manifest,checked,expires FROM feeds WHERE channel=?").bind("testflight").first();
+  if (!row?.manifest || row.expires <= now) return null;
+  if (row.checked <= now - 15 * minute) return undefined;
+  return JSON.parse(row.manifest);
 }
 
 // Insert the event and its audience in one D1 transaction. Only a newly inserted event can fan out.
@@ -91,12 +92,16 @@ export async function publishRelease(db, release, now) {
   await db.batch(queries);
 }
 
+function noticeID(channel, url) {
+  return digest(channel + "/" + url.replace(/\/pagem\.htm$/, "/page.htm"));
+}
+
 export async function publishNotices(db, channel, articles, now) {
   if (!articles.length) throw new Error("empty source");
   const baseline = await db.prepare("SELECT checked FROM feeds WHERE channel=?").bind(channel).first();
   const queries = [];
   const items = articles.slice(0, 20);
-  const ids = await Promise.all(items.map(a => digest(channel + "/" + a.url)));
+  const ids = await Promise.all(items.map(a => noticeID(channel, a.url)));
   const known = await db.prepare("SELECT id FROM events WHERE id IN (" + ids.map(() => "?").join(",") + ")")
     .bind(...ids).all();
   const seen = new Set(known.results.map(row => row.id));
@@ -120,6 +125,13 @@ export async function pending(db, now, limit) {
     "ORDER BY due LIMIT ?").bind(now, limit).all()).results;
 }
 
+async function repostID(row) {
+  if (row.channel !== "campus" && row.channel !== "graduate") return null;
+  const url = JSON.parse(row.payload).url;
+  if (!url?.startsWith("https://www.ahu.edu.cn/")) return null;
+  return noticeID(row.channel === "campus" ? "graduate" : "campus", url);
+}
+
 export async function dispatch(db, now, send, targets = null) {
   const rows = targets ?? await pending(db, now, 6);
   for (const { event, install, attempts } of rows) {
@@ -127,16 +139,37 @@ export async function dispatch(db, now, send, targets = null) {
       "WHERE event=? AND install=? AND state='pending' AND due<=? AND attempts=?")
       .bind(now + 2 * minute, event, install, now, attempts).run();
     if (!lease.meta.changes) continue;
-    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,i.token,i.updated,e.channel FROM deliveries d " +
+    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,i.token,i.updated,e.channel,e.version_key FROM deliveries d " +
       "JOIN events e ON e.id=d.event JOIN installs i ON i.id=d.install " +
       "WHERE d.event=? AND d.install=? AND e.expires>? AND e.channel IN (SELECT value FROM json_each(i.channels)) " +
       "AND (e.version_key IS NULL OR i.version_key<e.version_key)").bind(event, install, now).first();
     let state = "expired";
     if (row) {
-      try {
-        if (row.channel === "testflight" && !(await getManifest(db, now))) state = "retry";
-        else state = await send(row);
-      } catch { state = "retry"; }
+      if (row.channel === "testflight") {
+        const manifest = await getManifest(db, now);
+        if (manifest === undefined) {
+          // No APNs attempt. Wait for Apple to confirm availability again, without spending the retry budget.
+          await db.prepare("UPDATE deliveries SET attempts=?,due=? WHERE event=? AND install=? AND attempts=? AND state='pending'")
+            .bind(attempts, now + 5 * minute, event, install, attempts + 1).run();
+          continue;
+        }
+        if (!manifest || versionKey(manifest.version, manifest.build) !== row.version_key) {
+          await db.prepare("DELETE FROM deliveries WHERE event=? AND install=? AND state='pending'")
+            .bind(event, install).run();
+          continue;
+        }
+      }
+      // A school article can also appear in the graduate feed. Keep each audience, claim once per installation.
+      const other = await repostID(row);
+      const claim = await db.prepare("UPDATE deliveries SET state='sending' WHERE event=? AND install=? AND attempts=? " +
+        "AND state='pending' AND NOT EXISTS (SELECT 1 FROM deliveries WHERE event=? AND install=? " +
+        "AND state IN ('sending','sent','uncertain'))")
+        .bind(event, install, attempts + 1, other, install).run();
+      if (claim.meta.changes) {
+        try { state = await send(row); } catch { state = "uncertain"; }
+      } else {
+        state = "duplicate";
+      }
       if (state === "invalid") {
         await db.prepare("DELETE FROM installs WHERE id=? AND token=? AND updated=?").bind(install, row.token, row.updated).run();
       }
