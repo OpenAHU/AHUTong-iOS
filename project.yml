@@ -165,6 +165,7 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: $(AHUTONG_SCHEDULE_ID)
           AHUTONG_APP_GROUP: group.$(AHUTONG_SCHEDULE_ID).shared
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) AHUTONG_TESTFLIGHT"
+          AHUTONG_NOTICE_SUBSCRIPTIONS: "https://ahutong-push.hermit403.workers.dev/v1/subscriptions"
           "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": AHUTong/AHUTongPush.entitlements
           "ONLY_ACTIVE_ARCH[sdk=iphonesimulator*]": YES
           EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) AppUpdateChecker.swift"
