@@ -453,7 +453,7 @@ private struct AndroidPreferencesView: View {
                                      isOn: $prefersCMB, identifier: "preferences.cmb-card-recharge")
                 }
                 Section("通知") {
-                    if CampusPush.shared.configured && !appModel.isGraduatePreview {
+                    if (CampusPush.shared.configured || AppRuntime.isDemoSession) && !appModel.isGraduatePreview {
                         NavigationLink("推送通知") { PushPreferencesView() }
                             .accessibilityIdentifier("preferences.push")
                     }

@@ -35,10 +35,12 @@ struct PushSelection: Equatable, Sendable {
         (campuses.map(\.rawValue) + (updates ? ["testflight"] : [])).sorted()
     }
 
-    func eligible(forPostgraduate postgraduate: Bool) -> Self {
-        var allowed = self
-        if !postgraduate { allowed.campuses.remove(.graduate) }
-        return allowed
+    subscript(channel: NoticeChannel) -> Bool {
+        get { campuses.contains(channel) }
+        set {
+            if newValue { campuses.insert(channel) }
+            else { campuses.remove(channel) }
+        }
     }
 
     var isEmpty: Bool { campuses.isEmpty && !updates }
@@ -55,9 +57,11 @@ final class CampusPush: ObservableObject {
     private let key = "campus-notices.subscriptions"
     private let deleteKey = "campus-notices.pending-delete"
     private let selectionKey = "push.preferences"
-    @Published private(set) var selection: PushSelection
-    @Published private(set) var postgraduate = false
+    // Older builds stored the graduate choice even when it was hidden for undergraduates.
+    private let undergraduateOptInKey = "push.preferences.undergraduate.graduate"
+    private var postgraduate = false
     private var preferences: PushSelection
+    @Published private(set) var selection: PushSelection
     @Published private(set) var enabled: Bool
     @Published private(set) var updating = false
     @Published private(set) var feedback: String?
@@ -89,15 +93,15 @@ final class CampusPush: ObservableObject {
         let active = store.stringArray(forKey: key) ?? []
         let stored = store.stringArray(forKey: selectionKey) ?? (active.isEmpty ? nil : active)
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        let initial = PushSelection(stored, supportsUpdates: true)
+        let supportsUpdates = true
         #else
-        let initial = PushSelection(stored, supportsUpdates: false)
+        let supportsUpdates = false
         #endif
-        preferences = initial
-        selection = initial
-        // Preserve the original choices before migrating an installation's active channels.
+        preferences = PushSelection(stored, supportsUpdates: supportsUpdates)
+        let registered = PushSelection(active, supportsUpdates: supportsUpdates)
+        selection = active.isEmpty ? preferences : registered
         if let stored, store.object(forKey: selectionKey) == nil { store.set(stored, forKey: selectionKey) }
-        enabled = !active.isEmpty && !initial.isEmpty
+        enabled = !registered.isEmpty
     }
 
     var configured: Bool { subscriptions != nil }
@@ -117,12 +121,13 @@ final class CampusPush: ObservableObject {
     }
 
     func restore(allowed: Bool, postgraduate: Bool = false) {
-        guard configured else { return }
         self.allowed = allowed
         self.postgraduate = allowed && postgraduate
-        let filtered = preferences.eligible(forPostgraduate: self.postgraduate)
-        let changed = selection != filtered
-        selection = filtered
+        var resolved = preferences
+        if !self.postgraduate { resolved[.graduate] = defaults.bool(forKey: undergraduateOptInKey) }
+        let changed = selection != resolved
+        selection = resolved
+        guard configured else { return }
         if let route, !accepts(route) { self.route = nil }
         if !allowed && enabled {
             setEnabled(false)
@@ -134,16 +139,19 @@ final class CampusPush: ObservableObject {
         }
     }
 
+    // A pending DELETE has no channels, so local choices can still be edited.
+    var canEditSelection: Bool { !updating || (!enabled && saving) }
+
     func changeSelection(_ desired: PushSelection) {
-        let filtered = desired.eligible(forPostgraduate: postgraduate)
-        guard !updating, filtered != selection else { return }
-        selection = filtered
-        preferences.updates = filtered.updates
-        for channel in NoticeChannel.allCases where postgraduate || channel != .graduate {
-            if filtered.campuses.contains(channel) { preferences.campuses.insert(channel) }
-            else { preferences.campuses.remove(channel) }
+        guard canEditSelection, desired != selection else { return }
+        var saved = desired
+        if !postgraduate {
+            defaults.set(desired[.graduate], forKey: undergraduateOptInKey)
+            saved[.graduate] = preferences[.graduate]
         }
-        if enabled { setEnabled(!filtered.isEmpty) }
+        preferences = saved
+        selection = desired
+        if enabled { setEnabled(!desired.isEmpty) }
         else { defaults.set(preferences.values, forKey: selectionKey) }
     }
 
@@ -163,7 +171,6 @@ final class CampusPush: ObservableObject {
     private func setEnabled(_ enable: Bool) {
         permissionDenied = false
         enabled = enable
-        // Persist choices separately so a filtered undergraduate sync never disables a graduate default.
         defaults.set(preferences.values, forKey: selectionKey)
         defaults.set(current.values, forKey: key)
         defaults.set(!enabled, forKey: deleteKey)
@@ -205,7 +212,7 @@ final class CampusPush: ObservableObject {
         guard waitingForToken else { return }
         waitingForToken = false
         updating = false
-        feedback = "暂时无法注册通知"
+        feedback = "暂时无法注册通知，将自动重试。"
         scheduleRetry()
     }
 
@@ -247,7 +254,15 @@ final class CampusPush: ObservableObject {
                 lastSync = Date()
                 retrySeconds = 15
             } catch {
-                feedback = requested.isEmpty ? "退订待同步" : "订阅尚未同步"
+                let status = requested.isEmpty ? "本机已关闭通知，退订尚未同步" : "通知设置尚未同步"
+                let reason: String
+                switch error {
+                case NetworkError.unacceptableStatusCode(let code): reason = "（HTTP \(code)）"
+                case is URLError: reason = "（网络连接失败）"
+                case is SecureStoreError: reason = "（无法访问钥匙串）"
+                default: reason = ""
+                }
+                feedback = "\(status)\(reason)，将自动重试。"
                 lastSync = nil
                 scheduleRetry()
             }
@@ -274,15 +289,19 @@ struct PushPreferencesView: View {
                 Toggle("接收通知", isOn: Binding(get: { push.enabled }, set: { enabled in
                     Task { await push.request(enabled) }
                 }))
-                .disabled(push.updating || push.selection.isEmpty)
+                .disabled(!push.configured || push.updating || push.selection.isEmpty)
                 if push.updating { CenteredLoadingRow("正在同步...") }
                 if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("在系统设置中允许通知", destination: url)
-                } else if let feedback = push.feedback {
-                    Button("\(feedback)，重试") { push.synchronize() }.disabled(push.updating)
+                } else if push.feedback != nil {
+                    Button("重新同步") { push.synchronize() }.disabled(push.updating)
                 }
             } footer: {
-                Text("启用 APNs 推送通知")
+                if let feedback = push.feedback {
+                    Text(feedback)
+                } else if !push.enabled {
+                    Text("开启接收通知后，以下选择才会生效。")
+                }
             }
             #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
             Section {
@@ -292,7 +311,7 @@ struct PushPreferencesView: View {
                     push.changeSelection(selection)
                 }))
                 .accessibilityIdentifier("preferences.testflight-notifications")
-                .disabled(push.updating)
+                .disabled(!push.canEditSelection)
             } footer: {
                 Text("启用更新推送")
             }
@@ -319,13 +338,14 @@ struct PushPreferencesView: View {
             }
             #endif
             Section("校园通知") {
-                ForEach(NoticeChannel.allCases.filter { push.postgraduate || $0 != .graduate }) { channel in
-                    Toggle(channel.title, isOn: Binding(get: { push.selection.campuses.contains(channel) }, set: { value in
+                ForEach(NoticeChannel.allCases) { channel in
+                    Toggle(channel.title, isOn: Binding(get: { push.selection[channel] }, set: { value in
                         var selection = push.selection
-                        if value { selection.campuses.insert(channel) } else { selection.campuses.remove(channel) }
+                        selection[channel] = value
                         push.changeSelection(selection)
                     }))
-                }.disabled(push.updating)
+                    .accessibilityIdentifier("preferences.push.\(channel.rawValue)")
+                }.disabled(!push.canEditSelection)
             }
         }
         .navigationTitle("推送通知")

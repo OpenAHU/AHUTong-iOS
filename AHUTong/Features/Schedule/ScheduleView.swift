@@ -580,7 +580,7 @@ struct ScheduleView: View {
         }
         return ScheduleWeekGrid(courses: shown, presentation: presentation, currentDisplayWeek: currentDisplayWeek,
             currentWeekdayIndex: currentWeekdayIndex, showAllCourses: showAllCourses,
-            compactPeriods: appModel.isPostgraduate, selectedWeek: $selectedWeek, selectedCourse: $selectedCourse, date: model.date)
+            selectedWeek: $selectedWeek, selectedCourse: $selectedCourse, date: model.date)
     }
 
     private var currentWeekdayIndex: Int {
