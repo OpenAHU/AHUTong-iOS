@@ -58,6 +58,49 @@ test("Worker bundle refuses unsigned events, enforces sandbox allowlist and supp
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM installs").first()).n,0);
 });
 
+test("Registration-only mode accepts preferences and deletion but cannot notify, collect or expose stale builds", async () => {
+  const { default: service } = await import("../src/index.mjs");
+  const env = {DB:db, PUSH_MODE:"register", TOKEN_AES_KEY:secret, APNS_TEAM_ID:"team", APNS_KEY_ID:"id",
+    APNS_PRIVATE_KEY:"unused", ASC_GROUP_ID:"example", NOTICE_SOURCES:"campus,graduate,academic",
+    JOBS:{sendBatch:()=>assert.fail("unexpected queue operation")}};
+  const request = method => service.fetch(new Request(host+"/v1/subscriptions", {
+    method, headers:{Authorization:"Bearer "+"b".repeat(96)},
+    body:method==="PUT" ? JSON.stringify({deviceToken:device(2),channels:["testflight","campus"],version:"1.0.0",build:4}) : undefined
+  }),env);
+  assert.equal((await request("PUT")).status,204);
+  await publishRelease(db,build5,now);
+  assert.equal((await service.fetch(new Request(host+"/v1/testflight.json"),env)).status,404);
+  const rows = await pending(db,now,6);
+  assert.equal(rows.length,1);
+  await service.queue({messages:[{body:rows,ack(){}}]},env);
+  for (let i=0; i<5; i++) await service.scheduled({scheduledTime:now+i*60000},env);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM notice_checks").first()).n,0);
+  assert.equal((await db.prepare("SELECT attempts FROM deliveries").first()).attempts,0);
+  assert.equal((await request("DELETE")).status,204);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM installs").first()).n,0);
+  env.PUSH_MODE="off";
+  assert.equal((await request("PUT")).status,503);
+  assert.equal((await request("DELETE")).status,204);
+});
+
+test("Production refuses manual, mismatched and disabled sources at dispatch", async () => {
+  const { productionEventAllowed } = await import("../src/index.mjs");
+  const env={PUSH_MODE:"production",NOTICE_SOURCES:"campus"};
+  const notice={event:"a".repeat(64),batch:"generated",channel:"campus",payload:JSON.stringify({
+    aps:{category:"ahu.campus-notice"},channel:"campus",url:"https://www.ahu.edu.cn/2026/1221/c15046a99/page.htm"})};
+  assert.ok(productionEventAllowed(env,notice));
+  assert.ok(!productionEventAllowed(env,{...notice,batch:"alpha-manual"}));
+  assert.ok(!productionEventAllowed(env,{...notice,event:"alpha-123"}));
+  assert.ok(!productionEventAllowed({...env,NOTICE_SOURCES:"academic"},notice));
+  assert.ok(!productionEventAllowed({...env,SANDBOX_TOPIC:"alpha"},notice));
+  const tf={event:"tf-"+build5.key,channel:"testflight",version_key:build5.key,
+    payload:JSON.stringify({aps:{category:"ahu.testflight"},version:"1.0.0",build:5})};
+  assert.ok(!productionEventAllowed(env,tf));
+  const asc={...env,ASC_GROUP_ID:"abc",ASC_KEY_ID:"k",ASC_ISSUER_ID:"issuer",ASC_PRIVATE_KEY:"fixture"};
+  assert.ok(productionEventAllowed(asc,tf));
+  assert.ok(!productionEventAllowed(asc,{...tf,version_key:versionKey("1.0.0",6)}));
+});
+
 test("Only the paired alpha can retry its own pending manual test on sync",async()=>{
   const {default:service}=await import("../src/index.mjs");
   const env={DB:db,PUSH_MODE:"sandbox",SANDBOX_TOPIC:"test.alpha",SANDBOX_TOKEN_HASH:await digest(device(1)),
@@ -108,7 +151,7 @@ test("Deployed bundle can sign and send through the Workers fetch implementation
 
 test("Real Worker parser separates public list failures from a verified baseline", async t=>{
   const worker=await mf.getWorker();
-  const start=Math.floor(now/300000)*300000;
+  const start=Date.parse("2026-12-21T02:00:00Z");
   simulatedFetch = request => {
     const host=new URL(request.url).hostname;
     if (host==="jwc.ahu.edu.cn") return new Response("public list unavailable",{status:412});
@@ -159,7 +202,7 @@ test("Single version source, one delivery per older opt-in, fresh check after qu
 
 test("No history spam on initial sync; temporary errors retry, APNs 410 retires a device",async()=>{
   await subscribe(db,"a",selection(1),now,secret);
-  const article=n=>({title:"notice "+n,date:new Date(now).toISOString().slice(0,10),
+  const article=n=>({title:"notice "+n,date:new Date(now + 8 * 3600000).toISOString().slice(0,10),
     url:"https://jwc.ahu.edu.cn/2026/1123/c10314a"+n+"/page.htm"});
   await publishNotices(db,"academic",[article(1)],now);
   assert.equal((await pending(db,now,10)).length,0);
@@ -238,7 +281,7 @@ test("An old availability snapshot cannot redirect a user or authorize a delayed
 test("Queues carry identifiers only and ignore delayed duplicate batches",async()=>{
   const {default:service}=await import("../src/index.mjs");
   await subscribe(db,"a",selection(1),now,secret);
-  const article=n=>({title:"notice",date:new Date(now).toISOString().slice(0,10),
+  const article=n=>({title:"notice",date:new Date(now + 8 * 3600000).toISOString().slice(0,10),
     url:"https://jwc.ahu.edu.cn/2026/1123/c10314a"+n+"/page.htm"});
   await publishNotices(db,"academic",[article(1)],now);
   await publishNotices(db,"academic",[article(2)],now+1);
@@ -311,7 +354,7 @@ test("Scheduled source recovery seeds once, then delivers only new opted-in arti
   const tick = minute => worker.scheduled({scheduledTime:start+minute*60000,cron:"* * * * *"});
   const sent=[];
   let articles = [];
-  const day = new Date(now).toISOString().slice(0,10);
+  const day = new Date(now + 8 * 3600000).toISOString().slice(0,10);
   simulatedFetch = async request => {
     const host = new URL(request.url).hostname;
     if (host === "api.sandbox.push.apple.com") {
@@ -353,8 +396,21 @@ test("Scheduled source recovery seeds once, then delivers only new opted-in arti
   assert.equal(sent.length,1);
 });
 
+test("Source recovery cannot flood devices with old or not-yet-published notices", async()=>{
+  const start=Date.parse("2026-12-20T03:00:00Z");
+  const day=86400000;
+  const article=(id,date)=>({title:"notice",date,url:"https://jwc.ahu.edu.cn/2026/1221/c10314a"+id+"/page.htm"});
+  await subscribe(db,"device",selection(1),start,secret);
+  await publishNotices(db,"academic",[article(1,"2026-12-20")],start);
+  await publishNotices(db,"academic",[article(2,"2026-12-21"),article(3,"2026-12-22")],start+2*day);
+  await publishNotices(db,"academic",[article(4,"2026-12-23"),article(5,"2026-12-20")],start+2*day+5000);
+  assert.equal((await pending(db,start+3*day,10)).length,0);
+  await publishNotices(db,"academic",[article(4,"2026-12-23")],start+3*day);
+  assert.equal((await pending(db,start+3*day,10)).length,1);
+});
+
 test("A cross-post reaches each eligible installation once even when the two dispatches race", async()=>{
-  const date = new Date(now).toISOString().slice(0,10);
+  const date = new Date(now + 8 * 3600000).toISOString().slice(0,10);
   const article = n => ({title:"notice",date,url:"https://www.ahu.edu.cn/2026/1221/c15046a"+n+"/page.htm"});
   for (const [id,channels] of [[1,["campus"]],[2,["graduate"]],[3,["graduate","campus"]],[4,["academic"]]]) {
     await subscribe(db,install(id),registration({deviceToken:device(id),channels}),now,secret);
@@ -369,7 +425,7 @@ test("A cross-post reaches each eligible installation once even when the two dis
 });
 
 test("Mobile URL aliases and a lost APNs response do not cause a second attempt", async()=>{
-  const date = new Date(now).toISOString().slice(0,10);
+  const date = new Date(now + 8 * 3600000).toISOString().slice(0,10);
   const article = suffix => ({title:"notice",date,url:"https://graschool.ahu.edu.cn/2026/1221/c9577a2/"+suffix+".htm"});
   await subscribe(db,"device",registration({deviceToken:device(1),channels:["graduate"]}),now,secret);
   await publishNotices(db,"graduate",[{...article("page"),url:article("page").url.replace("a2/","a1/")}],now);
@@ -404,7 +460,7 @@ test("Stale Apple availability pauses delivery until the same group recovers", a
 });
 
 test("An interrupted send remains claimed even after the old two-minute lease expires", async()=>{
-  const date=new Date(now).toISOString().slice(0,10);
+  const date=new Date(now + 8 * 3600000).toISOString().slice(0,10);
   const article=n=>({date,title:"notice",url:"https://www.ahu.edu.cn/2026/1221/c15046a"+n+"/page.htm"});
   await subscribe(db,"client",registration({deviceToken:device(1),channels:["campus"]}),now,secret);
   await publishNotices(db,"campus",[article(1)],now);

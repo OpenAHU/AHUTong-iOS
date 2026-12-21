@@ -16,13 +16,13 @@ npm test
 在 Edge 的 Cloudflare 控制台分别管理 alpha 和 TestFlight。每端使用独立 Worker、D1、令牌加密密钥和仅限该应用及环境的 Apple 推送密钥。不要把生产密钥共享到预览环境。只托管凭据时保持 `PUSH_MODE=off`，不要启动生产定时器。
 
 1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql)、[限流表](migrations/0002_rate_buckets.sql)、[投递结果](migrations/0003_receipt.sql) 和 [来源检查](migrations/0004_notice_checks.sql)，把数据库绑定为 `DB`。
-2. 运行 `npm run check`，将生成的 `build/index.js` 全文部署到目标 Worker 的模块入口。检查 `GET /health` 确认表结构。此检查不验证 APNs。
+2. 运行 `npm run check`，将生成的 `build/index.js` 全文部署到目标 Worker 的模块入口。检查 `GET /health` 返回的 JSON 中 `ok` 为 true。默认模板也可能返回 200，健康检查不验证 APNs。
 3. 配置下表的变量和加密 Secrets。启用接收前配置每分钟一次的 Cron 触发器。在弹窗点「添加」后，还要点击设置页底部的「保存」，刷新页面确认「下次」仍显示时间。检查第一次实际调用，确认过期清理可以持续执行。首次生效可能需要 [最多 15 分钟](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。停用发信但仍有历史数据时保留清理任务。
 4. 未配置原生限流绑定时，用 D1 按来源和分钟限制订阅及事件请求。只保存当前时间窗的来源摘要和请求次数，过期后每小时清理。大流量部署优先在边缘限流，减少数据库写入。
 
 | 变量 | 用途 |
 |---|---|
-| `PUSH_MODE` | `off` 禁止登记与发送，`sandbox` 仅限已指定测试设备，`production` 用于正式 TestFlight |
+| `PUSH_MODE` | `off` 禁止登记与发送，`register` 仅允许生产端登记、退订和过期清理，`sandbox` 仅限已指定测试设备，`production` 启用已配置的正式来源 |
 | `NOTICE_SOURCES` | 通过实测的栏目，使用英文逗号分隔的 `campus,academic,graduate` 子集。空值关闭学校公告采集 |
 | `ASC_GROUP_ID` | App Store Connect 公开外测组的资源 ID。生产环境缺失时不发布 TestFlight 版本清单或新版本事件 |
 | `TF_MANIFEST` | 可选。alpha 仅从可信的生产服务读取公开的 `/v1/testflight.json`，不持有生产端的 App Store Connect 密钥。未配置时不采集新版本 |
@@ -40,9 +40,9 @@ App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `
 ## iOS 订阅和版本检查
 
 - App 构建时注入 `AHUTONG_NOTICE_SUBSCRIPTIONS=https://实际域名/v1/subscriptions`，在 xcconfig 中使用 `https:/$()/实际域名/v1/subscriptions` 避免双斜杠被解析为注释。先核对成品 Info.plist 和签名权限。没有服务地址时不请求远程推送权限。
-- `PUT /v1/subscriptions` 使用随机安装凭证与必选的 APNs 令牌、所选栏目，只在订阅 `testflight` 时带版本与整数构建号。使用同一凭证的 `DELETE` 可以重复执行。不要记录 Authorization 和请求体。
+- `PUT /v1/subscriptions` 使用随机安装凭证与必选的 APNs 令牌、所选栏目，只在订阅 `testflight` 时带版本与整数构建号。使用同一凭证的 `DELETE` 可以重复执行。登记和退订只接受 204 确认，网络恢复后重试最新选择。不要记录 Authorization 和请求体。
 - 只从推送服务的 `GET /v1/testflight.json` 读取 App Store Connect 核实的外测构建。没有可安装版本或已过期时返回 404。超过 15 分钟未核实且构建尚未过期时返回 503，暂停队列并保留待发记录。alpha 不使用官网清单。
-- 通知只携带版本信息或白名单内的学校文章地址。App 不采信通知里的 TestFlight 跳转地址，点击后再次核验清单。校园公告首次读取只建立基线。HTTP 412、解析失败和空列表均保留旧记录。保持失败来源关闭，先确认官方可用数据源。
+- 通知只携带版本信息或白名单内的学校文章地址。App 不采信通知里的 TestFlight 跳转地址，点击后再次核验清单。校园公告首次读取或中断满 24 小时后恢复时只建立基线，不补发历史列表。HTTP 412、解析失败和空列表均保留旧记录。保持失败来源关闭，先确认官方可用数据源。
 
 ## 手动发送单机测试
 
@@ -63,7 +63,7 @@ App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `
 }
 ```
 
-投递前重新核对订阅与版本，同一安装在投递窗口内对学校和研究生院转载的同一链接只发送一次。首次成功抓取仅建立基线。投递前记录发送状态，签名失败或 Apple 明确返回可重试的错误时退避重试，失效令牌会被清理。发送结果不明时标记为 `uncertain`，不自动重发。若进程在发送期间中断，`sending` 也不会被重复领取。这样可能漏发，APNs 接受也不保证终端展示。
+登记模式不读取公告或发布版本清单，也不向 APNs 发送任何消息。生产投递只允许已开启的栏目，拒绝手动测试批次。停用某个来源后，该来源已排队的消息也不能通过。投递前重新核对订阅与版本，同一安装在投递窗口内对学校和研究生院转载的同一链接只发送一次。首次成功抓取仅建立基线。投递前记录发送状态，签名失败或 Apple 明确返回可重试的错误时退避重试，失效令牌会被清理。发送结果不明时标记为 `uncertain`，不自动重发。若进程在发送期间中断，`sending` 也不会被重复领取。这样可能漏发，APNs 接受也不保证终端展示。
 
 iOS 订阅与退订失败时按 15 秒、30 秒逐步退避，上限 15 分钟，回到前台后继续同步最新选择。设备离线期间未同步的栏目设置不能撤回已发往 Apple 的通知。
 

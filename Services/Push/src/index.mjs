@@ -114,8 +114,12 @@ export async function refreshTestFlight(env, now, request = fetch) {
   });
 }
 
+function collecting(env) {
+  return env.PUSH_MODE === "production" || env.PUSH_MODE === "sandbox";
+}
+
 function sending(env) {
-  return ["production", "sandbox"].includes(env.PUSH_MODE) &&
+  return collecting(env) &&
     !!(env.TOKEN_AES_KEY && env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_PRIVATE_KEY);
 }
 
@@ -143,11 +147,13 @@ async function route(request, env, ctx) {
     return Response.json({ok:true}, {headers:{"Cache-Control":"no-store"}});
   }
   if (request.method === "GET" && ["/v1/testflight.json","/ahutong/testflight.json"].includes(path)) {
+    if (!collecting(env) || (env.PUSH_MODE === "production" && !env.ASC_GROUP_ID)) return reply(404);
     return publicManifest(await getManifest(env.DB, now));
   }
   if (path === "/v1/apple" && request.method === "POST") {
     if (!env.ASC_WEBHOOK_SECRET) return reply(503);
     if (!await permit(env, "WEBHOOK_LIMIT", source, now)) return reply(429);
+    if (!collecting(env)) return reply(503);
     const data = await bytes(request, 65536);
     if (!data || !await validWebhook(data, request.headers.get("X-Apple-Signature"), env.ASC_WEBHOOK_SECRET)) return reply(401);
     let event;
@@ -173,7 +179,8 @@ async function route(request, env, ctx) {
     await subscribe(env.DB, id, null, now);
     return reply(204);
   }
-  if (!sending(env)) return reply(503);
+  const registrationOnly = env.PUSH_MODE === "register" && env.TOKEN_AES_KEY && !env.SANDBOX_TOPIC;
+  if (!registrationOnly && !sending(env)) return reply(503);
   const data = await bytes(request, 2048);
   if (!data) return reply(413);
   let item;
@@ -193,9 +200,26 @@ async function flushManualTest(env, id, now) {
   if (row) await deliver(env, now, [row]);
 }
 
+// Recheck at send time: queued work may predate a disabled source or a change in environment.
+export function productionEventAllowed(env, row) {
+  if (env.PUSH_MODE !== "production" || env.SANDBOX_TOPIC || row.batch === "alpha-manual") return false;
+  try {
+    const data = JSON.parse(row.payload);
+    if (row.channel === "testflight") {
+      return !!(env.ASC_GROUP_ID && env.ASC_ISSUER_ID && env.ASC_KEY_ID && env.ASC_PRIVATE_KEY &&
+        row.version_key && row.event === "tf-" + row.version_key && data.aps?.category === "ahu.testflight" &&
+        versionKey(data.version, data.build) === row.version_key);
+    }
+    return /^[a-f0-9]{64}$/.test(row.event) && (env.NOTICE_SOURCES || "").split(",").includes(row.channel) &&
+      data.channel === row.channel && data.aps?.category === "ahu.campus-notice" &&
+      typeof data.url === "string" && articleURL(row.channel, data.url) === data.url;
+  } catch { return false; }
+}
+
 async function deliver(env, now, targets) {
   if (!sending(env)) return;
   await dispatch(env.DB, now, async row => {
+    if (env.PUSH_MODE === "production" && !productionEventAllowed(env, row)) return "rejected";
     let result = "decrypt";
     try {
       const token = await unseal(env.TOKEN_AES_KEY, row.install, row.token);
@@ -226,7 +250,7 @@ export default {
     // Stagger upstream sources to keep each invocation within the free plan's CPU and subrequest limits.
     const slot = minute % 5;
     try {
-      if (slot === 0) await refreshTestFlight(env, now);
+      if (slot === 0 && collecting(env)) await refreshTestFlight(env, now);
       const name = Object.keys(sources)[slot - 1];
       if (name && (env.NOTICE_SOURCES || "").split(",").includes(name) && sending(env)) {
         await exclusive(env.DB, name, now, () => syncNotices(env.DB, name, now));
