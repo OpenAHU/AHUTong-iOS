@@ -171,15 +171,21 @@ enum GraduateAcademicParser {
             // Repeated cells in contiguous periods make one course, except across a session break.
             guard let firstWeek = cell.weeks.first, let lastWeek = cell.weeks.last else { continue }
             let sorted = values.sorted()
-            for first in sorted where !values.contains(first - 1) {
+            var previousEnd = 0
+            for first in sorted where first > previousEnd {
                 var last = first
-                while values.contains(last + 1) { last += 1 }
+                while values.contains(last + 1) {
+                    if let end = clocks[last]?.end, let next = clocks[last + 1]?.start, next - end >= 45 { break }
+                    last += 1
+                }
+                let times = (first...last).compactMap { clocks[$0].map { $0.start..<$0.end } }
+                previousEnd = last
                 let id = ["gmis", cell.name, cell.teacher, String(cell.day), String(first),
                           cell.weeks.map(String.init).joined(separator: ",")].joined(separator: "|")
                 courses.append(Course(weekday: cell.day, startWeek: firstWeek, endWeek: lastWeek,
                                       location: cell.room, name: cell.name, teacher: cell.teacher,
                                       duration: last - first + 1, startPeriod: first, courseID: id, weekIndexes: cell.weeks,
-                                      startMinute: clocks[first]?.start, endMinute: clocks[last]?.end))
+                                      startMinute: clocks[first]?.start, endMinute: clocks[last]?.end, periodTimes: times))
             }
         }
         return courses.sorted { ($0.weekday, $0.startPeriod, $0.id) < ($1.weekday, $1.startPeriod, $1.id) }

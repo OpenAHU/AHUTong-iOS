@@ -665,6 +665,10 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(app.buttons["home.payment.bathroom"].firstMatch.exists)
         app.tabBars.buttons["debug.tab.schedule"].tap()
         XCTAssertTrue(app.buttons["schedule.week.8"].waitForExistence(timeout: 5))
+        let weekend = app.buttons["schedule.course.gmis|weekend"]
+        XCTAssertTrue(weekend.waitForExistence(timeout: 5))
+        XCTAssertTrue(weekend.label.contains("26级MPA公共管理学"))
+        XCTAssertTrue(weekend.label.contains("文东401"))
         capture("graduate-timetable", app: app)
         app.tabBars.buttons["debug.tab.tools"].tap()
         app.buttons["tools.grade"].firstMatch.tap()

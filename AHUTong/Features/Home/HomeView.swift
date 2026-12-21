@@ -503,10 +503,14 @@ struct HomeView: View {
                     Label("年度报告", systemImage: "paperplane.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.tint)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 40)
                         .componentCapsule(fill: .thinMaterial)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressFeedbackStyle(cornerRadius: 22))
                 .accessibilityIdentifier("home.annual")
             } else if effectiveShowWeatherOnHome,
                effectiveWeatherHomeMode == .compact,

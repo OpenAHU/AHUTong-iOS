@@ -37,6 +37,23 @@ final class AnnualReportUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 4))
     }
 
+    func testAnnualEntryDoesNotShiftHomeSummary() {
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        func summaryY(annual: Bool) -> CGFloat {
+            app.launchArguments = ["--demo-session", "--demo-consent"] + (annual ? ["--demo-annual"] : [])
+            app.launch()
+            let summary = app.staticTexts["screen.home"].firstMatch
+            XCTAssertTrue(summary.waitForExistence(timeout: 6))
+            if annual { XCTAssertTrue(app.buttons["home.annual"].waitForExistence(timeout: 5)) }
+            else { XCTAssertFalse(app.buttons["home.annual"].exists) }
+            return summary.frame.minY
+        }
+        let before = summaryY(annual: false)
+        app.terminate()
+        XCTAssertEqual(summaryY(annual: true), before, accuracy: 1)
+    }
+
     func testHomeEntryRequiresConsentAndSupportsClosingSummary() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo-session", "--demo-consent", "--demo-annual"]

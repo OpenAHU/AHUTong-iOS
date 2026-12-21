@@ -415,7 +415,7 @@ struct ScheduleView: View {
                 ScrollView(.vertical) {
                     content
                         .padding(.top, 4)
-                        .padding(.bottom, 16)
+                        .padding(.bottom, 48)
                 }
                 .scrollIndicators(.hidden)
                 .accessibilityIdentifier("schedule.scroll")

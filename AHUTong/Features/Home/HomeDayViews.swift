@@ -115,6 +115,7 @@ struct HomeDayHeader<Weather: View>: View {
                 }
                 weather
             }
+            .frame(minHeight: 44)
             .padding(.leading, 32)
             .padding(.trailing, 16)
             .padding(.top, 8)

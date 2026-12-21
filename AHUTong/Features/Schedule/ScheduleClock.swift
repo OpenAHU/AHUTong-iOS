@@ -8,7 +8,8 @@ enum ScheduleClock {
     static func periods(_ count: Int, courses: [Course]) -> [Range<Int>] {
         var rows = starts.prefix(count).map { $0..<($0 + 45) }
         let own = courses.filter { !$0.isShared }
-        for course in (own.isEmpty ? courses : own) {
+        let source = own.isEmpty ? courses : own
+        for course in source where course.periodTimes == nil {
             guard let start = course.startMinute, let end = course.endMinute,
                   course.startPeriod > 0, course.duration > 0, course.endPeriod <= count else { continue }
             let first = course.startPeriod - 1
@@ -23,6 +24,12 @@ enum ScheduleClock {
                 while rows.count <= index { rows.append(0..<0) }
                 rows[index] = from..<until
             }
+        }
+        // GMIS supplies per-section times. Keep the actual long breaks inside a multi-period class.
+        for course in source {
+            guard let times = course.periodTimes, course.startPeriod > 0, course.endPeriod <= count else { continue }
+            while rows.count < course.endPeriod { rows.append(0..<0) }
+            rows.replaceSubrange((course.startPeriod - 1)..<course.endPeriod, with: times)
         }
         return rows
     }

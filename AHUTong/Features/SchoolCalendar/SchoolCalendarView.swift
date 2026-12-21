@@ -134,7 +134,7 @@ struct SchoolCalendarView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("保存校历", systemImage: "square.and.arrow.down") {
                     if demo { model.saveMessage = "演示模式不会写入系统照片" }
                     else if case let .loaded(snapshot) = model.state {

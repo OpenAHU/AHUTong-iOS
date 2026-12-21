@@ -86,7 +86,7 @@ struct CanteenRecordsView: View {
         }
         .navigationTitle("我的记录").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("贡献记录", systemImage: "arrow.up.doc") {
                     if let footprint = model.footprint { contribution = .init(transactions: footprint.contribution(now: Date())) }
                 }

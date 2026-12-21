@@ -162,6 +162,22 @@ final class GraduateAcademicTests: XCTestCase {
         XCTAssertEqual(courses.first?.endMinute, 590)
     }
 
+    func testMPAWeekendBlocksPreserveBreaksAndDoNotMergeThroughLunch() throws {
+        let labels = ["08:00-08:45", "08:50-09:35", "09:55-10:40", "10:45-11:30", "11:35-12:20", "14:00-14:45"]
+        let rows = labels.enumerated().map { index, label -> [String: Any] in
+            ["jcid": index + 1, "mc": label, "z7": "26级MPA公共管理学[14周] 教师 [文东401（多媒体）]"]
+        }
+        let courses = try GraduateAcademicParser.courses(in: JSONSerialization.data(withJSONObject: ["rows": rows]))
+        XCTAssertEqual(courses.map(\.duration), [5, 1])
+        XCTAssertEqual(courses.first?.weekday, 7)
+        XCTAssertEqual(courses.first?.location, "文东401（多媒体）")
+        let restored = try JSONDecoder().decode([Course].self, from: JSONEncoder().encode(courses))
+        let times = ScheduleClock.periods(13, courses: restored)
+        XCTAssertEqual(times[2], 595..<640)
+        XCTAssertEqual(times[4], 695..<740)
+        XCTAssertEqual(times[5], 840..<885)
+    }
+
     func testWeekListsAreNotConcatenatedAndInvalidRangesAreRejected() {
         XCTAssertEqual(GraduateAcademicParser.weeks("1-3,6,8-10周"), [1, 2, 3, 6, 8, 9, 10])
         XCTAssertEqual(GraduateAcademicParser.weeks("第2、4、6周"), [2, 4, 6])

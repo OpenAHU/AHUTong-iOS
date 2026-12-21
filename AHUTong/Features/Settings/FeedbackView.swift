@@ -56,7 +56,7 @@ struct FeedbackComposeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !exportOnly {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolActionToolbar {
                     Button("预览", systemImage: "arrow.up.doc") { preview = DiagnosticFeedbackPreview(message: message, categories: categories) }
                         .labelStyle(.iconOnly)
                         .disabled(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

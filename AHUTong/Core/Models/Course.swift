@@ -14,6 +14,7 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
     let weekIndexes: [Int]
     let startMinute: Int?
     let endMinute: Int?
+    let periodTimes: [Range<Int>]?
 
     var id: String {
         [courseID, name, String(weekday), String(startPeriod), location]
@@ -55,7 +56,8 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         courseID: String,
         weekIndexes: [Int],
         startMinute: Int? = nil,
-        endMinute: Int? = nil
+        endMinute: Int? = nil,
+        periodTimes: [Range<Int>]? = nil
     ) {
         let normalizedWeeks = Array(Set(weekIndexes.filter { $0 > 0 })).sorted()
         self.weekday = weekday
@@ -69,6 +71,14 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.startPeriod = startPeriod
         self.courseID = courseID
         self.weekIndexes = normalizedWeeks
+        if let periodTimes, periodTimes.count == duration,
+           periodTimes.first?.lowerBound == startMinute, periodTimes.last?.upperBound == endMinute,
+           periodTimes.allSatisfy({ !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound < 1440 }),
+           zip(periodTimes, periodTimes.dropFirst()).allSatisfy({ $0.upperBound <= $1.lowerBound }) {
+            self.periodTimes = periodTimes
+        } else {
+            self.periodTimes = nil
+        }
         if let startMinute, let endMinute, (0..<1440).contains(startMinute),
            endMinute > startMinute, endMinute < 1440 {
             self.startMinute = startMinute
@@ -94,7 +104,7 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
         case duration = "length"
         case startPeriod = "startTime"
         case courseID = "courseId"
-        case weekIndexes, startMinute, endMinute
+        case weekIndexes, startMinute, endMinute, periodTimes
     }
 
     init(from decoder: any Decoder) throws {
@@ -112,7 +122,8 @@ struct Course: Codable, Equatable, Hashable, Identifiable, Sendable {
             courseID: container.string(forKey: .courseID),
             weekIndexes: (try? container.decode([Int].self, forKey: .weekIndexes)) ?? [],
             startMinute: try? container.decode(Int.self, forKey: .startMinute),
-            endMinute: try? container.decode(Int.self, forKey: .endMinute)
+            endMinute: try? container.decode(Int.self, forKey: .endMinute),
+            periodTimes: try? container.decode([Range<Int>].self, forKey: .periodTimes)
         )
     }
 }

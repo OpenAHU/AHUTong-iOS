@@ -94,7 +94,7 @@ struct GraduatePreview: View {
             .toolbar {
                 ScheduleWeekToolbar(weekWidth: max(44, geo.size.width - 106),
                                     presentation: .init(), selectedWeek: $selectedWeek)
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolActionToolbar {
                     Button("回到当前周", systemImage: "location") { selectedWeek = sample.week }
                 }
             }

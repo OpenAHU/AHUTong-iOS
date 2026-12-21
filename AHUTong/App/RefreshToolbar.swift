@@ -139,6 +139,7 @@ struct RefreshAnimation {
 }
 
 private struct ToolbarIconStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -147,7 +148,9 @@ private struct ToolbarIconStyle: ButtonStyle {
             .foregroundStyle(.tint)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.91 : 1)
             .opacity(configuration.isPressed ? 0.48 : (enabled ? 1 : 0.45))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -156,7 +159,7 @@ private struct RefreshOutline: View {
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion && animation.isRunning)) { timeline in
+        TimelineView(.animation(paused: reduceMotion && animation.isRunning)) { timeline in
             Canvas { context, size in
                 let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 1.25, dy: 1.25)
                 let path = Capsule().path(in: bounds)

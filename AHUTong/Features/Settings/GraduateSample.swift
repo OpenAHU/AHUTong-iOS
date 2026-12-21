@@ -19,7 +19,8 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
                     _ room: String, _ weeks: [Int] = Array(1...16)) -> Course {
             Course(weekday: day, startWeek: 1, endWeek: 16, location: room, name: name,
                    teacher: "示例教师", duration: 2, startPeriod: section, courseID: "gmis|" + id,
-                   weekIndexes: weeks, startMinute: start, endMinute: start + 100)
+                   weekIndexes: weeks, startMinute: start, endMinute: start + 100,
+                   periodTimes: [start..<(start + 45), (start + 55)..<(start + 100)])
         }
         return [
             course("research", "研究方法与论文写作", 1, 1, 490, "笃行楼 A301"),
@@ -28,7 +29,10 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
             course("english", "研究生英语", 3, 1, 490, "文典阁 205"),
             course("model", "机器学习专题", 4, 6, 840, "理工楼 B205"),
             course("practice", "工程实践", 5, 3, 605, "实验中心 503", [1, 3, 5, 8, 9, 12, 15]),
-            course("group", "课题组讨论", 5, 11, 1140, "理工楼 A402")
+            course("group", "课题组讨论", 5, 11, 1140, "理工楼 A402"),
+            Course(weekday: 7, startWeek: 8, endWeek: 14, location: "文东401（多媒体）",
+                   name: "26级MPA公共管理学", teacher: "示例教师", duration: 5, startPeriod: 1,
+                   courseID: "gmis|weekend", weekIndexes: [8, 14])
         ]
     }()
 

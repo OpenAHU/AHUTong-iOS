@@ -240,17 +240,13 @@ struct ScheduleWeekGrid: View {
                     ForEach(ScheduleOverviewLayout.groups(for: courses)) { group in
                         overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                     }
-                } else if displayed.contains(where: \.isShared) {
+                } else {
                     ForEach(ScheduleOverviewLayout.parallelGroups(for: displayed)) { group in
                         if group.courses.count == 1, let course = group.courses.first {
                             courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                         } else {
                             overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                         }
-                    }
-                } else {
-                    ForEach(displayed) { course in
-                        courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                     }
                 }
                 if showTime && !showAllCourses && week == currentDisplayWeek && week == selectedWeek,
@@ -328,11 +324,17 @@ struct ScheduleWeekGrid: View {
         let height = axis.height(course.startPeriod, duration: course.duration)
         return Button { selectedCourse = course } label: {
             VStack(alignment: .leading, spacing: 2) {
-                courseTitle(course).androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold).lineLimit(3)
+                courseTitle(course)
+                    .androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold)
+                    .lineLimit(height >= 140 ? nil : (height < 70 ? 1 : 3))
+                    .minimumScaleFactor(0.84)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Text(active ? shortLocation(course.location) : "非本周")
                     .androidScaledFont(size: 10, relativeTo: .caption2, weight: .bold)
-                    .lineLimit(2)
+                    .lineLimit(height >= 140 ? 5 : (height < 70 ? 1 : 2))
+                    .minimumScaleFactor(0.78)
+                    .layoutPriority(1)
                     .frame(maxWidth: .infinity)
                     .padding(2)
                     .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 6))
@@ -349,7 +351,7 @@ struct ScheduleWeekGrid: View {
             x: timeWidth + spacing + CGFloat(presentation.column(for: course.weekday)) * (dayWidth + spacing),
             y: ScheduleClock.header + axis.top(course.startPeriod)
         )
-        .accessibilityLabel("\(course.isShared ? "对方的" : "")\(course.name)，\(course.location)，第\(course.startPeriod)节")
+        .accessibilityLabel("\(course.isShared ? "对方的" : "")\(course.name)，\(course.location)，第\(course.startPeriod)–\(course.endPeriod)节")
         .accessibilityIdentifier(
             ScheduleWeekNavigation.courseIdentifier(
                 courseID: course.courseID,
@@ -380,7 +382,7 @@ struct ScheduleWeekGrid: View {
                     VStack(alignment: .leading, spacing: 1) {
                         courseTitle(course)
                             .androidScaledFont(size: compact ? 10 : min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold)
-                            .lineLimit(group.courses.count == 1 ? 3 : (cardHeight >= 70 || (compact && cardHeight >= 42)) ? 2 : 1)
+                            .lineLimit(cardHeight >= 140 ? nil : (cardHeight >= 70 || (compact && cardHeight >= 42)) ? 2 : 1)
                             .minimumScaleFactor(0.82)
                         Spacer(minLength: 0)
                         if !coincident && cardHeight >= 48 {
@@ -392,7 +394,7 @@ struct ScheduleWeekGrid: View {
                         if cardHeight >= 40 {
                             Text(shortLocation(course.location))
                                 .androidScaledFont(size: compact ? 9 : 10, relativeTo: .caption2, weight: .bold)
-                                .lineLimit(group.courses.count == 1 ? 2 : 1)
+                                .lineLimit(cardHeight >= 140 ? 4 : (cardHeight >= 80 ? 2 : 1))
                                 .minimumScaleFactor(0.72)
                                 .truncationMode(.head)
                                 .frame(maxWidth: .infinity)

@@ -68,7 +68,7 @@ struct CardBillingView: View {
         .task(id: queryID) { await refresh() }
         .refreshable { await refresh() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolActionToolbar {
                 Button("筛选", systemImage: "line.3.horizontal.decrease") { showsFilters = true }.accessibilityIdentifier("billing.filters")
             }
         }
