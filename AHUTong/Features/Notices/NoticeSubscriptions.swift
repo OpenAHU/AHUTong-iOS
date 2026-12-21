@@ -14,7 +14,8 @@ struct NoticeSubscriptions: Sendable {
 
     init?(endpoint: String, secure: any SecureStore = KeychainSecureStore(service: "org.openahu.ahutong.notice-subscriptions"),
           transport: any NetworkTransport = AcademicHTTPTransport()) {
-        guard let url = URL(string: endpoint), url.scheme == "https", url.host?.isEmpty == false,
+        guard let url = URL(string: endpoint), url.scheme == "https", let host = url.host?.lowercased(), !host.isEmpty, !host.hasSuffix("."),
+              !["openahu.org", "www.openahu.org"].contains(host), url.path == "/v1/subscriptions",
               url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
               !endpoint.contains("$(") else { return nil }
         self.endpoint = url

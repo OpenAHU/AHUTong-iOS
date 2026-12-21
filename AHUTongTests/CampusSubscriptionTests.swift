@@ -4,13 +4,52 @@ import UserNotifications
 
 private actor SubscriptionRecorder: NetworkTransport {
     var requests = [URLRequest]()
+    private var failures: Int
+
+    init(failures: Int = 0) { self.failures = failures }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
+        if failures > 0 {
+            failures -= 1
+            throw URLError(.notConnectedToInternet)
+        }
         return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
     }
 }
 
 final class CampusSubscriptionTests: XCTestCase {
+    @MainActor
+    func testPendingOptOutBacksOffAndRecoversWithoutRegisteringAgain() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let endpoint = "https://push.example/v1/subscriptions"
+        defaults.set(true, forKey: "campus-notices.pending-delete")
+        defaults.set([String](), forKey: "campus-notices.subscriptions")
+        let store = InMemorySecureStore()
+        try await store.set(Data("fixture".utf8), forAccount: endpoint)
+        let recorder = SubscriptionRecorder(failures: 2)
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: store, transport: recorder))
+        var delays = [Int]()
+        let push = CampusPush(subscriptions: api, store: defaults) { seconds in
+            delays.append(seconds)
+            return true
+        }
+        push.restore(allowed: false)
+        for _ in 0..<100 where defaults.bool(forKey: "campus-notices.pending-delete") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["DELETE", "DELETE", "DELETE"])
+        XCTAssertEqual(delays, [15, 30])
+        XCTAssertFalse(defaults.bool(forKey: "campus-notices.pending-delete"))
+        XCTAssertFalse(push.enabled)
+        XCTAssertFalse(push.updating)
+        XCTAssertNil(push.feedback)
+        XCTAssertFalse(push.accepts(.notice(.campus, nil)))
+        XCTAssertFalse(push.permitsUpdateChecks)
+    }
+
     func testTokenRotationAndUnsubscribeShareOneInstallationWithoutSendingAccountDetails() async throws {
         let recorder = SubscriptionRecorder()
         let store = InMemorySecureStore()
@@ -92,7 +131,8 @@ final class CampusSubscriptionTests: XCTestCase {
     }
 
     func testSubscriptionRequiresConfiguredHTTPSURL() {
-        for invalid in ["", "http://example.org/path", "https://me@example.org/path", "https://example.org/?id=0", "$(ENDPOINT)"] {
+        for invalid in ["", "https://openahu.org/v1/subscriptions", "https://www.openahu.org/ahutong/testflight.json",
+                        "https://openahu.org./v1/subscriptions", "https://example.org/not-a-service", "http://example.org/path", "https://me@example.org/path", "https://example.org/?id=0", "$(ENDPOINT)"] {
             XCTAssertNil(NoticeSubscriptions(endpoint: invalid))
         }
     }

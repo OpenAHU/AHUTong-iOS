@@ -197,6 +197,9 @@ struct RootView: View {
         }
         .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
+        .onChange(of: push.permitsUpdateChecks) { _, permitted in
+            if !permitted { updatePrompt = nil }
+        }
         .onChange(of: push.foregroundUpdate) { _, number in
             guard let number else { return }
             push.foregroundUpdate = nil
@@ -274,7 +277,8 @@ struct RootView: View {
         if debug.prompt != nil { return false }
         #endif
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented, !resolvingUpdate else { return false }
+        guard push.permitsUpdateChecks, onboardingModel.consent.privacyDecision == .accepted,
+              !toolsSearchPresented, !resolvingUpdate else { return false }
         #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
