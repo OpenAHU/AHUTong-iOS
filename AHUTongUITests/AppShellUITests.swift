@@ -218,6 +218,11 @@ final class AppShellUITests: XCTestCase {
         let graduate = app.buttons["login.graduate"]
         XCTAssertTrue(account.waitForExistence(timeout: 5))
         XCTAssertTrue(password.exists)
+        XCTAssertEqual(app.staticTexts["login.title"].label, "登录")
+        XCTAssertTrue(app.staticTexts["登录信息保存在本机 Keychain"].exists)
+        XCTAssertGreaterThanOrEqual(submit.frame.height, 44)
+        XCTAssertLessThan(submit.frame.height, 72)
+        capture("login-compact", app: app)
         XCTAssertTrue(app.buttons["login.web"].exists)
         submit.tap()
         XCTAssertTrue(app.staticTexts["请输入学号"].waitForExistence(timeout: 3))

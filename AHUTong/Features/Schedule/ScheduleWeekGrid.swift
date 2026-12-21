@@ -190,6 +190,9 @@ struct ScheduleWeekGrid: View {
     @AppStorage(ScheduleClock.key, store: AppRuntime.sessionDefaults) private var showTime = false
     private var periodCount: Int { min(20, max(13, courses.map(\.endPeriod).max() ?? 13)) }
     private var periods: [Range<Int>] { ScheduleClock.periods(periodCount, courses: courses) }
+    private var layout: ScheduleClock.Layout {
+        ScheduleClock.Layout(rows: periods, proportional: showTime && !showAllCourses)
+    }
     private var times: [String] {
         let rows = periods
         return (0..<periodCount).map { i in
@@ -226,27 +229,28 @@ struct ScheduleWeekGrid: View {
 
     private func scheduleGrid(courses: [Course], week: Int) -> some View {
         GeometryReader { geometry in
+            let axis = layout
             let spacing: CGFloat = 4
             let timeWidth: CGFloat = 40
             let dayWidth = max(1, (geometry.size.width - timeWidth - spacing * 9) / 7)
             let displayed = visibleCourses(courses, week: week)
             ZStack(alignment: .topLeading) {
-                grid(dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                grid(dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                 if showAllCourses {
                     ForEach(ScheduleOverviewLayout.groups(for: courses)) { group in
-                        overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                        overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                     }
                 } else if displayed.contains(where: \.isShared) {
                     ForEach(ScheduleOverviewLayout.parallelGroups(for: displayed)) { group in
                         if group.courses.count == 1, let course = group.courses.first {
-                            courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                            courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                         } else {
-                            overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                            overviewCourseGroupCard(group, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                         }
                     }
                 } else {
                     ForEach(displayed) { course in
-                        courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
+                        courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week, axis: axis)
                     }
                 }
                 if showTime && !showAllCourses && week == currentDisplayWeek && week == selectedWeek,
@@ -254,7 +258,7 @@ struct ScheduleWeekGrid: View {
                        guard let value = date(day, presentation.teachingWeek(weekday: day, page: week)) else { return false }
                        return ScheduleCalendar.campus.isDate(value, inSameDayAs: Date())
                    }) {
-                    ScheduleNowLine(rows: periods, width: dayWidth * 7 + spacing * 6, color: AndroidThemeColor.color(for: theme))
+                    ScheduleNowLine(layout: axis, width: dayWidth * 7 + spacing * 6, color: AndroidThemeColor.color(for: theme))
                         .offset(x: timeWidth + spacing)
                 }
             }
@@ -263,17 +267,17 @@ struct ScheduleWeekGrid: View {
         .frame(height: scheduleGridHeight)
     }
 
-    private func grid(dayWidth: CGFloat, spacing: CGFloat, timeWidth: CGFloat, week: Int) -> some View {
-        VStack(spacing: spacing) {
+    private func grid(dayWidth: CGFloat, spacing: CGFloat, timeWidth: CGFloat, week: Int, axis: ScheduleClock.Layout) -> some View {
+        ZStack(alignment: .topLeading) {
             HStack(spacing: spacing) {
-                Color.clear.frame(width: timeWidth, height: 64)
+                Color.clear.frame(width: timeWidth, height: ScheduleClock.header)
                 ForEach(presentation.weekdays, id: \.self) { weekday in
                     VStack(spacing: 2) {
                         Text(ScheduleWeekPresentation.weekdayTitle(weekday)).font(.caption.bold())
                         Text(dateLabel(weekday: weekday, week: week)).font(.caption2).foregroundStyle(.secondary)
                             .accessibilityIdentifier("schedule.date.week.\(week).day.\(weekday)")
                     }
-                    .frame(width: dayWidth, height: 64)
+                    .frame(width: dayWidth, height: ScheduleClock.header)
                     .overlay(alignment: .topTrailing) {
                         if let holiday = holidays.calendar[date(weekday, presentation.teachingWeek(weekday: weekday, page: week))] {
                             let color: Color = holiday.isOffDay ? .red : .blue
@@ -305,9 +309,9 @@ struct ScheduleWeekGrid: View {
                         Text("\(index + 1)").font(.caption.bold())
                         Text(time).androidScaledFont(size: 9, relativeTo: .caption2).foregroundStyle(.secondary)
                     }
-                    .frame(width: timeWidth, height: 48)
-                    ForEach(0..<7, id: \.self) { _ in Color.clear.frame(width: dayWidth, height: 48) }
+                    .frame(width: timeWidth, height: axis.height(index + 1))
                 }
+                .offset(y: ScheduleClock.header + axis.top(index + 1))
             }
         }
     }
@@ -317,10 +321,11 @@ struct ScheduleWeekGrid: View {
         dayWidth: CGFloat,
         spacing: CGFloat,
         timeWidth: CGFloat,
-        week: Int
+        week: Int,
+        axis: ScheduleClock.Layout
     ) -> some View {
         let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
-        let height = CGFloat(course.duration) * 48 + CGFloat(max(course.duration - 1, 0)) * spacing
+        let height = axis.height(course.startPeriod, duration: course.duration)
         return Button { selectedCourse = course } label: {
             VStack(alignment: .leading, spacing: 2) {
                 courseTitle(course).androidScaledFont(size: min(15, max(11, dayWidth / 6)), relativeTo: .caption2, weight: .bold).lineLimit(3)
@@ -342,7 +347,7 @@ struct ScheduleWeekGrid: View {
         .buttonStyle(.plain)
         .offset(
             x: timeWidth + spacing + CGFloat(presentation.column(for: course.weekday)) * (dayWidth + spacing),
-            y: 64 + spacing + CGFloat(course.startPeriod - 1) * (48 + spacing)
+            y: ScheduleClock.header + axis.top(course.startPeriod)
         )
         .accessibilityLabel("\(course.isShared ? "对方的" : "")\(course.name)，\(course.location)，第\(course.startPeriod)节")
         .accessibilityIdentifier(
@@ -359,9 +364,10 @@ struct ScheduleWeekGrid: View {
         dayWidth: CGFloat,
         spacing: CGFloat,
         timeWidth: CGFloat,
-        week: Int
+        week: Int,
+        axis: ScheduleClock.Layout
     ) -> some View {
-        let height = CGFloat(group.duration) * 48 + CGFloat(max(group.duration - 1, 0)) * spacing
+        let height = axis.height(group.startPeriod, duration: group.duration)
         let cardHeight = max(1, (height - CGFloat(group.courses.count - 1)) / CGFloat(max(1, group.courses.count)))
         let coincident = !showAllCourses && group.courses.allSatisfy {
             $0.startPeriod == group.startPeriod && $0.duration == group.duration
@@ -417,7 +423,7 @@ struct ScheduleWeekGrid: View {
         .frame(width: dayWidth, height: height)
         .offset(
             x: timeWidth + spacing + CGFloat(presentation.column(for: group.weekday)) * (dayWidth + spacing),
-            y: 64 + spacing + CGFloat(group.startPeriod - 1) * (48 + spacing)
+            y: ScheduleClock.header + axis.top(group.startPeriod)
         )
     }
 
@@ -450,7 +456,7 @@ struct ScheduleWeekGrid: View {
         return String(format: "%02d-%02d", components.month ?? 0, components.day ?? 0)
     }
 
-    private var scheduleGridHeight: CGFloat { 64 + CGFloat(periodCount) * 52 + 24 }
+    private var scheduleGridHeight: CGFloat { ScheduleClock.header + layout.height + 24 }
 
     private func shortLocation(_ location: String) -> String {
         ScheduleTextFormatter.shortLocation(location)

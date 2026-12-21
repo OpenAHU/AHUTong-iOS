@@ -84,7 +84,7 @@ struct LaundryView: View {
                     .padding(.vertical, 3)
                 } footer: {
                     if !longhe {
-                        Text("设备目录 · \(directory?.updatedAt ?? "") · 暂无实时状态")
+                        Text("磬苑仅提供机位查询，暂无法确认空闲状态 · \(directory?.updatedAt ?? "")")
                     } else if demo {
                         Text("模拟设备")
                     } else if let updatedAt {
@@ -92,7 +92,10 @@ struct LaundryView: View {
                     }
                 }
                 Section {
-                    if loading { ProgressView("查询中…") }
+                    if loading || (demo && DemoDataState.current == .loading) {
+                        CenteredLoadingRow("查询中…")
+                            .accessibilityIdentifier("laundry.loading")
+                    }
                     else if let error {
                         Text(error)
                         Button("重试") { Task { await load() } }

@@ -25,7 +25,7 @@ struct CampusNoticeView: View {
             }
             Section {
                 if loading, notices.isEmpty {
-                    ProgressView("正在获取通知…")
+                    CenteredLoadingRow("正在获取通知…")
                 }
                 if let failure {
                     Text(failure).foregroundStyle(.secondary).font(.subheadline)

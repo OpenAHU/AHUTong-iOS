@@ -31,7 +31,7 @@ struct EvaluationView: View {
                     Text("已评").tag(true)
                 }.pickerStyle(.segmented)
             }
-            if loading { ProgressView("正在读取评教任务…") }
+            if loading { CenteredLoadingRow("正在读取评教任务…") }
             else if let error {
                 Text(error)
                 Button("重试") { Task { await load() } }

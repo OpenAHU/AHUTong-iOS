@@ -19,7 +19,7 @@ struct BackgroundSettingsView: View {
                 .buttonStyle(PressFeedbackStyle())
                 .disabled(isImporting)
                 .accessibilityIdentifier("background.select")
-                if isImporting { ProgressView("正在导入…") }
+                if isImporting { CenteredLoadingRow("正在导入…") }
             } footer: { Text("照片仅保存在本机。") }
 
             if let image = store.image {

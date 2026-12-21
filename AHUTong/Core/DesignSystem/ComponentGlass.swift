@@ -84,6 +84,22 @@ private struct ComponentRowBackground: View {
     }
 }
 
+struct CenteredLoadingRow: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ProgressView()
+            Text(title).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct ComponentList<Content: View>: View {
     var loading: LocalizedStringKey? = nil
     @ViewBuilder let content: Content

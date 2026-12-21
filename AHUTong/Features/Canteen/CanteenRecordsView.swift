@@ -41,7 +41,7 @@ struct CanteenRecordsView: View {
                 } header: { Text("近180天 · 我的用餐") } footer: {
                     Text("仅在本机分析校园卡账单。统计午餐 10:30–14:00、晚餐 16:30–22:30；同一窗口 5 分钟内的交易合并为一餐。")
                 }
-                if model.isLoading { ProgressView("正在整理用餐记录").frame(maxWidth: .infinity) }
+                if model.isLoading { CenteredLoadingRow("正在整理用餐记录") }
                 if let error = model.error {
                     Section { Text(error).foregroundStyle(.secondary); Button("重试") { Task { await load() } }.accessibilityIdentifier("canteen.records-retry") }
                 }

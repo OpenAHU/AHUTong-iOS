@@ -338,7 +338,7 @@ struct LostFoundView: View {
     private var content: some View {
         switch model.state {
         case .idle, .loading:
-            ProgressView("加载失物招领…").padding(64)
+            CenteredLoadingRow("加载失物招领…").padding(64)
                 .accessibilityIdentifier("lost-found.loading")
         case .empty:
             ContentUnavailableView("暂无相关帖子", systemImage: "tray")
@@ -570,7 +570,7 @@ private struct LostFoundMyPostsView: View {
             }
             switch model.myPostsState {
             case .idle, .loading:
-                ProgressView("加载我的帖子…")
+                CenteredLoadingRow("加载我的帖子…")
             case .empty:
                 ContentUnavailableView("暂无帖子", systemImage: "tray")
             case let .failed(error):

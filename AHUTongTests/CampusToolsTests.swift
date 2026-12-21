@@ -125,14 +125,25 @@ final class CampusToolsTests: XCTestCase {
         XCTAssertFalse(ToolItem.evaluation.isAvailable(postgraduate: true))
     }
 
-    func testClockBeforeClassAtLunchAndAfterFinalPeriod() {
+    func testTimelineAndClassCardsUseTheSameScaleDuringLunchAndShortBreaks() throws {
         let rows = ScheduleClock.periods(13, courses: [])
-        XCTAssertEqual(ScheduleClock.offset(at: 240, in: rows), 2)
-        XCTAssertEqual(ScheduleClock.offset(at: 480, in: rows), 4)
-        XCTAssertEqual(ScheduleClock.offset(at: 525, in: rows), 52)
-        XCTAssertEqual(ScheduleClock.offset(at: 530, in: rows), 56)
-        XCTAssertTrue((260...264).contains(ScheduleClock.offset(at: 780, in: rows) ?? 0))
-        XCTAssertNil(ScheduleClock.offset(at: 1285, in: rows))
+        let axis = ScheduleClock.Layout(rows: rows, proportional: true)
+        XCTAssertNil(axis.marker(at: 479))
+        XCTAssertEqual(axis.marker(at: 480), axis.top(1))
+        XCTAssertEqual(axis.marker(at: 525), axis.top(1) + axis.height(1))
+        XCTAssertEqual(axis.marker(at: 530), axis.top(2))
+        let lunch = try XCTUnwrap(axis.marker(at: 13 * 60 + 10))
+        XCTAssertEqual(axis.top(6) - lunch, 50 * 48.0 / 45.0, accuracy: 0.001)
+        XCTAssertEqual(lunch - axis.top(5), 100 * 48.0 / 45.0, accuracy: 0.001)
+        XCTAssertEqual(axis.marker(at: 840), axis.top(6))
+        XCTAssertNil(axis.marker(at: 1285))
+    }
+
+    func testCompactLayoutKeepsOriginalSpacingWhenTimelineIsOff() {
+        let compact = ScheduleClock.Layout(rows: ScheduleClock.periods(13, courses: []), proportional: false)
+        XCTAssertEqual(compact.top(6), 264)
+        XCTAssertEqual(compact.height(6, duration: 2), 100)
+        XCTAssertNil(compact.marker(at: 790))
     }
 
     func testGraduatePeriodAndSharedTimeIsolation() {
@@ -142,7 +153,8 @@ final class CampusToolsTests: XCTestCase {
         let rows = ScheduleClock.periods(13, courses: [c])
         XCTAssertEqual(rows[0], 490..<535)
         XCTAssertEqual(rows[1], 540..<585)
-        XCTAssertEqual(ScheduleClock.offset(at: 540, in: rows), 56)
+        let axis = ScheduleClock.Layout(rows: rows, proportional: true)
+        XCTAssertEqual(axis.marker(at: 540), axis.top(2))
     }
 
     @MainActor

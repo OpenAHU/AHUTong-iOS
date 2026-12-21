@@ -67,7 +67,7 @@ struct AppealHistoryView: View {
             } else if let failure {
                 Text(failure)
                 Button("重试") { Task { await load() } }
-            } else { ProgressView("正在查询申诉记录…") }
+            } else { CenteredLoadingRow("正在查询申诉记录…") }
         }
         .navigationTitle("申诉记录")
         .accessibilityIdentifier("attendance.appeals")

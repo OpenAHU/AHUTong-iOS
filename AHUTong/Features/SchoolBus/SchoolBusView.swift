@@ -89,7 +89,7 @@ struct SchoolBusView: View {
                     Button("重试") { Task { await load() } }
                 }
             }
-            if loading && lines.isEmpty { ProgressView("查询班次…") }
+            if loading && lines.isEmpty { CenteredLoadingRow("查询班次…") }
             else if !lines.isEmpty {
                 TimelineView(.everyMinute) { clock in
                     let matches = lines.filter { $0.serves(origin, destination) }.sorted { a, b in

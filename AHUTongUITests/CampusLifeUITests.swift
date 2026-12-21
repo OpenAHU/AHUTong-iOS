@@ -70,6 +70,25 @@ final class CampusLifeUITests: XCTestCase {
         app.buttons["bus.reverse"].tap()
     }
 
+    func testLaundryLoadingIsCenteredAndBothCampusesCanBeSelected() {
+        let app = open("tools.laundry", state: "loading")
+        defer { app.terminate() }
+        for name in ["龙河", "磬苑"] {
+            app.buttons[name].tap()
+            XCTAssertTrue(app.buttons[name].isSelected)
+            let indicator = app.activityIndicators.firstMatch
+            XCTAssertTrue(indicator.waitForExistence(timeout: 3))
+            let label = app.staticTexts["查询中…"]
+            XCTAssertTrue(label.waitForExistence(timeout: 3))
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "laundry-loading-" + name
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            XCTAssertEqual(indicator.frame.midX, app.frame.midX, accuracy: 2)
+            XCTAssertEqual(label.frame.midX, app.frame.midX, accuracy: 2)
+        }
+    }
+
     func testLaundryFloorGridAndMachineDetail() {
         let app = open("tools.laundry")
         defer { app.terminate() }

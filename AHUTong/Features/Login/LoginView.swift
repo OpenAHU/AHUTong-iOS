@@ -78,7 +78,7 @@ struct LoginView: View {
 
     private var heading: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(privacyAccepted ? "登录安大通" : "登录")
+            Text("登录")
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("login.title")
@@ -196,7 +196,7 @@ struct LoginView: View {
     private var actions: some View {
         VStack(spacing: 12) {
             if privacyAccepted {
-                Label("登录信息仅保存在本机钥匙串", systemImage: "lock.shield")
+                Label("登录信息保存在本机 Keychain", systemImage: "lock.shield")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -205,8 +205,8 @@ struct LoginView: View {
                     if isWorking { ProgressView().tint(.white) }
                     Text(isWorking ? "请稍候" : (privacyAccepted ? (portal == .graduate ? "登录研究生教务" : "登录") : "使用体验账户"))
                 }
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 42)
+                .font(.title3.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 30)
             }
             .controlSize(.large)
             .buttonBorderShape(.capsule)

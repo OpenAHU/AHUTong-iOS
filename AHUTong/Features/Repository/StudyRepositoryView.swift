@@ -351,7 +351,7 @@ private struct RepositoryMarkdownReaderView: View {
         Group {
             switch state {
             case .idle, .loading:
-                ProgressView("正在加载 Markdown…")
+                CenteredLoadingRow("正在加载 Markdown…")
             case .empty:
                 ContentUnavailableView("Markdown 内容为空", systemImage: "doc.text")
             case let .failed(error):
