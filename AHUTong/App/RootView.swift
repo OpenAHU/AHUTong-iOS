@@ -51,6 +51,7 @@ struct RootView: View {
     #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
     @StateObject private var updateMonitor = TestFlightUpdateMonitor()
     @State private var updatePrompt: TestFlightUpdate?
+    @State private var resolvingUpdate = false
     #else
     @StateObject private var updateMonitor = AppUpdateMonitor()
     @State private var updatePrompt: ActionsUpdate?
@@ -195,6 +196,13 @@ struct RootView: View {
             }
         }
         .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
+        #if AHUTONG_TESTFLIGHT
+        .onChange(of: push.foregroundUpdate) { _, number in
+            guard let number else { return }
+            push.foregroundUpdate = nil
+            if canPresentUpdate { resolveUpdate(number, userTapped: false) }
+        }
+        #endif
         .onChange(of: selectedTab) { previous, current in
             AppDiagnostics.shared.page(current.rawValue, dark: colorScheme == .dark, wallpaper: AppBackgroundStore.shared.image != nil)
             // Discard a departing utility/settings stack even when selection
@@ -266,7 +274,7 @@ struct RootView: View {
         if debug.prompt != nil { return false }
         #endif
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
-        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented else { return false }
+        guard onboardingModel.consent.privacyDecision == .accepted, !toolsSearchPresented, !resolvingUpdate else { return false }
         #endif
         guard !AppRuntime.usesIsolatedUITestStorage, onboardingModel.consent.isComplete,
               scenePhase == .active, !showsScanner, !showsFullQRCode, shortcutNavigation.pendingRequest == nil,
@@ -401,13 +409,51 @@ struct RootView: View {
     }
 
     private func openNoticeIfReady() {
-        guard let channel = push.route, case .authenticated = appModel.sessionState,
-              onboardingModel.consent.privacyDecision == .accepted else { return }
+        guard let route = push.route, case .authenticated = appModel.sessionState,
+              scenePhase == .active, onboardingModel.consent.privacyDecision == .accepted else { return }
         push.route = nil
-        resetNavigationRoot(.tools)
-        selectedTab = .tools
-        toolsPath.append(channel)
+        switch route {
+        case let .notice(channel, article):
+            if let article { openURL(article); return }
+            resetNavigationRoot(.tools)
+            selectedTab = .tools
+            toolsPath.append(channel)
+        case let .testFlight(number):
+            #if AHUTONG_TESTFLIGHT
+            resolveUpdate(number, userTapped: true)
+            #else
+            break
+            #endif
+        }
     }
+
+    #if AHUTONG_TESTFLIGHT
+    private func resolveUpdate(_ number: [Int], userTapped: Bool) {
+        guard !resolvingUpdate, push.enabled, push.selection.updates else { return }
+        resolvingUpdate = true
+        Task {
+            defer { resolvingUpdate = false }
+            do {
+                let update = try await updateMonitor.resolvePush(number, userTapped: userTapped)
+                guard push.enabled, push.selection.updates, scenePhase == .active,
+                      onboardingModel.consent.privacyDecision == .accepted else { return }
+                guard let update else {
+                    if userTapped { toastCenter.show("当前没有可安装的新版本") }
+                    return
+                }
+                if userTapped {
+                    updatePrompt = nil
+                    openURL(update.destination) { opened in
+                        if opened { updateMonitor.markPresented(update) }
+                        else { toastCenter.show("无法打开 TestFlight") }
+                    }
+                } else if updatePrompt == nil { updatePrompt = update }
+            } catch {
+                if userTapped { toastCenter.show("暂时无法核实新版本，请稍后重试") }
+            }
+        }
+    }
+    #endif
 
     private var availableTabs: [AppTab] {
         if case .experience = appModel.sessionState {

@@ -21,23 +21,7 @@ struct CampusNoticeView: View {
                 ForEach(NoticeChannel.allCases) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented)
             if push.configured && !demo {
-                Section {
-                    HStack {
-                        Button(push.channels.contains(channel) ? "取消订阅" : "订阅\(channel.title)通知",
-                               systemImage: push.channels.contains(channel) ? "bell.slash" : "bell") {
-                            Task { await push.toggle(channel) }
-                        }
-                        .disabled(push.updating)
-                        if push.updating { Spacer(); ProgressView() }
-                    }
-                    if push.permissionDenied, let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("在系统设置中允许通知", destination: settings)
-                    } else if let feedback = push.feedback {
-                        Button("\(feedback)，重试") { push.synchronize() }.disabled(push.updating)
-                    }
-                } footer: {
-                    Text("仅向通知服务发送推送令牌、随机订阅标识和所选栏目。")
-                }
+                NavigationLink("推送通知") { PushPreferencesView() }
             }
             Section {
                 if loading, notices.isEmpty {

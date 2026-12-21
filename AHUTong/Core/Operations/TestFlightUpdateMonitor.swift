@@ -24,6 +24,13 @@ struct TestFlightManifest: Codable, Sendable {
     }
 }
 
+extension ReleaseDiagnostics {
+    var testFlightNumber: [Int]? {
+        guard let build = Int(build) else { return nil }
+        return TestFlightManifest(version: version, build: build, joinCode: "").number
+    }
+}
+
 struct TestFlightUpdate: Equatable, Sendable {
     let message: String
     let destination: URL
@@ -37,8 +44,7 @@ struct TestFlightUpdate: Equatable, Sendable {
 
     // A new marketing version can restart at build 1.
     init?(_ release: TestFlightManifest, installed: ReleaseDiagnostics, simulated: Bool = false) {
-        guard let build = Int(installed.build),
-              let current = TestFlightManifest(version: installed.version, build: build, joinCode: "").number,
+        guard let current = installed.testFlightNumber,
               let latest = release.number, current.lexicographicallyPrecedes(latest),
               let url = URL(string: "https://testflight.apple.com/") else { return nil }
         if !simulated && !release.hasInvite { return nil }
@@ -76,7 +82,7 @@ struct TestFlightPrompt: ViewModifier {
 
 @MainActor
 final class TestFlightUpdateMonitor: ObservableObject {
-    private let endpoint = URL(string: "https://openahu.org/ahutong/testflight.json")!
+    private let endpoint: URL
     private let marker = "updates.last-presented-testflight"
     private let transport: any NetworkTransport
     private let defaults: UserDefaults
@@ -84,7 +90,9 @@ final class TestFlightUpdateMonitor: ObservableObject {
     private var nextCheck = Date.distantPast
     private(set) var available: TestFlightUpdate?
 
-    init(transport: (any NetworkTransport)? = nil, defaults: UserDefaults = .standard) {
+    init(transport: (any NetworkTransport)? = nil, defaults: UserDefaults = .standard,
+         service: NoticeSubscriptions? = NoticeSubscriptions.configured) {
+        endpoint = service?.manifestURL ?? URL(string: "https://openahu.org/ahutong/testflight.json")!
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
@@ -121,6 +129,17 @@ final class TestFlightUpdateMonitor: ObservableObject {
             // A cancelled navigation must not consume the next foreground opportunity.
             if !Task.isCancelled { nextCheck = now.addingTimeInterval(300) }
         }
+    }
+
+    // Resolve the current group link again. A notification may outlive its build.
+    func resolvePush(_ number: [Int], installed: ReleaseDiagnostics = .current(),
+                     userTapped: Bool) async throws -> TestFlightUpdate? {
+        guard let current = installed.testFlightNumber, current.lexicographicallyPrecedes(number) else { return nil }
+        let release = try await fetchManifest()
+        guard let update = TestFlightUpdate(release, installed: installed),
+              !update.number.lexicographicallyPrecedes(number) else { return nil }
+        let last = defaults.array(forKey: marker) as? [Int] ?? []
+        return userTapped || last.lexicographicallyPrecedes(update.number) ? update : nil
     }
 
     func markPresented(_ update: TestFlightUpdate) {

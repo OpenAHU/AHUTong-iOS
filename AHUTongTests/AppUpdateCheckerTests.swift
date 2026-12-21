@@ -77,6 +77,25 @@ final class AppUpdateCheckerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPushRechecksAvailabilityAndSharesTheForegroundMarker() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let body = Data(#"{"version":"1.0.0","build":6,"joinCode":"abcdefgh"}"#.utf8)
+        let transport = UpdateTransportStub(responses: Array(repeating: (body, 200), count: 4))
+        let monitor = TestFlightUpdateMonitor(transport: transport, defaults: defaults)
+        let installed = ReleaseDiagnostics(version: "1.0.0", build: "5")
+        let outdated = try await monitor.resolvePush([1,0,0,7], installed: installed, userTapped: true)
+        XCTAssertNil(outdated)
+        let next = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: false)
+        monitor.markPresented(try XCTUnwrap(next))
+        let repeated = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: false)
+        XCTAssertNil(repeated)
+        let tapped = try await monitor.resolvePush([1,0,0,6], installed: installed, userTapped: true)
+        XCTAssertEqual(tapped?.destination.absoluteString, "https://testflight.apple.com/join/abcdefgh")
+    }
+
     func testSemanticVersionComparison() {
         XCTAssertEqual(AppUpdateChecker.compare("3.2.0", "3.1.9"), .orderedDescending)
         XCTAssertEqual(AppUpdateChecker.compare("3.1.9", "3.1.9"), .orderedSame)

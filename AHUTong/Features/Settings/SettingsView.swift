@@ -457,6 +457,10 @@ private struct AndroidPreferencesView: View {
                                      isOn: $prefersCMB, identifier: "preferences.cmb-card-recharge")
                 }
                 Section("通知") {
+                    if CampusPush.shared.configured && !appModel.isGraduatePreview {
+                        NavigationLink("推送通知") { PushPreferencesView() }
+                            .accessibilityIdentifier("preferences.push")
+                    }
                     preferenceToggle(
                         title: "课前提醒", detail: "上课前 10 分钟提醒下一节课",
                         isOn: Binding(get: { reminders }, set: { enabled in

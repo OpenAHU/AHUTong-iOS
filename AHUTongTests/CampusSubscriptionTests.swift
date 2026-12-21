@@ -35,6 +35,52 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertNil(removed)
     }
 
+    func testPushDefaultsAllOnAndRestoresExplicitChoices() {
+        let initial = PushSelection(nil, supportsUpdates: true)
+        XCTAssertEqual(initial.values, ["academic", "campus", "graduate", "testflight"])
+        let restored = PushSelection(["campus", "graduate"], supportsUpdates: true)
+        XCTAssertFalse(restored.updates)
+        XCTAssertFalse(restored.campuses.contains(.academic))
+        XCTAssertTrue(PushSelection([], supportsUpdates: true).isEmpty)
+        XCTAssertFalse(PushSelection(nil, supportsUpdates: false).updates)
+    }
+
+    func testOnlyUpdateSubscribersSendTheirVersionAndBuild() async throws {
+        let recorder = SubscriptionRecorder()
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://updates.example/v1/subscriptions",
+                                                    secure: InMemorySecureStore(), transport: recorder))
+        try await api.sync([], token: Data([1, 2]), installed: .init(version: "1.0.0", build: "5"))
+        try await api.sync([.academic], token: Data([1, 2]))
+        let requests = await recorder.requests
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: requests[0].httpBody!) as? [String:Any])
+        XCTAssertEqual(payload["channels"] as? [String], ["testflight"])
+        XCTAssertEqual(payload["version"] as? String, "1.0.0")
+        XCTAssertEqual(payload["build"] as? Int, 5)
+        let campus = try XCTUnwrap(JSONSerialization.jsonObject(with: requests[1].httpBody!) as? [String:Any])
+        XCTAssertEqual(Set(campus.keys), ["channels", "deviceToken"])
+        XCTAssertEqual(api.manifestURL.absoluteString, "https://updates.example/v1/testflight.json")
+    }
+
+    func testUpdateRoutingOnlyAcceptsNewerBuildsAndIgnoresLinks() {
+        let content = UNMutableNotificationContent()
+        let current = ReleaseDiagnostics(version: "1.0.0", build: "5")
+        content.categoryIdentifier = "ahu.testflight"
+        content.userInfo = ["version":"1.0.0", "build": 5]
+        XCTAssertNil(PushDestination(content, installed: current))
+        content.userInfo = ["version":"1.0.0", "build": 6, "url":"https://example.org/"]
+        XCTAssertEqual(PushDestination(content, installed: current), .testFlight([1,0,0,6]))
+    }
+
+    func testSchoolNoticeOnlyOpensTrustedArticle() {
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = "ahu.campus-notice"
+        let url = "https://jwc.ahu.edu.cn/2026/1201/c10314a55/page.htm"
+        content.userInfo = ["channel":"academic","url":url]
+        XCTAssertEqual(PushDestination(content), .notice(.academic, URL(string: url)))
+        content.userInfo = ["channel":"academic","url":"https://unrelated.example/"]
+        XCTAssertEqual(PushDestination(content), .notice(.academic, nil))
+    }
+
     func testSubscriptionRequiresConfiguredHTTPSURL() {
         for invalid in ["", "http://example.org/path", "https://me@example.org/path", "https://example.org/?id=0", "$(ENDPOINT)"] {
             XCTAssertNil(NoticeSubscriptions(endpoint: invalid))
@@ -44,10 +90,10 @@ final class CampusSubscriptionTests: XCTestCase {
     func testOnlyKnownNoticeCategoriesAndChannelsNavigate() {
         let content = UNMutableNotificationContent()
         content.userInfo = ["channel": "graduate", "url": "https://unrelated.example/"]
-        XCTAssertNil(CampusNotificationDelegate.channel(for: content))
+        XCTAssertNil(PushDestination(content))
         content.categoryIdentifier = "ahu.campus-notice"
-        XCTAssertEqual(CampusNotificationDelegate.channel(for: content), .graduate)
+        XCTAssertEqual(PushDestination(content), .notice(.graduate, nil))
         content.userInfo = ["channel": "unknown"]
-        XCTAssertNil(CampusNotificationDelegate.channel(for: content))
+        XCTAssertNil(PushDestination(content))
     }
 }
