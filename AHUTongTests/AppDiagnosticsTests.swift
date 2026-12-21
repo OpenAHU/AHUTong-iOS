@@ -96,6 +96,17 @@ final class AppDiagnosticsTests: XCTestCase {
         XCTAssertNil(result.extra)
     }
 
+    func testPushFailuresKeepOnlyTheOperationAndNumericStatus() throws {
+        let event = Event(level: .warning)
+        event.tags = DiagnosticRecord(signal: .pushSyncFailed, stage: .pushSubscription, failure: .service, httpStatus: 503).tags
+        event.tags?["deviceToken"] = "PRIVATE"
+        let safe = try XCTUnwrap(DiagnosticsSanitizer.sanitize(event))
+        XCTAssertEqual(safe.tags?["ahu.signal"], "push-sync-failed")
+        XCTAssertEqual(safe.tags?["ahu.http_status"], "503")
+        XCTAssertNil(safe.tags?["deviceToken"])
+        XCTAssertTrue(DiagnosticsSanitizer.safeTags(["ahu.http_status": "PRIVATE"]).isEmpty)
+    }
+
     func testOnlyClosedDiagnosticTagsAreAccepted() {
         XCTAssertEqual(DiagnosticsSanitizer.safeTags([
             "ahu.signal": "PRIVATE-QR", "ahu.stage": "https://example.test/PRIVATE-TOKEN",

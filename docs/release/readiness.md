@@ -27,17 +27,11 @@ python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 
 其中 `OPTIONS` 是上一步生成的 plist 路径。解包后核对 App 和 Widget 的版本号、构建号、Apple Distribution 签名及 App Store 描述文件。确认 `beta-reports-active` 为真、`get-task-allow` 为假或缺省，证书与描述文件匹配，并验证必吃榜配置与归档一致。校验通过后将 IPA 存为「下载/安大通-版本号-Build构建号.ipa」，核对 SHA-256，保留已有文件。只请求导出时，到此结束，交由用户用 Transporter 上传。
 
-### TestFlight 更新提醒
+### 校园通知
 
-Build 5 的 TestFlight 主应用单独设置 `AHUTONG_NOTICE_SUBSCRIPTIONS`。分发前核对正式 Worker 的 `/health` 返回 JSON 且 `ok` 为 true，确认已连接独立生产库并启用登记。默认模板返回的 200 不代表推送服务可用。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，跳过远程版本检查。
+Build 5 在 TestFlight 主应用单独设置 `AHUTONG_NOTICE_SUBSCRIPTIONS`。分发前确认[推送服务](../../Services/Push/README.md)已接入独立生产库、允许登记且 `/health` 返回 JSON `{"ok":true}`。导出后校验主应用签名及描述文件均允许 `production`。独立 alpha 使用开发签名、沙盒服务及单机白名单，两端的应用标识、推送主题、凭据和订阅不能混用。
 
-独立 alpha 使用开发签名及独立 Sandbox 服务，启用 `AHUTONG_ALPHA` 并按对应的 TestFlight 版本和构建号判断是否有更新。不要将 alpha 安装包自己的版本号用于外测比较。两端的应用标识、推送主题、凭据和订阅不能混用。
-
-版本以 App Store Connect 指定公开外测组的实际可测构建为准。仅上传、等待审核或尚未开放安装时不得推送。Worker 未能及时核实状态时，先暂停版本提醒。Build 3 和 4 已使用固定的旧地址，无法通过更新服务端代码改变已安装包的请求地址。
-
-包含检查功能的 TestFlight 版在同意隐私政策、进入主界面时检查。先比较版本号，再比较同版本的构建号。用户处理弹窗后，同一安装只再提醒更高的版本组合。检查成功后在本次运行中间隔一小时再查，清单缺失、格式异常或网络失败时五分钟后可重试。首次前台检查不依赖系统通知授权。用户明确关闭接收通知或 TestFlight 更新后停止提示。
-
-Debug、TestFlight 和使用 `AHUTONG_ALPHA` 编译的本机测试版可以在「设置」连续点按版本卡片 10 次（相邻不超过一秒）。「预览更新弹窗」复用正式提示，「发送模拟更新通知」只在本机安排 5 秒后的通知。模拟结果不写入正式提醒记录。外测说明中应注明调试入口及模拟功能。
+「TestFlight 更新」仅保存本机偏好，不查询版本、不订阅更新、不发送设备安装的版本号。调试页仍可手动预览弹窗或安排 5 秒后的本地模拟通知，模拟操作不会触发远程推送。外测说明中应注明调试入口及模拟功能。
 
 ## 用 Sideloadly 或 AltStore 安装
 

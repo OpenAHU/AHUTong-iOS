@@ -1,5 +1,4 @@
 import { seal } from "./vault.mjs";
-import { versionKey } from "./apple.mjs";
 
 export const sources = {
   campus: ["学校", "www.ahu.edu.cn", "15046"],
@@ -16,14 +15,12 @@ export async function digest(text) {
 }
 
 export function registration(body) {
-  const { deviceToken, channels, version, build } = body ?? {};
+  const { deviceToken, channels } = body ?? {};
   if (typeof deviceToken !== "string" || !/^(?:[a-f0-9]{2}){16,256}$/.test(deviceToken) ||
       !Array.isArray(channels) || !channels.length || channels.length > topics.length ||
       !channels.every(c => topics.includes(c))) return null;
-  const testflight = channels.includes("testflight");
-  const key = testflight ? versionKey(version, build) : null;
-  if (testflight && !key) return null;
-  return { token: deviceToken, channels: JSON.stringify([...new Set(channels)].sort()), key };
+  const campus = [...new Set(channels.filter(channel => Object.hasOwn(sources, channel)))].sort();
+  return { token: deviceToken, channels: JSON.stringify(campus) };
 }
 
 export async function subscribe(db, id, item, now, secret) {
@@ -34,62 +31,30 @@ export async function subscribe(db, id, item, now, secret) {
   if (prior.results.some(r => r.id !== id)) return false;
   const previous = prior.results[0];
   if (previous && previous.token_hash === hash && previous.channels === item.channels &&
-      previous.version_key === item.key && previous.updated > now - day) return true;
+      previous.version_key == null && previous.updated > now - day) return true;
   const ciphertext = await seal(secret, id, item.token);
   await db.batch([
     db.prepare("INSERT INTO installs(id,token,token_hash,channels,version_key,updated) VALUES(?,?,?,?,?,?) " +
       "ON CONFLICT(id) DO UPDATE SET token=excluded.token, token_hash=excluded.token_hash, channels=excluded.channels, " +
       "version_key=excluded.version_key, updated=excluded.updated")
-      .bind(id, ciphertext, hash, item.channels, item.key, now),
+      .bind(id, ciphertext, hash, item.channels, null, now),
     db.prepare("DELETE FROM deliveries WHERE install=? AND state='pending' AND event IN " +
-      "(SELECT id FROM events WHERE channel NOT IN (SELECT value FROM json_each(?)) OR version_key<=?)")
-      .bind(id, item.channels, item.key)
+      "(SELECT id FROM events WHERE channel NOT IN (SELECT value FROM json_each(?)))")
+      .bind(id, item.channels)
   ]);
   return true;
 }
 
-export async function getManifest(db, now) {
-  const row = await db.prepare("SELECT manifest,checked,expires FROM feeds WHERE channel=?").bind("testflight").first();
-  if (!row?.manifest || row.expires <= now) return null;
-  if (row.checked <= now - 15 * minute) return undefined;
-  return JSON.parse(row.manifest);
-}
-
 // Insert the event and its audience in one D1 transaction. Only a newly inserted event can fan out.
-function record(db, id, channel, payload, expires, key = null) {
+function record(db, id, channel, payload, expires) {
   const batch = crypto.randomUUID();
   return [
-    db.prepare("INSERT OR IGNORE INTO events(id,channel,payload,expires,version_key,batch) VALUES(?,?,?,?,?,?)")
-      .bind(id, channel, JSON.stringify(payload), expires, key, batch),
+    db.prepare("INSERT OR IGNORE INTO events(id,channel,payload,expires,batch) VALUES(?,?,?,?,?)")
+      .bind(id, channel, JSON.stringify(payload), expires, batch),
     db.prepare("INSERT OR IGNORE INTO deliveries(event, install, due) " +
-      "SELECT ?,id,0 FROM installs WHERE EXISTS(SELECT 1 FROM events WHERE id=? AND batch=?) AND ? IN (SELECT value FROM json_each(channels)) " +
-      "AND (? IS NULL OR version_key<?)").bind(id, id, batch, channel, key, key)
+      "SELECT ?,id,0 FROM installs WHERE EXISTS(SELECT 1 FROM events WHERE id=? AND batch=?) AND ? IN (SELECT value FROM json_each(channels))")
+      .bind(id, id, batch, channel)
   ];
-}
-
-export async function publishRelease(db, release, now) {
-  const manifest = release ? JSON.stringify(release.manifest) : null;
-  const previous = await db.prepare("SELECT manifest FROM feeds WHERE channel=?").bind("testflight").first();
-  if (previous && previous.manifest === manifest) {
-    await db.prepare("UPDATE feeds SET checked=?,expires=? WHERE channel='testflight'").bind(now, release?.expiration ?? null).run();
-    return;
-  }
-  const queries = [
-    db.prepare("INSERT INTO feeds(channel,checked,manifest,expires) VALUES('testflight',?,?,?) " +
-      "ON CONFLICT(channel) DO UPDATE SET checked=excluded.checked,manifest=excluded.manifest,expires=excluded.expires")
-      .bind(now, manifest, release?.expiration ?? null),
-    db.prepare("DELETE FROM deliveries WHERE state='pending' AND event IN " +
-      "(SELECT id FROM events WHERE channel='testflight' AND version_key IS NOT ?)")
-      .bind(release?.key ?? null)
-  ];
-  if (release) {
-    const { version, build } = release.manifest;
-    queries.push(...record(db, "tf-" + release.key, "testflight", {
-      aps: { alert: { title: "安大通更新", body: version + "（" + build + "）已开放测试，点按前往 TestFlight。" },
-             sound: "default", category: "ahu.testflight" }, version, build
-    }, Math.min(release.expiration, now + day), release.key));
-  }
-  await db.batch(queries);
 }
 
 function noticeID(channel, url) {
@@ -142,26 +107,12 @@ export async function dispatch(db, now, send, targets = null) {
       "WHERE event=? AND install=? AND state='pending' AND due<=? AND attempts=?")
       .bind(now + 2 * minute, event, install, now, attempts).run();
     if (!lease.meta.changes) continue;
-    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,e.batch,i.token,i.updated,e.channel,e.version_key FROM deliveries d " +
+    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,e.batch,i.token,i.updated,e.channel FROM deliveries d " +
       "JOIN events e ON e.id=d.event JOIN installs i ON i.id=d.install " +
       "WHERE d.event=? AND d.install=? AND e.expires>? AND e.channel IN (SELECT value FROM json_each(i.channels)) " +
-      "AND (e.version_key IS NULL OR i.version_key<e.version_key)").bind(event, install, now).first();
+      "AND e.channel IN ('campus','academic','graduate') AND e.version_key IS NULL").bind(event, install, now).first();
     let state = "expired";
     if (row) {
-      if (row.channel === "testflight") {
-        const manifest = await getManifest(db, now);
-        if (manifest === undefined) {
-          // No APNs attempt. Wait for Apple to confirm availability again, without spending the retry budget.
-          await db.prepare("UPDATE deliveries SET attempts=?,due=? WHERE event=? AND install=? AND attempts=? AND state='pending'")
-            .bind(attempts, now + 5 * minute, event, install, attempts + 1).run();
-          continue;
-        }
-        if (!manifest || versionKey(manifest.version, manifest.build) !== row.version_key) {
-          await db.prepare("DELETE FROM deliveries WHERE event=? AND install=? AND state='pending'")
-            .bind(event, install).run();
-          continue;
-        }
-      }
       // A school article can also appear in the graduate feed. Keep each audience, claim once per installation.
       const other = await repostID(row);
       const claim = await db.prepare("UPDATE deliveries SET state='sending' WHERE event=? AND install=? AND attempts=? " +
@@ -188,7 +139,6 @@ export async function expireContent(db, now) {
   await db.batch([
     db.prepare("DELETE FROM deliveries WHERE event IN (SELECT id FROM events WHERE expires<=? AND payload!='')").bind(now),
     db.prepare("UPDATE events SET payload='' WHERE expires<=? AND payload!=''").bind(now),
-    db.prepare("UPDATE feeds SET manifest=NULL WHERE expires<=? AND manifest IS NOT NULL").bind(now),
     db.prepare("DELETE FROM rate_buckets WHERE expires<=?").bind(now)
   ]);
 }

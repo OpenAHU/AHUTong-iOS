@@ -35,20 +35,14 @@ final class DebugSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testSimulatedNotificationIsLocalAndLeavesRealUpdateMarkerAlone() throws {
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testSimulatedNotificationStaysLocalAndDoesNotRepeat() throws {
         let update = try XCTUnwrap(TestFlightUpdate.preview(installed: .init(version: "1.0.0", build: "3")))
-        XCTAssertEqual(update.number, [1, 0, 0, 4])
+        XCTAssertTrue(update.message.contains("1.0.0 build 4"))
         let request = DebugSession.request(for: update)
         XCTAssertEqual(request.identifier, DebugSession.notificationID)
         XCTAssertTrue(request.content.body.contains("【模拟】"))
         XCTAssertEqual((request.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval, 5)
         XCTAssertEqual(request.trigger?.repeats, false)
-        let monitor = TestFlightUpdateMonitor(defaults: defaults)
-        monitor.markPresented(update)
-        XCTAssertNil(defaults.object(forKey: "updates.last-presented-testflight"))
     }
 
     @MainActor

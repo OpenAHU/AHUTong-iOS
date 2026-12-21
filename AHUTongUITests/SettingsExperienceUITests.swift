@@ -294,6 +294,7 @@ final class SettingsExperienceUITests: XCTestCase {
         XCTAssertTrue(graduate.waitForExistence(timeout: 4))
         XCTAssertTrue(graduate.label.contains("研究生院"))
         XCTAssertTrue(app.staticTexts["启用 APNs 推送通知"].exists)
+        XCTAssertFalse(app.buttons["重新同步"].exists)
         XCTAssertEqual(app.switches["preferences.push.campus"].value as? String, "1")
         XCTAssertEqual(app.switches["preferences.push.academic"].value as? String, "1")
         if graduate.value as? String == "1" { graduate.tapNativeSwitch() }

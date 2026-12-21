@@ -4,21 +4,12 @@ import UserNotifications
 
 enum PushDestination: Equatable, Sendable {
     case notice(NoticeChannel, URL?)
-    case testFlight([Int])
 
-    init?(_ content: UNNotificationContent, installed: ReleaseDiagnostics = .testFlightBaseline()) {
+    init?(_ content: UNNotificationContent) {
         let data = content.userInfo
-        switch content.categoryIdentifier {
-        case "ahu.campus-notice":
-            guard let name = data["channel"] as? String, let channel = NoticeChannel(rawValue: name) else { return nil }
-            self = .notice(channel, (data["url"] as? String).flatMap(channel.article))
-        case "ahu.testflight":
-            guard let version = data["version"] as? String, let build = data["build"] as? Int,
-                  let next = TestFlightManifest(version: version, build: build, joinCode: "").number,
-                  let current = installed.testFlightNumber, current.lexicographicallyPrecedes(next) else { return nil }
-            self = .testFlight(next)
-        default: return nil
-        }
+        guard content.categoryIdentifier == "ahu.campus-notice",
+              let name = data["channel"] as? String, let channel = NoticeChannel(rawValue: name) else { return nil }
+        self = .notice(channel, (data["url"] as? String).flatMap(channel.article))
     }
 }
 
@@ -43,7 +34,7 @@ struct PushSelection: Equatable, Sendable {
         }
     }
 
-    var isEmpty: Bool { campuses.isEmpty && !updates }
+    var isEmpty: Bool { campuses.isEmpty }
 }
 
 @MainActor
@@ -64,13 +55,12 @@ final class CampusPush: ObservableObject {
     @Published private(set) var selection: PushSelection
     @Published private(set) var enabled: Bool
     @Published private(set) var updating = false
-    @Published private(set) var feedback: String?
+    private(set) var needsRetry = false
     @Published private(set) var permissionDenied = false
     #if AHUTONG_ALPHA
     @Published private(set) var deviceDigest: String?
     #endif
     @Published var route: PushDestination?
-    @Published var foregroundUpdate: [Int]?
 
     private var allowed = false
     private var saving = false
@@ -102,24 +92,22 @@ final class CampusPush: ObservableObject {
         #endif
         preferences = PushSelection(stored, supportsUpdates: supportsUpdates)
         let registered = PushSelection(active, supportsUpdates: supportsUpdates)
-        selection = active.isEmpty ? preferences : registered
+        selection = preferences
         if let stored, store.object(forKey: selectionKey) == nil { store.set(stored, forKey: selectionKey) }
         enabled = !registered.isEmpty
+        if subscriptions != nil, active.contains("testflight") {
+            store.set(registered.campuses.map(\.rawValue).sorted(), forKey: key)
+            if registered.isEmpty { store.set(true, forKey: deleteKey) }
+        }
     }
 
     var configured: Bool { subscriptions != nil }
-    // Existing installations can check in-app until the user explicitly opts out.
-    var permitsUpdateChecks: Bool {
-        configured && selection.updates && (enabled || defaults.object(forKey: key) == nil)
-    }
-
-    private var current: PushSelection { enabled ? selection : PushSelection([], supportsUpdates: false) }
+    private var current: Set<NoticeChannel> { enabled ? selection.campuses : [] }
 
     func accepts(_ destination: PushDestination) -> Bool {
         guard enabled && configured else { return false }
         switch destination {
         case .notice(let channel, _): return selection.campuses.contains(channel)
-        case .testFlight: return selection.updates
         }
     }
 
@@ -128,7 +116,7 @@ final class CampusPush: ObservableObject {
         self.postgraduate = allowed && postgraduate
         var resolved = preferences
         if !self.postgraduate { resolved[.graduate] = defaults.bool(forKey: undergraduateOptInKey) }
-        let changed = selection != resolved
+        let changed = current != resolved.campuses
         selection = resolved
         guard configured else { return }
         if let route, !accepts(route) { self.route = nil }
@@ -137,7 +125,7 @@ final class CampusPush: ObservableObject {
         } else if allowed && enabled && changed {
             setEnabled(!selection.isEmpty)
         } else if !updating && (enabled || defaults.bool(forKey: deleteKey)),
-                  lastSync.map({ Date().timeIntervalSince($0) >= 3600 }) ?? true {
+                  lastSync.map({ Date().timeIntervalSince($0) >= 86400 }) ?? true {
             synchronize()
         }
     }
@@ -147,6 +135,7 @@ final class CampusPush: ObservableObject {
 
     func changeSelection(_ desired: PushSelection) {
         guard canEditSelection, desired != selection else { return }
+        let changed = desired.campuses != selection.campuses
         var saved = desired
         if !postgraduate {
             defaults.set(desired[.graduate], forKey: undergraduateOptInKey)
@@ -154,7 +143,7 @@ final class CampusPush: ObservableObject {
         }
         preferences = saved
         selection = desired
-        if enabled { setEnabled(!desired.isEmpty) }
+        if enabled && changed { setEnabled(!desired.isEmpty) }
         else { defaults.set(preferences.values, forKey: selectionKey) }
     }
 
@@ -175,10 +164,9 @@ final class CampusPush: ObservableObject {
         permissionDenied = false
         enabled = enable
         defaults.set(preferences.values, forKey: selectionKey)
-        defaults.set(current.values, forKey: key)
+        defaults.set(current.map(\.rawValue).sorted(), forKey: key)
         defaults.set(!enabled, forKey: deleteKey)
         if let route, !accepts(route) { self.route = nil }
-        if !current.updates { foregroundUpdate = nil }
         if !enabled {
             registrationToken = nil
             #if AHUTONG_ALPHA
@@ -195,7 +183,7 @@ final class CampusPush: ObservableObject {
         guard !saving, configured else { return }
         retry?.cancel()
         retry = nil
-        feedback = nil
+        needsRetry = false
         updating = true
         timeout?.cancel()
         if !enabled {
@@ -213,15 +201,16 @@ final class CampusPush: ObservableObject {
         }
     }
 
-    func registrationFailed() {
+    func registrationFailed(_ error: Error = URLError(.timedOut)) {
         guard waitingForToken else { return }
         waitingForToken = false
         updating = false
-        feedback = "暂时无法注册通知，将自动重试。"
+        AppDiagnostics.shared.report(.pushSyncFailed, stage: .pushRegistration, error: error)
         scheduleRetry()
     }
 
     private func scheduleRetry() {
+        needsRetry = true
         retry?.cancel()
         let delay = retrySeconds
         retrySeconds = min(900, delay * 2)
@@ -253,21 +242,14 @@ final class CampusPush: ObservableObject {
         updating = true
         Task {
             do {
-                try await subscriptions.sync(requested.campuses, token: token, installed: requested.updates ? .testFlightBaseline() : nil)
+                try await subscriptions.sync(requested, token: token)
                 if requested.isEmpty { defaults.removeObject(forKey: deleteKey) }
-                feedback = nil
+                needsRetry = false
                 lastSync = Date()
                 retrySeconds = 15
             } catch {
-                let status = requested.isEmpty ? "本机已关闭通知，退订尚未同步" : "通知设置尚未同步"
-                let reason: String
-                switch error {
-                case NetworkError.unacceptableStatusCode(let code): reason = "（HTTP \(code)）"
-                case let error as URLError: reason = "（网络错误 \(error.code.rawValue)）"
-                case is SecureStoreError: reason = "（无法访问钥匙串）"
-                default: reason = ""
-                }
-                feedback = "\(status)\(reason)，将自动重试。"
+                AppDiagnostics.shared.report(.pushSyncFailed, stage: requested.isEmpty ? .pushRemoval : .pushSubscription,
+                                             error: error)
                 lastSync = nil
                 scheduleRetry()
             }
@@ -291,15 +273,8 @@ struct PushPreferencesView: View {
                     Task { await push.request(enabled) }
                 }))
                 .disabled(!push.configured || push.updating || push.selection.isEmpty)
-                if push.updating { CenteredLoadingRow("正在同步...") }
                 if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("在系统设置中允许通知", destination: url)
-                } else if let feedback = push.feedback {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(feedback).font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("重新同步") { push.synchronize() }.disabled(push.updating)
-                    }
                 }
             } footer: {
                 Text("启用 APNs 推送通知")
@@ -365,7 +340,7 @@ final class CampusNotificationDelegate: NSObject, UIApplicationDelegate, UNUserN
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        CampusPush.shared.registrationFailed()
+        CampusPush.shared.registrationFailed(error)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -379,10 +354,7 @@ final class CampusNotificationDelegate: NSObject, UIApplicationDelegate, UNUserN
         let destination = PushDestination(notification.request.content)
         Task { @MainActor in
             guard let destination, CampusPush.shared.accepts(destination) else { completion([]); return }
-            if case let .testFlight(number) = destination {
-                CampusPush.shared.foregroundUpdate = number
-                completion([])
-            } else { completion([.banner, .list, .sound]) }
+            completion([.banner, .list, .sound])
         }
     }
 

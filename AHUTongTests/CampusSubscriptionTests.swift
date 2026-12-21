@@ -49,9 +49,8 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: "campus-notices.pending-delete"))
         XCTAssertFalse(push.enabled)
         XCTAssertFalse(push.updating)
-        XCTAssertNil(push.feedback)
+        XCTAssertFalse(push.needsRetry)
         XCTAssertFalse(push.accepts(.notice(.campus, nil)))
-        XCTAssertFalse(push.permitsUpdateChecks)
     }
 
     @MainActor
@@ -68,12 +67,12 @@ final class CampusSubscriptionTests: XCTestCase {
         push.restore(allowed: true)
         push.received(Data([0x01, 0x02]))
         for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertNotNil(push.feedback)
+        XCTAssertTrue(push.needsRetry)
         var selection = push.selection
         selection[.academic] = false
         push.changeSelection(selection)
         for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertNil(push.feedback)
+        XCTAssertFalse(push.needsRetry)
         XCTAssertEqual(registrations, 1)
         let requests = await recorder.requests
         XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "PUT"])
@@ -200,7 +199,7 @@ final class CampusSubscriptionTests: XCTestCase {
     }
 
     @MainActor
-    func testOptOutFailureKeepsLocalSwitchOffUntilManualRetrySucceeds() async throws {
+    func testOptOutFailureKeepsLocalSwitchOffDuringSilentRetry() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -220,11 +219,10 @@ final class CampusSubscriptionTests: XCTestCase {
         for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(push.enabled)
         XCTAssertTrue(defaults.bool(forKey: "campus-notices.pending-delete"))
-        XCTAssertTrue(push.feedback?.contains("本机已关闭通知") == true)
-        XCTAssertTrue(push.feedback?.contains("网络错误 \(URLError.notConnectedToInternet.rawValue)") == true)
+        XCTAssertTrue(push.needsRetry)
         push.synchronize()
         for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertNil(push.feedback)
+        XCTAssertFalse(push.needsRetry)
         XCTAssertFalse(push.enabled)
         XCTAssertTrue(push.selection[.graduate])
         XCTAssertFalse(defaults.bool(forKey: "campus-notices.pending-delete"))
@@ -232,30 +230,59 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertEqual(requests.map(\.httpMethod), ["DELETE", "DELETE"])
     }
 
-    func testOnlyUpdateSubscribersSendTheirVersionAndBuild() async throws {
+    @MainActor
+    func testRetiredUpdateOnlySubscriptionIsRemovedWithoutReenrolling() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["testflight"], forKey: "campus-notices.subscriptions")
+        let endpoint = "https://push.example/v1/subscriptions"
+        let secure = InMemorySecureStore()
+        try await secure.set(Data("fixture".utf8), forAccount: endpoint)
         let recorder = SubscriptionRecorder()
-        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://updates.example/v1/subscriptions",
-                                                    secure: InMemorySecureStore(), transport: recorder))
-        try await api.sync([], token: Data([1, 2]), installed: .init(version: "1.0.0", build: "5"))
-        try await api.sync([.academic], token: Data([1, 2]))
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: secure, transport: recorder))
+        let push = CampusPush(subscriptions: api, store: defaults, register: { XCTFail("No campus channels") })
+        push.restore(allowed: true)
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(push.enabled)
+        XCTAssertFalse(push.needsRetry)
         let requests = await recorder.requests
-        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: requests[0].httpBody!) as? [String:Any])
-        XCTAssertEqual(payload["channels"] as? [String], ["testflight"])
-        XCTAssertEqual(payload["version"] as? String, "1.0.0")
-        XCTAssertEqual(payload["build"] as? Int, 5)
-        let campus = try XCTUnwrap(JSONSerialization.jsonObject(with: requests[1].httpBody!) as? [String:Any])
-        XCTAssertEqual(Set(campus.keys), ["channels", "deviceToken"])
-        XCTAssertEqual(api.manifestURL.absoluteString, "https://updates.example/v1/testflight.json")
+        XCTAssertEqual(requests.map(\.httpMethod), ["DELETE"])
+        XCTAssertEqual(defaults.stringArray(forKey: "push.preferences"), ["testflight"])
     }
 
-    func testUpdateRoutingOnlyAcceptsNewerBuildsAndIgnoresLinks() {
+    @MainActor
+    func testTestFlightToggleIsLocalEvenWithActiveCampusNotifications() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["campus"], forKey: "campus-notices.subscriptions")
+        let recorder = SubscriptionRecorder()
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://push.example/v1/subscriptions",
+                                                    secure: InMemorySecureStore(), transport: recorder))
+        let push = CampusPush(subscriptions: api, store: defaults, register: {})
+        push.restore(allowed: true)
+        push.received(Data([1, 2]))
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        var choice = push.selection
+        choice.updates = true
+        push.changeSelection(choice)
+        XCTAssertFalse(push.updating)
+        XCTAssertEqual(defaults.stringArray(forKey: "push.preferences"), ["campus", "testflight"])
+        XCTAssertEqual(defaults.stringArray(forKey: "campus-notices.subscriptions"), ["campus"])
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        let body = try XCTUnwrap(requests.first?.httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String:Any])
+        XCTAssertEqual(Set(payload.keys), ["channels", "deviceToken"])
+        XCTAssertEqual(payload["channels"] as? [String], ["campus"])
+    }
+
+    func testIgnoreRetiredTestFlightNotifications() {
         let content = UNMutableNotificationContent()
-        let current = ReleaseDiagnostics(version: "1.0.0", build: "5")
         content.categoryIdentifier = "ahu.testflight"
-        content.userInfo = ["version":"1.0.0", "build": 5]
-        XCTAssertNil(PushDestination(content, installed: current))
         content.userInfo = ["version":"1.0.0", "build": 6, "url":"https://example.org/"]
-        XCTAssertEqual(PushDestination(content, installed: current), .testFlight([1,0,0,6]))
+        XCTAssertNil(PushDestination(content))
     }
 
     func testSchoolNoticeOnlyOpensTrustedArticle() {
