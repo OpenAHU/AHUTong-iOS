@@ -34,17 +34,25 @@ enum ScheduleClock {
         return rows
     }
 
-    /// Use the same physical scale for class cards, period labels, breaks and the marker.
+    struct Preview {
+        let minute: Int
+        let enabled: Bool
+    }
+
     struct Layout {
+        enum Timeline { case off, continuous, compact }
         let rows: [Range<Int>]
-        let proportional: Bool
+        private let timeline: Timeline
         private static let pointsPerMinute: CGFloat = 48 / 45
         private static let gap: CGFloat = 4
+        private static let rowHeight: CGFloat = 48
+        private static let stride = rowHeight + gap
 
-        init(rows: [Range<Int>], proportional: Bool) {
+        init(rows: [Range<Int>], timeline: Timeline) {
             self.rows = rows
-            self.proportional = proportional && !rows.isEmpty && rows.allSatisfy { !$0.isEmpty } &&
+            let valid = !rows.isEmpty && rows.allSatisfy { !$0.isEmpty } &&
                 zip(rows, rows.dropFirst()).allSatisfy { $0.lowerBound < $1.lowerBound }
+            self.timeline = valid ? timeline : .off
         }
 
         private func position(_ minute: Int) -> CGFloat {
@@ -53,22 +61,35 @@ enum ScheduleClock {
 
         func top(_ period: Int) -> CGFloat {
             let index = period - 1
-            guard proportional, rows.indices.contains(index) else { return Self.gap + CGFloat(index) * 52 }
+            guard timeline == .continuous, rows.indices.contains(index) else {
+                return Self.gap + CGFloat(index) * Self.stride
+            }
             return position(rows[index].lowerBound)
         }
 
         func height(_ period: Int, duration: Int = 1) -> CGFloat {
             let last = period + duration - 2
-            guard proportional, rows.indices.contains(last) else { return max(1, CGFloat(duration) * 52 - Self.gap) }
+            guard timeline == .continuous, rows.indices.contains(last) else {
+                return max(1, CGFloat(duration) * Self.stride - Self.gap)
+            }
             return max(1, position(rows[last].upperBound) - top(period))
         }
 
         var height: CGFloat { top(rows.count) + height(rows.count) }
 
         func marker(at minute: Int) -> CGFloat? {
-            guard proportional, minute >= rows[0].lowerBound,
-                  let last = rows.last, minute < last.upperBound else { return nil }
-            return position(minute)
+            guard timeline != .off, let last = rows.last, minute < last.upperBound,
+                  let index = rows.lastIndex(where: { $0.lowerBound <= minute }) else { return nil }
+            if timeline == .continuous { return position(minute) }
+
+            // Keep classes equal in height. Map each real break, including lunch, into the gutter.
+            let row = rows[index]
+            let y = top(index + 1)
+            if row.contains(minute) {
+                return y + Self.rowHeight * CGFloat(minute - row.lowerBound) / CGFloat(row.count)
+            }
+            let breakMinutes = rows[index + 1].lowerBound - row.upperBound
+            return y + Self.rowHeight + Self.gap * CGFloat(minute - row.upperBound) / CGFloat(breakMinutes)
         }
     }
 }
@@ -78,11 +99,12 @@ struct ScheduleNowLine: View {
     let layout: ScheduleClock.Layout
     let width: CGFloat
     let color: Color
+    let previewMinute: Int?
 
     var body: some View {
         TimelineView(.everyMinute) { context in
             let clock = ScheduleCalendar.campus.dateComponents([.hour, .minute], from: context.date)
-            let minute = (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
+            let minute = previewMinute ?? ((clock.hour ?? 0) * 60 + (clock.minute ?? 0))
             if let y = layout.marker(at: minute) {
                 Rectangle().fill(color)
                     .frame(width: width, height: 2)
@@ -95,6 +117,7 @@ struct ScheduleNowLine: View {
                         }
                     }
                     .offset(y: ScheduleClock.header + (y * scale).rounded() / scale - 1)
+                    .accessibilityElement()
                     .accessibilityLabel("当前时间 \(ScheduleWeekGrid.clock(minute))")
                     .accessibilityIdentifier("schedule.now-line")
             }

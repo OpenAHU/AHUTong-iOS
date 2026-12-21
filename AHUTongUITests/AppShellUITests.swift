@@ -613,9 +613,9 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
-    private func openDebugPanel() -> XCUIApplication {
+    private func openDebugPanel(additionalArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        launchDemo(app)
+        launchDemo(app, additionalArguments: additionalArguments)
         tabButton("settings", app: app).tap()
         XCTAssertFalse(app.buttons["settings.debug"].exists)
         let card = app.descendants(matching: .any)["settings.app-card"].firstMatch
@@ -653,8 +653,41 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
-    func testGraduatePreviewReturnsToOriginalAccount() {
+    func testTimelineDemoSwitchesIdentityAndTimeWithoutChangingSettings() {
         let app = openDebugPanel()
+        defer { app.terminate() }
+        app.buttons["debug.timeline"].tap()
+        let identities = app.segmentedControls["debug.timeline.identity"]
+        let line = app.descendants(matching: .any)["schedule.now-line"].firstMatch
+        XCTAssertTrue(identities.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("13:10"))
+        capture("timeline-undergraduate-lunch", app: app)
+        identities.buttons["研究生"].tap()
+        let weekend = app.buttons["schedule.course.gmis|weekend"]
+        XCTAssertTrue(weekend.waitForExistence(timeout: 4))
+        XCTAssertTrue(line.label.contains("13:10"))
+        let lunch = line.frame.midY
+        let morningTop = weekend.frame.minY
+        capture("timeline-graduate-lunch", app: app)
+        app.buttons["debug.timeline.870"].tap()
+        XCTAssertTrue(line.label.contains("14:30"))
+        XCTAssertGreaterThan(line.frame.midY, lunch)
+        app.buttons["debug.timeline.510"].tap()
+        XCTAssertTrue(line.label.contains("08:30"))
+        XCTAssertLessThan(line.frame.midY, lunch)
+        app.switches["debug.timeline.enabled"].tapNativeSwitch()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(weekend.frame.minY, morningTop, accuracy: 1)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["debug.timeline"].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 4))
+        XCTAssertTrue(line.label.contains("13:10"))
+    }
+
+    @MainActor
+    func testGraduatePreviewReturnsToOriginalAccount() {
+        let app = openDebugPanel(additionalArguments: ["-schedule.now-line", "YES"])
         defer { app.terminate() }
         app.buttons["debug.graduate"].tap()
         let exit = app.buttons["debug.graduate.exit"]
@@ -669,7 +702,11 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(weekend.waitForExistence(timeout: 5))
         XCTAssertTrue(weekend.label.contains("26级MPA公共管理学"))
         XCTAssertTrue(weekend.label.contains("文东401"))
+        let afternoon = app.buttons["schedule.course.gmis|seminar"]
+        XCTAssertTrue(afternoon.waitForExistence(timeout: 4))
         capture("graduate-timetable", app: app)
+        // AX frames inset the card content. Measure five row pitches between corresponding edges.
+        XCTAssertEqual(afternoon.frame.minY - weekend.frame.minY, 5 * 52, accuracy: 1)
         app.tabBars.buttons["debug.tab.tools"].tap()
         app.buttons["tools.grade"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["矩阵分析"].waitForExistence(timeout: 4))

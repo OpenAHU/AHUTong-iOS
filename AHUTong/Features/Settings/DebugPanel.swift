@@ -20,6 +20,12 @@ struct DebugPanel: View {
                     Label("预览研究生体验", systemImage: "graduationcap")
                 }
                 .accessibilityIdentifier("debug.graduate")
+                NavigationLink {
+                    ScheduleTimelineDemo()
+                } label: {
+                    Label("课表时间线演示", systemImage: "clock")
+                }
+                .accessibilityIdentifier("debug.timeline")
                 Stepper("第 \(week) 教学周", value: $week, in: 1...20)
                 DatePicker("模拟时间", selection: $clock, displayedComponents: .hourAndMinute)
                     .environment(\.timeZone, ScheduleCalendar.campus.timeZone)
@@ -117,6 +123,77 @@ struct DebugPanel: View {
         var system = utsname()
         uname(&system)
         return withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+}
+
+private struct ScheduleTimelineDemo: View {
+    @State private var graduate = false
+    @State private var enabled = true
+    @State private var clock = GraduateSample.morning.addingTimeInterval(310 * 60)
+    @State private var week = 8
+    @State private var selectedCourse: Course?
+
+    private var minute: Int {
+        let time = ScheduleCalendar.campus.dateComponents([.hour, .minute], from: clock)
+        return (time.hour ?? 0) * 60 + (time.minute ?? 0)
+    }
+
+    var body: some View {
+        AndroidScreen {
+            VStack(spacing: 12) {
+                VStack(spacing: 10) {
+                    Picker("身份", selection: $graduate) {
+                        Text("本科生").tag(false)
+                        Text("研究生").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("debug.timeline.identity")
+                    HStack(spacing: 16) {
+                        DatePicker("模拟时间", selection: $clock, displayedComponents: .hourAndMinute)
+                            .labelsHidden()
+                            .environment(\.timeZone, ScheduleCalendar.campus.timeZone)
+                        Toggle("显示时间线", isOn: $enabled)
+                            .accessibilityIdentifier("debug.timeline.enabled")
+                    }
+                    HStack(spacing: 8) {
+                        preset("上午", 8 * 60 + 30)
+                        preset("午休", 13 * 60 + 10)
+                        preset("下午", 14 * 60 + 30)
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.subheadline)
+                }
+                .padding(.horizontal, 16)
+                ScrollView {
+                    ScheduleWeekGrid(courses: graduate ? GraduateSample.courses : ScheduleViewModel.demoCourses,
+                                     presentation: .init(), currentDisplayWeek: week, currentWeekdayIndex: 0,
+                                     showAllCourses: false, compactPeriods: graduate,
+                                     preview: .init(minute: minute, enabled: enabled),
+                                     selectedWeek: $week, selectedCourse: $selectedCourse) {
+                        ScheduleCalendar.date(week: $1, weekday: $0, currentWeek: 1, referenceDate: GraduateSample.monday)
+                    }
+                    .padding(.bottom, 48)
+                }
+            }
+        }
+        .navigationTitle("课表时间线演示")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .sheet(item: $selectedCourse) { CourseDetailView(course: $0) }
+    }
+
+    private func preset(_ label: String, _ value: Int) -> some View {
+        Button {
+            clock = GraduateSample.monday.addingTimeInterval(TimeInterval(value * 60))
+        } label: {
+            Text("\(label) \(ScheduleWeekGrid.clock(value))")
+                .fontWeight(minute == value ? .semibold : .regular)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .accessibilityIdentifier("debug.timeline.\(value)")
     }
 }
 #endif

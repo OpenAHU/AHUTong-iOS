@@ -86,7 +86,9 @@ struct GraduatePreview: View {
                 ScrollView {
                     ScheduleWeekGrid(courses: GraduateSample.courses, presentation: .init(),
                                      currentDisplayWeek: sample.week, currentWeekdayIndex: 0,
-                                     showAllCourses: false, selectedWeek: $selectedWeek, selectedCourse: $course) {
+                                     showAllCourses: false, compactPeriods: true,
+                                     preview: .init(minute: sample.clockMinutes, enabled: true),
+                                     selectedWeek: $selectedWeek, selectedCourse: $course) {
                         ScheduleCalendar.date(week: $1, weekday: $0, currentWeek: 1, referenceDate: GraduateSample.monday)
                     }
                 }

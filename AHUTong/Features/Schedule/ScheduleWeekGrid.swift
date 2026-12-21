@@ -177,6 +177,8 @@ struct ScheduleWeekGrid: View {
     let currentDisplayWeek: Int
     let currentWeekdayIndex: Int
     let showAllCourses: Bool
+    var compactPeriods = false
+    var preview: ScheduleClock.Preview? = nil
     @Binding var selectedWeek: Int
     @Binding var selectedCourse: Course?
     let date: (Int, Int) -> Date?
@@ -188,10 +190,12 @@ struct ScheduleWeekGrid: View {
     }
 
     @AppStorage(ScheduleClock.key, store: AppRuntime.sessionDefaults) private var showTime = false
+    private var timelineEnabled: Bool { !showAllCourses && (preview?.enabled ?? showTime) }
     private var periodCount: Int { min(20, max(13, courses.map(\.endPeriod).max() ?? 13)) }
     private var periods: [Range<Int>] { ScheduleClock.periods(periodCount, courses: courses) }
     private var layout: ScheduleClock.Layout {
-        ScheduleClock.Layout(rows: periods, proportional: showTime && !showAllCourses)
+        let timeline: ScheduleClock.Layout.Timeline = compactPeriods ? .compact : .continuous
+        return ScheduleClock.Layout(rows: periods, timeline: timelineEnabled ? timeline : .off)
     }
     private var times: [String] {
         let rows = periods
@@ -249,12 +253,13 @@ struct ScheduleWeekGrid: View {
                         }
                     }
                 }
-                if showTime && !showAllCourses && week == currentDisplayWeek && week == selectedWeek,
-                   presentation.weekdays.contains(where: { day in
+                if timelineEnabled && week == currentDisplayWeek && week == selectedWeek,
+                   preview != nil || presentation.weekdays.contains(where: { day in
                        guard let value = date(day, presentation.teachingWeek(weekday: day, page: week)) else { return false }
                        return ScheduleCalendar.campus.isDate(value, inSameDayAs: Date())
                    }) {
-                    ScheduleNowLine(layout: axis, width: dayWidth * 7 + spacing * 6, color: AndroidThemeColor.color(for: theme))
+                    ScheduleNowLine(layout: axis, width: dayWidth * 7 + spacing * 6,
+                                    color: AndroidThemeColor.color(for: theme), previewMinute: preview?.minute)
                         .offset(x: timeWidth + spacing)
                 }
             }

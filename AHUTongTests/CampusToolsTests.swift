@@ -127,7 +127,7 @@ final class CampusToolsTests: XCTestCase {
 
     func testTimelineAndClassCardsUseTheSameScaleDuringLunchAndShortBreaks() throws {
         let rows = ScheduleClock.periods(13, courses: [])
-        let axis = ScheduleClock.Layout(rows: rows, proportional: true)
+        let axis = ScheduleClock.Layout(rows: rows, timeline: .continuous)
         XCTAssertNil(axis.marker(at: 479))
         XCTAssertEqual(axis.marker(at: 480), axis.top(1))
         XCTAssertEqual(axis.marker(at: 525), axis.top(1) + axis.height(1))
@@ -140,10 +140,29 @@ final class CampusToolsTests: XCTestCase {
     }
 
     func testCompactLayoutKeepsOriginalSpacingWhenTimelineIsOff() {
-        let compact = ScheduleClock.Layout(rows: ScheduleClock.periods(13, courses: []), proportional: false)
+        let compact = ScheduleClock.Layout(rows: ScheduleClock.periods(13, courses: []), timeline: .off)
         XCTAssertEqual(compact.top(6), 264)
         XCTAssertEqual(compact.height(6, duration: 2), 100)
         XCTAssertNil(compact.marker(at: 790))
+    }
+
+    func testGraduateTimelineDoesNotReserveLunchOrEveningWhitespace() throws {
+        let rows = ScheduleClock.periods(13, courses: [])
+        let clock = ScheduleClock.Layout(rows: rows, timeline: .compact)
+        let off = ScheduleClock.Layout(rows: rows, timeline: .off)
+        XCTAssertEqual(clock.height, off.height)
+        for period in 1...13 {
+            XCTAssertEqual(clock.top(period), off.top(period))
+            XCTAssertEqual(clock.marker(at: rows[period - 1].lowerBound), clock.top(period))
+        }
+        let morningEnd = clock.top(1) + clock.height(1, duration: 5)
+        XCTAssertEqual(clock.top(6) - morningEnd, 4)
+        XCTAssertEqual(clock.top(11) - clock.top(10) - clock.height(10), 4)
+        let lunch = try XCTUnwrap(clock.marker(at: 13 * 60 + 10))
+        XCTAssertEqual(lunch, morningEnd + 4 * 55.0 / 105.0, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(clock.marker(at: 14 * 60 + 15)), clock.top(6) + 16, accuracy: 0.001)
+        XCTAssertNil(clock.marker(at: 479))
+        XCTAssertNil(clock.marker(at: 1285))
     }
 
     func testGraduatePeriodAndSharedTimeIsolation() {
@@ -153,7 +172,7 @@ final class CampusToolsTests: XCTestCase {
         let rows = ScheduleClock.periods(13, courses: [c])
         XCTAssertEqual(rows[0], 490..<535)
         XCTAssertEqual(rows[1], 540..<585)
-        let axis = ScheduleClock.Layout(rows: rows, proportional: true)
+        let axis = ScheduleClock.Layout(rows: rows, timeline: .continuous)
         XCTAssertEqual(axis.marker(at: 540), axis.top(2))
     }
 
