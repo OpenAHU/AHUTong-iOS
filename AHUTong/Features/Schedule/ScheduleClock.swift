@@ -40,47 +40,26 @@ enum ScheduleClock {
     }
 
     struct Layout {
-        enum Timeline { case off, continuous, compact }
         let rows: [Range<Int>]
-        private let timeline: Timeline
-        private static let pointsPerMinute: CGFloat = 48 / 45
         private static let gap: CGFloat = 4
-        private static let rowHeight: CGFloat = 48
+        static let rowHeight: CGFloat = 48
         private static let stride = rowHeight + gap
 
-        init(rows: [Range<Int>], timeline: Timeline) {
-            self.rows = rows
-            let valid = !rows.isEmpty && rows.allSatisfy { !$0.isEmpty } &&
-                zip(rows, rows.dropFirst()).allSatisfy { $0.lowerBound < $1.lowerBound }
-            self.timeline = valid ? timeline : .off
-        }
-
-        private func position(_ minute: Int) -> CGFloat {
-            Self.gap + CGFloat(minute - rows[0].lowerBound) * Self.pointsPerMinute
-        }
-
         func top(_ period: Int) -> CGFloat {
-            let index = period - 1
-            guard timeline == .continuous, rows.indices.contains(index) else {
-                return Self.gap + CGFloat(index) * Self.stride
-            }
-            return position(rows[index].lowerBound)
+            Self.gap + CGFloat(period - 1) * Self.stride
         }
 
-        func height(_ period: Int, duration: Int = 1) -> CGFloat {
-            let last = period + duration - 2
-            guard timeline == .continuous, rows.indices.contains(last) else {
-                return max(1, CGFloat(duration) * Self.stride - Self.gap)
-            }
-            return max(1, position(rows[last].upperBound) - top(period))
+        func height(duration: Int) -> CGFloat {
+            max(1, CGFloat(duration) * Self.stride - Self.gap)
         }
 
-        var height: CGFloat { top(rows.count) + height(rows.count) }
+        var height: CGFloat { CGFloat(rows.count) * Self.stride }
 
         func marker(at minute: Int) -> CGFloat? {
-            guard timeline != .off, let last = rows.last, minute < last.upperBound,
+            guard let last = rows.last, minute < last.upperBound,
+                  rows.allSatisfy({ !$0.isEmpty }),
+                  zip(rows, rows.dropFirst()).allSatisfy({ $0.lowerBound < $1.lowerBound }),
                   let index = rows.lastIndex(where: { $0.lowerBound <= minute }) else { return nil }
-            if timeline == .continuous { return position(minute) }
 
             // Keep classes equal in height. Map each real break, including lunch, into the gutter.
             let row = rows[index]

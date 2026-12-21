@@ -167,7 +167,7 @@ private struct ScheduleTimelineDemo: View {
                 ScrollView {
                     ScheduleWeekGrid(courses: graduate ? GraduateSample.courses : ScheduleViewModel.demoCourses,
                                      presentation: .init(), currentDisplayWeek: week, currentWeekdayIndex: 0,
-                                     showAllCourses: false, compactPeriods: graduate,
+                                     showAllCourses: false,
                                      preview: .init(minute: minute, enabled: enabled),
                                      selectedWeek: $week, selectedCourse: $selectedCourse) {
                         ScheduleCalendar.date(week: $1, weekday: $0, currentWeek: 1, referenceDate: GraduateSample.monday)

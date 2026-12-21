@@ -187,6 +187,12 @@ final class AppShellUITests: XCTestCase {
         waitForExpectations(timeout: 3)
         XCTAssertEqual(pager.value as? String, "第1周")
         XCTAssertTrue(demoCourse.waitForExistence(timeout: 3))
+        pager.swipeUp()
+        waitForRendering()
+        let lastTime = app.staticTexts["20:40"].firstMatch
+        XCTAssertTrue(lastTime.waitForExistence(timeout: 3))
+        XCTAssertLessThan(lastTime.frame.maxY, tabButton("schedule", app: app).frame.minY)
+        capture("schedule-last-period", app: app)
 
         app.buttons["schedule.settings"].tap()
         let overview = app.switches["schedule.settings.overview"]
@@ -662,7 +668,17 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(identities.waitForExistence(timeout: 5))
         XCTAssertTrue(line.waitForExistence(timeout: 5))
         XCTAssertTrue(line.label.contains("13:10"))
+        let first = app.buttons["schedule.course.demo-1"]
+        let sixth = app.buttons["schedule.course.demo-2"]
+        XCTAssertTrue(sixth.waitForExistence(timeout: 4))
+        let afternoonTop = sixth.frame.minY
+        XCTAssertEqual(afternoonTop - first.frame.minY, 5 * 52, accuracy: 1)
         capture("timeline-undergraduate-lunch", app: app)
+        app.switches["debug.timeline.enabled"].tapNativeSwitch()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(sixth.frame.minY, afternoonTop, accuracy: 1)
+        app.switches["debug.timeline.enabled"].tapNativeSwitch()
+        XCTAssertTrue(line.waitForExistence(timeout: 3))
         identities.buttons["研究生"].tap()
         let weekend = app.buttons["schedule.course.gmis|weekend"]
         XCTAssertTrue(weekend.waitForExistence(timeout: 4))

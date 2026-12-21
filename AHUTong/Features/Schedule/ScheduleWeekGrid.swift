@@ -177,7 +177,6 @@ struct ScheduleWeekGrid: View {
     let currentDisplayWeek: Int
     let currentWeekdayIndex: Int
     let showAllCourses: Bool
-    var compactPeriods = false
     var preview: ScheduleClock.Preview? = nil
     @Binding var selectedWeek: Int
     @Binding var selectedCourse: Course?
@@ -192,14 +191,10 @@ struct ScheduleWeekGrid: View {
     @AppStorage(ScheduleClock.key, store: AppRuntime.sessionDefaults) private var showTime = false
     private var timelineEnabled: Bool { !showAllCourses && (preview?.enabled ?? showTime) }
     private var periodCount: Int { min(20, max(13, courses.map(\.endPeriod).max() ?? 13)) }
-    private var periods: [Range<Int>] { ScheduleClock.periods(periodCount, courses: courses) }
-    private var layout: ScheduleClock.Layout {
-        let timeline: ScheduleClock.Layout.Timeline = compactPeriods ? .compact : .continuous
-        return ScheduleClock.Layout(rows: periods, timeline: timelineEnabled ? timeline : .off)
-    }
-    private var times: [String] {
-        let rows = periods
-        return (0..<periodCount).map { i in
+    private var layout: ScheduleClock.Layout { .init(rows: ScheduleClock.periods(periodCount, courses: courses)) }
+
+    private func times(for rows: [Range<Int>]) -> [String] {
+        (0..<periodCount).map { i in
             rows.indices.contains(i) && !rows[i].isEmpty ? Self.clock(rows[i].lowerBound) : ""
         }
     }
@@ -304,13 +299,13 @@ struct ScheduleWeekGrid: View {
                     }
                 }
             }
-            ForEach(Array(times.enumerated()), id: \.offset) { index, time in
+            ForEach(Array(times(for: axis.rows).enumerated()), id: \.offset) { index, time in
                 HStack(spacing: spacing) {
                     VStack(spacing: 1) {
                         Text("\(index + 1)").font(.caption.bold())
                         Text(time).androidScaledFont(size: 9, relativeTo: .caption2).foregroundStyle(.secondary)
                     }
-                    .frame(width: timeWidth, height: axis.height(index + 1))
+                    .frame(width: timeWidth, height: ScheduleClock.Layout.rowHeight)
                 }
                 .offset(y: ScheduleClock.header + axis.top(index + 1))
             }
@@ -326,7 +321,7 @@ struct ScheduleWeekGrid: View {
         axis: ScheduleClock.Layout
     ) -> some View {
         let active = course.occurs(inWeek: presentation.teachingWeek(weekday: course.weekday, page: week))
-        let height = axis.height(course.startPeriod, duration: course.duration)
+        let height = axis.height(duration: course.duration)
         return Button { selectedCourse = course } label: {
             VStack(alignment: .leading, spacing: 2) {
                 courseTitle(course)
@@ -374,7 +369,7 @@ struct ScheduleWeekGrid: View {
         week: Int,
         axis: ScheduleClock.Layout
     ) -> some View {
-        let height = axis.height(group.startPeriod, duration: group.duration)
+        let height = axis.height(duration: group.duration)
         let cardHeight = max(1, (height - CGFloat(group.courses.count - 1)) / CGFloat(max(1, group.courses.count)))
         let coincident = !showAllCourses && group.courses.allSatisfy {
             $0.startPeriod == group.startPeriod && $0.duration == group.duration
