@@ -3,17 +3,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { versionKey } from "../src/apple.mjs";
-import { digest, dispatch, expireContent, maintain, pending, publishRelease, publishNotices, registration, subscribe } from "../src/store.mjs";
+import { digest, dispatch, expireContent, maintain, pending, publishNotices, registration, subscribe } from "../src/store.mjs";
 import { unseal } from "../src/vault.mjs";
 
 const now=Date.now(), secret=randomBytes(32).toString("base64");
 const install=id => "install-"+id;
 const device=id => id.toString(16).padStart(64,"0");
-const selection=(id,build) => registration({
-  deviceToken:device(id), channels:build ? ["academic","testflight"] : ["academic"], version:"1.0.0",build
-});
-const build5={key:versionKey("1.0.0",5),manifest:{version:"1.0.0",build:5,joinCode:"abcd1234"},expiration:now+86400000};
+const selection=id => registration({ deviceToken:device(id), channels:["academic"] });
+const item = (id,time=now) => ({title:"Notice "+id, date:new Date(time+8*3600000).toISOString().slice(0,10),
+  url:"https://jwc.ahu.edu.cn/2026/1221/c10314a"+id+"/page.htm"});
 const host="https://push.example";
 let mf,db;
 let simulatedFetch;
@@ -24,7 +22,7 @@ before(async () => {
     cf:false,
     modules:true, scriptPath:"build/index.js", compatibilityDate:cfg.compatibility_date,
     d1Databases:["DB"], ratelimits:Object.fromEntries(cfg.ratelimits.map(({name,...r})=>[name,r])),
-    bindings:{ NOTICE_SOURCES:"campus,academic,graduate", ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", SANDBOX_TOPIC:"test.alpha",
+    bindings:{ NOTICE_SOURCES:"campus,academic,graduate", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", SANDBOX_TOPIC:"test.alpha",
       APNS_PRIVATE_KEY:privateKey.export({type:"pkcs8",format:"pem"}),
       TOKEN_AES_KEY:secret, SANDBOX_TOKEN_HASH:await digest(device(1)) },
     outboundService: request => {
@@ -39,7 +37,7 @@ before(async () => {
   }
 });
 beforeEach(async () => {
-  for (const table of ["deliveries","events","feeds","installs","locks"]) await db.prepare("DELETE FROM "+table).run();
+  for (const table of ["deliveries","events","feeds","installs","locks","notice_checks"]) await db.prepare("DELETE FROM "+table).run();
 });
 after(async () => { await mf?.dispose(); });
 
@@ -47,7 +45,7 @@ test("Worker bundle refuses unsigned events, enforces sandbox allowlist and supp
   const url=host+"/v1/subscriptions";
   const request=(n,method="PUT")=>mf.dispatchFetch(url,{method,headers:{Authorization:"Bearer "+"a".repeat(96)},
     body:method==="DELETE"?undefined:JSON.stringify({deviceToken:device(n),channels:["academic"]})});
-  assert.equal((await mf.dispatchFetch(host+"/v1/apple",{method:"POST",body:"{}"})).status,401);
+  assert.equal((await mf.dispatchFetch(host+"/v1/apple",{method:"POST",body:"{}"})).status,404);
   assert.equal((await mf.dispatchFetch(url,{method:"PUT",body:"{}"})).status,401);
   assert.equal((await request(2)).status,403);
   assert.equal((await request(1)).status,204);
@@ -61,14 +59,17 @@ test("Worker bundle refuses unsigned events, enforces sandbox allowlist and supp
 test("Registration-only mode accepts preferences and deletion but cannot notify, collect or expose stale builds", async () => {
   const { default: service } = await import("../src/index.mjs");
   const env = {DB:db, PUSH_MODE:"register", TOKEN_AES_KEY:secret, APNS_TEAM_ID:"team", APNS_KEY_ID:"id",
-    APNS_PRIVATE_KEY:"unused", ASC_GROUP_ID:"example", NOTICE_SOURCES:"campus,graduate,academic",
+    APNS_PRIVATE_KEY:"unused", NOTICE_SOURCES:"campus,graduate,academic",
     JOBS:{sendBatch:()=>assert.fail("unexpected queue operation")}};
   const request = method => service.fetch(new Request(host+"/v1/subscriptions", {
     method, headers:{Authorization:"Bearer "+"b".repeat(96)},
     body:method==="PUT" ? JSON.stringify({deviceToken:device(2),channels:["testflight","campus"],version:"1.0.0",build:4}) : undefined
   }),env);
   assert.equal((await request("PUT")).status,204);
-  await publishRelease(db,build5,now);
+  assert.equal((await db.prepare("SELECT channels FROM installs").first()).channels,'["campus"]');
+  await db.prepare("INSERT INTO events(id,channel,payload,batch,expires) VALUES('test','campus','{}','test',?)")
+    .bind(now+60000).run();
+  await db.prepare("INSERT INTO deliveries(event,install,due) SELECT 'test',id,0 FROM installs").run();
   assert.equal((await service.fetch(new Request(host+"/v1/testflight.json"),env)).status,404);
   const rows = await pending(db,now,6);
   assert.equal(rows.length,1);
@@ -93,12 +94,36 @@ test("Production refuses manual, mismatched and disabled sources at dispatch", a
   assert.ok(!productionEventAllowed(env,{...notice,event:"alpha-123"}));
   assert.ok(!productionEventAllowed({...env,NOTICE_SOURCES:"academic"},notice));
   assert.ok(!productionEventAllowed({...env,SANDBOX_TOPIC:"alpha"},notice));
-  const tf={event:"tf-"+build5.key,channel:"testflight",version_key:build5.key,
-    payload:JSON.stringify({aps:{category:"ahu.testflight"},version:"1.0.0",build:5})};
-  assert.ok(!productionEventAllowed(env,tf));
-  const asc={...env,ASC_GROUP_ID:"abc",ASC_KEY_ID:"k",ASC_ISSUER_ID:"issuer",ASC_PRIVATE_KEY:"fixture"};
-  assert.ok(productionEventAllowed(asc,tf));
-  assert.ok(!productionEventAllowed(asc,{...tf,version_key:versionKey("1.0.0",6)}));
+  assert.ok(!productionEventAllowed(env,{...notice,channel:"testflight"}));
+});
+
+test("Production dispatch signs one campus notification only for still-subscribed devices", async t=>{
+  const { default:service }=await import("../src/index.mjs");
+  const {privateKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
+  const env={DB:db, PUSH_MODE:"production", NOTICE_SOURCES:"academic", TOKEN_AES_KEY:secret,
+    APNS_KEY_ID:"simulated", APNS_TEAM_ID:"fixture", APNS_PRIVATE_KEY:privateKey.export({type:"pkcs8",format:"pem"})};
+  const sent=[];
+  const original=globalThis.fetch;
+  globalThis.fetch=async(url,init)=>{
+    sent.push({url,topic:init.headers["apns-topic"],category:JSON.parse(init.body).aps.category});
+    return new Response(null,{status:200});
+  };
+  t.after(()=>{globalThis.fetch=original;});
+  const sync=(n,channels)=>service.fetch(new Request(host+"/v1/subscriptions",{
+    method:channels ? "PUT" : "DELETE",
+    headers:{Authorization:"Bearer "+String(n).repeat(96)},
+    body:channels ? JSON.stringify({deviceToken:device(n),channels}) : undefined
+  }),env);
+  for(const n of [1,2,3]) assert.equal((await sync(n,["academic","testflight"])).status,204);
+  await publishNotices(db,"academic",[item(1)],now);
+  assert.equal((await pending(db,now,6)).length,0);
+  await publishNotices(db,"academic",[item(2),item(2)],now+1);
+  assert.equal((await sync(2,["campus"])).status,204);
+  assert.equal((await sync(3,null)).status,204);
+  const scheduledTime=Math.floor(now/300000)*300000+300000;
+  for (let i=0;i<2;i++) await service.scheduled({scheduledTime},env);
+  assert.deepEqual(sent,[{url:"https://api.push.apple.com/3/device/"+device(1),
+    topic:"org.openahu.ahutong",category:"ahu.campus-notice"}]);
 });
 
 test("Only the paired alpha can retry its own pending manual test on sync",async()=>{
@@ -167,37 +192,52 @@ test("Real Worker parser separates public list failures from a verified baseline
   assert.equal((await pending(db,now,6)).length,0);
 });
 
+test("Probing a source records health without a baseline, event or device delivery",async t=>{
+  const {default:service}=await import("../src/index.mjs");
+  const start=Math.floor(now/300000)*300000;
+  const env={DB:db,PUSH_MODE:"production",NOTICE_PROBES:"campus",APNS_TEAM_ID:"team",APNS_KEY_ID:"id",
+    APNS_PRIVATE_KEY:"fixture",TOKEN_AES_KEY:secret};
+  let attempts=0;
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>{attempts++;return new Response("unavailable",{status:502});};
+  t.after(()=>{globalThis.fetch=original;});
+  for(const slot of [1,6]) await service.scheduled({scheduledTime:start+slot*60000},env);
+  assert.equal(attempts,1);
+  assert.equal((await db.prepare("SELECT result FROM notice_checks").first()).result,"HTTP 502");
+  for(const table of ["events","deliveries","feeds"]) {
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM "+table).first()).n,0);
+  }
+});
+
 test("Tokens at rest are bound to one installation; rotation preserves preferences without writes on unchanged sync",async()=>{
-  await subscribe(db,"a",selection(1,4),now,secret);
+  await subscribe(db,"a",selection(1),now,secret);
   const first=await db.prepare("SELECT * FROM installs").first();
   assert.ok(!first.token.includes(device(1)));
   assert.equal(await unseal(secret,"a",first.token),device(1));
   await assert.rejects(unseal(secret,"b",first.token));
-  assert.equal(await subscribe(db,"b",selection(1,4),now+1,secret),false);
-  await subscribe(db,"a",selection(1,4),now+10000,secret);
+  assert.equal(await subscribe(db,"b",selection(1),now+1,secret),false);
+  await subscribe(db,"a",selection(1),now+10000,secret);
   assert.equal((await db.prepare("SELECT updated FROM installs").first()).updated,now);
-  await subscribe(db,"a",selection(2,4),now+20000,secret);
+  await subscribe(db,"a",selection(2),now+20000,secret);
   assert.equal(await unseal(secret,"a",(await db.prepare("SELECT token FROM installs").first()).token),device(2));
 });
 
-test("Single version source, one delivery per older opt-in, fresh check after queue and revoked build",async()=>{
-  for (const id of [1,2,3,4,5,6]) await subscribe(db,install(id),selection(id,id===4?null:id),now,secret);
-  await publishRelease(db,build5,now);
-  await publishRelease(db,build5,now+10);
-  const url=host+"/v1/testflight.json";
-  assert.deepEqual(await (await mf.dispatchFetch(url)).json(),build5.manifest);
+test("A queued subscription change or opt-out wins over duplicate batches and legacy updates",async()=>{
+  for(const id of [1,2,3]) await subscribe(db,install(id),selection(id),now,secret);
+  await publishNotices(db,"academic",[item(1)],now);
+  await publishNotices(db,"academic",[item(2)],now+1);
+  await db.prepare("INSERT INTO events(id,channel,payload,batch,expires) VALUES('stale','testflight','{}','test',?)")
+    .bind(now+60000).run();
+  await db.prepare("UPDATE installs SET channels=? WHERE id=?").bind('["academic","testflight"]',install(3)).run();
+  await db.prepare("INSERT INTO deliveries(event,install,due) VALUES('stale',?,0)").bind(install(3)).run();
   const targets=await pending(db,now+20,10);
-  assert.equal(targets.length,3);
+  assert.equal(targets.length,4);
   await subscribe(db,install(1),null,now+21);
-  await subscribe(db,install(2),selection(2,5),now+22,secret);
-  let sent=0;
-  const send=async row=>{assert.equal(row.install,install(3));sent++;return "sent";};
+  await subscribe(db,install(2),registration({deviceToken:device(2),channels:["campus"]}),now+22,secret);
+  const sent=[];
+  const send=async row=>{sent.push([row.install,row.channel]);return "sent";};
   await Promise.all([dispatch(db,now+30,send,targets),dispatch(db,now+30,send,targets)]);
-  assert.equal(sent,1);
-  await publishRelease(db,build5,now+40);
-  assert.equal((await pending(db,now+50,10)).length,0);
-  await publishRelease(db,null,now+60);
-  assert.equal((await mf.dispatchFetch(url)).status,404);
+  assert.deepEqual(sent,[[install(3),"academic"]]);
 });
 
 test("No history spam on initial sync; temporary errors retry, APNs 410 retires a device",async()=>{
@@ -216,11 +256,11 @@ test("No history spam on initial sync; temporary errors retry, APNs 410 retires 
   assert.equal(await db.prepare("SELECT id FROM installs").first(),null);
 });
 
-test("Broadcast budget for 1,000 older installs; unchanged checks have bounded cost", async () => {
+test("Broadcast budget for 1,000 campus subscriptions; unchanged checks have bounded cost", async () => {
   await db.prepare("WITH RECURSIVE series(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM series WHERE i<1000) " +
     "INSERT INTO installs(id,token,token_hash,channels,version_key,updated) " +
     "SELECT 'id-'||i, 'fixture', 'hash-'||i, ?,?,? FROM series")
-    .bind('["academic","testflight"]',versionKey("1.0.0",4),now).run();
+    .bind('["academic"]',null,now).run();
   let reads=0,writes=0;
   const capture = result => {
     reads += result.meta.rows_read;
@@ -239,11 +279,12 @@ test("Broadcast budget for 1,000 older installs; unchanged checks have bounded c
     }),
     batch:async queries=>(await db.batch(queries.map(s=>s.q))).map(capture)
   };
-  await publishRelease(meter,build5,now);
+  await publishNotices(db,"academic",[item(1)],now-1);
+  await publishNotices(meter,"academic",[item(2)],now);
   const initial = {reads,writes};
   assert.equal((await pending(db,now+10,1500)).length,1000);
   reads=writes=0;
-  await publishRelease(meter,build5,now+1);
+  await publishNotices(meter,"academic",[item(2)],now+1);
   const repeat={reads,writes};
   assert.ok(reads<100 && writes<10);
   reads=writes=0;
@@ -260,22 +301,6 @@ test("Rate limit denial occurs before reading or writing subscriptions", async (
   const response=await service.fetch(new Request(host+"/v1/subscriptions",{method:"PUT",body:"{}"}),
     {SUBSCRIPTIONS_LIMIT:limited});
   assert.equal(response.status,429);
-  const hook=await service.fetch(new Request(host+"/v1/apple",{method:"POST",body:"{}"}),
-    {ASC_WEBHOOK_SECRET:"test-fixture",WEBHOOK_LIMIT:limited});
-  assert.equal(hook.status,429);
-});
-
-test("An old availability snapshot cannot redirect a user or authorize a delayed send",async()=>{
-  const earlier=now-16*60000;
-  await subscribe(db,"a",selection(1,4),earlier,secret);
-  await publishRelease(db,build5,earlier);
-  const response=await mf.dispatchFetch(host+"/v1/testflight.json");
-  assert.equal(response.status,503);
-  let sent=0;
-  await dispatch(db,now,async()=>{sent++;return "sent";});
-  assert.equal(sent,0);
-  await publishRelease(db, null, now+1);
-  assert.equal((await pending(db,now+86400000,10)).length,0);
 });
 
 test("Queues carry identifiers only and ignore delayed duplicate batches",async()=>{
@@ -305,9 +330,10 @@ test("Queues carry identifiers only and ignore delayed duplicate batches",async(
 
 test("Hourly expiration removes bodies and deliveries but preserves short deduplication history",async()=>{
   const old = now - 86400000;
-  await subscribe(db,"device",selection(1,4),old,secret);
-  await publishRelease(db,build5,old);
-  assert.ok((await db.prepare("SELECT payload FROM events").first()).payload.includes("testflight"));
+  await subscribe(db,"device",selection(1),old,secret);
+  await publishNotices(db,"academic",[item(1,old)],old-1);
+  await publishNotices(db,"academic",[item(2,old)],old);
+  assert.ok((await db.prepare("SELECT payload FROM events").first()).payload.includes("academic"));
   assert.equal((await pending(db,old+1,6)).length,1);
   await expireContent(db,now);
   assert.equal((await db.prepare("SELECT payload FROM events").first()).payload,"");
@@ -328,24 +354,14 @@ test("Dashboard smoke test checks schema without exposing the subscription datab
 test("Dashboard D1 limiting resets at the next minute without storing source addresses",async()=>{
   const {permit}=await import("../src/index.mjs");
   const source="192.0.2.2";
-  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now),true);
+  assert.equal(await permit({DB:db},source,now),true);
   const row=await db.prepare("SELECT * FROM rate_buckets").first();
   assert.ok(!row.id.includes(source));
-  await db.prepare("UPDATE rate_buckets SET hits=60").run();
-  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now),false);
-  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now+60000),true);
+  await db.prepare("UPDATE rate_buckets SET hits=120").run();
+  assert.equal(await permit({DB:db},source,now),false);
+  assert.equal(await permit({DB:db},source,now+60000),true);
   await expireContent(db,now+120000);
   assert.equal(await db.prepare("SELECT * FROM rate_buckets").first(),null);
-});
-
-test("Alpha follows the public TestFlight release without copying the production API key",async()=>{
-  const {refreshTestFlight}=await import("../src/index.mjs");
-  const env={DB:db,PUSH_MODE:"sandbox",TF_MANIFEST:"https://push.example/v1/testflight.json"};
-  await subscribe(db,"alpha",selection(2,4),now,secret);
-  await refreshTestFlight(env,now,async()=>Response.json(build5.manifest));
-  assert.equal((await pending(db,now+1,5)).length,1);
-  await refreshTestFlight(env,now+2,async()=>new Response(null,{status:404}));
-  assert.equal((await pending(db,now+3,5)).length,0);
 });
 
 test("Scheduled source recovery seeds once, then delivers only new opted-in articles once", async t => {
@@ -436,27 +452,6 @@ test("Mobile URL aliases and a lost APNs response do not cause a second attempt"
   await dispatch(db,now+600000,lost);
   assert.equal(calls,1);
   assert.equal((await db.prepare("SELECT state FROM deliveries").first()).state,"uncertain");
-});
-
-test("Stale Apple availability pauses delivery until the same group recovers", async()=>{
-  const {refreshTestFlight} = await import("../src/index.mjs");
-  const env={DB:db,PUSH_MODE:"sandbox",TF_MANIFEST:"https://push.example/v1/testflight.json"};
-  const earlier = now - 16*60000;
-  await subscribe(db,"old",selection(1,4),earlier,secret);
-  await publishRelease(db,build5,earlier);
-  await assert.rejects(refreshTestFlight(env,now,async()=>new Response(null,{status:503})));
-  let sends=0;
-  const send=async()=>{sends++;return "sent";};
-  for (let n=0;n<9;n++) await dispatch(db,now+n*300000,send);
-  assert.equal(sends,0);
-  assert.equal((await db.prepare("SELECT attempts FROM deliveries").first()).attempts,0);
-  await refreshTestFlight(env,now+9*300000,async()=>Response.json(build5.manifest));
-  await dispatch(db,now+9*300000,send);
-  await dispatch(db,now+10*300000,send);
-  assert.equal(sends,1);
-  for (const url of ["https://openahu.org/v1/testflight.json","https://push.example/ahutong/testflight.json"]) {
-    await assert.rejects(refreshTestFlight({...env,TF_MANIFEST:url},now,async()=>assert.fail("unexpected request")),/invalid feed/);
-  }
 });
 
 test("An interrupted send remains claimed even after the old two-minute lease expires", async()=>{

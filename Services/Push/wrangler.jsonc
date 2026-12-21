@@ -32,14 +32,6 @@
         "limit": 120,
         "period": 60
       }
-    },
-    {
-      "name": "WEBHOOK_LIMIT",
-      "namespace_id": "574032",
-      "simple": {
-        "limit": 60,
-        "period": 60
-      }
     }
   ]
 }
