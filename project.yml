@@ -81,6 +81,7 @@ targets:
       - path: AHUTong/Core/Networking/NetworkTransport.swift
       - path: AHUTong/Features/Home/HomeDayViews.swift
       - path: AHUTong/Features/Schedule/ScheduleWeekGrid.swift
+      - path: AHUTong/Features/Schedule/ScheduleClock.swift
       - path: AHUTong/Features/Schedule/ScheduleWeekPresentation.swift
       - path: AHUTong/Features/Tools/ToolCard.swift
       - path: AHUTong/Features/PhoneBook

@@ -78,6 +78,12 @@ enum ScheduleOverviewLayout {
     }
 }
 
+enum ScheduleToolbarLayout {
+    static func width(in available: CGFloat, regular: Bool) -> CGFloat {
+        min(560, max(44, available - (regular && available >= 520 ? 236 : 184)))
+    }
+}
+
 struct ScheduleWeekToolbar: ToolbarContent {
     let weekWidth: CGFloat
     let presentation: ScheduleWeekPresentation
@@ -181,22 +187,13 @@ struct ScheduleWeekGrid: View {
         return result
     }
 
-    private let standardTimes = [
-        "08:00", "08:50", "09:50", "10:40", "11:30", "14:00", "14:50",
-        "15:50", "16:40", "17:30", "19:00", "19:50", "20:40", "21:30"
-    ]
-
+    @AppStorage(ScheduleClock.key, store: AppRuntime.sessionDefaults) private var showTime = false
     private var periodCount: Int { min(20, max(13, courses.map(\.endPeriod).max() ?? 13)) }
-
+    private var periods: [Range<Int>] { ScheduleClock.periods(periodCount, courses: courses) }
     private var times: [String] {
-        let hasOwn = courses.contains { !$0.isShared }
-        return (1...periodCount).map { period in
-            if let minute = courses.first(where: {
-                (!hasOwn || !$0.isShared) && $0.startPeriod == period && $0.startMinute != nil
-            })?.startMinute {
-                return Self.clock(minute)
-            }
-            return period <= standardTimes.count ? standardTimes[period - 1] : ""
+        let rows = periods
+        return (0..<periodCount).map { i in
+            rows.indices.contains(i) && !rows[i].isEmpty ? Self.clock(rows[i].lowerBound) : ""
         }
     }
 
@@ -251,6 +248,14 @@ struct ScheduleWeekGrid: View {
                     ForEach(displayed) { course in
                         courseCard(course, dayWidth: dayWidth, spacing: spacing, timeWidth: timeWidth, week: week)
                     }
+                }
+                if showTime && !showAllCourses && week == currentDisplayWeek && week == selectedWeek,
+                   presentation.weekdays.contains(where: { day in
+                       guard let value = date(day, presentation.teachingWeek(weekday: day, page: week)) else { return false }
+                       return ScheduleCalendar.campus.isDate(value, inSameDayAs: Date())
+                   }) {
+                    ScheduleNowLine(rows: periods, width: dayWidth * 7 + spacing * 6, color: AndroidThemeColor.color(for: theme))
+                        .offset(x: timeWidth + spacing)
                 }
             }
             .padding(4)

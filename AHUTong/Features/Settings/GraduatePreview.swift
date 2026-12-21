@@ -63,7 +63,10 @@ struct GraduatePreview: View {
         case .studentMail: StudentMailView(appModel: previewModel)
         case .lostFound: LostFoundView(appModel: previewModel)
         case .cardBilling: CardBillingView(appModel: previewModel)
-        case .identityCode, .phoneBook, .schoolCalendar, .studyRepository, .weather, .canteen:
+        case .laundry: LaundryView(userID: "graduate-preview", demo: true)
+        case .fitness: FitnessView()
+        case .schoolBus: SchoolBusView(appModel: previewModel)
+        case .identityCode, .pddIdentityCode, .phoneBook, .schoolCalendar, .studyRepository, .weather, .canteen:
             if sample.online || tool == .phoneBook {
                 ToolDestination(tool: tool, appModel: previewModel)
             } else {
@@ -71,7 +74,7 @@ struct GraduatePreview: View {
             }
         case .bathroom, .electricity, .networkRecharge:
             ContentUnavailableView("模拟模式不支持缴费", systemImage: "creditcard")
-        case .exam, .programCompletion, .freeClassroom:
+        case .exam, .programCompletion, .freeClassroom, .evaluation:
             ContentUnavailableView("研究生教务暂不支持", systemImage: "graduationcap")
         }
     }

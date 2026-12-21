@@ -145,8 +145,8 @@ struct CanteenDrawView: View {
             .task(id: drawID) { if let drawID { await draw(id: drawID) } }
             .onDisappear { drawID = nil; result = nil; rolling = nil }
             .onChange(of: scenePhase) { _, phase in if phase != .active { drawID = nil } }
-            .sensoryFeedback(.selection, trigger: step)
-            .sensoryFeedback(.success, trigger: result?.id)
+            .campusFeedback(.selection, trigger: step)
+            .campusFeedback(.success, trigger: result?.id)
             .onChange(of: result?.id) { _, id in
                 if id != nil {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {

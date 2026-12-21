@@ -396,6 +396,7 @@ private struct AndroidPreferencesView: View {
     @ObservedObject private var onboardingModel: OnboardingViewModel
     @ObservedObject private var appModel: AppModel
     @StateObject private var model: PreferencesModel
+    @AppStorage(CampusHaptics.key, store: AppRuntime.sessionDefaults) private var haptics = true
     @AppStorage("notifications.course-reminders") private var reminders = false
     @AppStorage("notifications.live-activity") private var liveActivity = false
     @AppStorage("theme.color") private var themeColor = AndroidThemeColor.defaultValue
@@ -483,6 +484,11 @@ private struct AndroidPreferencesView: View {
                 } header: { Text("通知增强") } footer: {
                     Text("打开 App 或刷新课表时更新")
                 }
+            }
+
+            Section("交互") {
+                preferenceToggle(title: "触感反馈", detail: "点按、切换和扫码时轻触提示",
+                                 isOn: $haptics, identifier: "preferences.haptics")
             }
 
             Section("外观") {
@@ -573,7 +579,7 @@ private struct AndroidPreferencesView: View {
             }
         }
         .accessibilityIdentifier(identifier)
-        .sensoryFeedback(.selection, trigger: isOn.wrappedValue)
+        .campusFeedback(.selection, trigger: isOn.wrappedValue)
     }
 
     private var customColorValue: String {

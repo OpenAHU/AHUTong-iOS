@@ -444,8 +444,8 @@ struct HomeView: View {
         .onChange(of: layout) { _, newValue in
             Task { try? await layoutStore.save(newValue) }
         }
-        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: editFeedback)
-        .sensoryFeedback(.selection, trigger: isRemoveTargeted) { _, targeted in targeted }
+        .campusFeedback(.impact(weight: .light, intensity: 0.6), trigger: editFeedback)
+        .campusFeedback(.selection, trigger: isRemoveTargeted) { _, targeted in targeted }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if appModel.isGraduatePreview {
@@ -821,12 +821,13 @@ private extension Color {
 struct AdaptiveHomeContent<Overview: View, Cards: View>: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var type
+    @State private var available: CGFloat = 0
     let editing: Bool
     @ViewBuilder let overview: Overview
     @ViewBuilder let cards: Cards
 
     var body: some View {
-        let columns = AdaptiveHomeContentLayout.sideBySide(width: width, type: type, editing: editing)
+        let columns = AdaptiveHomeContentLayout.sideBySide(width: width, type: type, editing: editing, available: available)
         let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
                              : AnyLayout(VStackLayout(spacing: 24))
         layout {
@@ -835,13 +836,14 @@ struct AdaptiveHomeContent<Overview: View, Cards: View>: View {
         }
         .frame(maxWidth: columns ? 1150 : 640)
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
         .padding(.top, editing ? 12 : columns ? 18 : 0)
         .padding(.bottom, 16)
     }
 }
 
 enum AdaptiveHomeContentLayout {
-    static func sideBySide(width: UserInterfaceSizeClass?, type: DynamicTypeSize, editing: Bool) -> Bool {
-        width == .regular && !type.isAccessibilitySize && !editing
+    static func sideBySide(width: UserInterfaceSizeClass?, type: DynamicTypeSize, editing: Bool, available: CGFloat = .infinity) -> Bool {
+        width == .regular && available >= 640 && !type.isAccessibilitySize && !editing
     }
 }

@@ -65,7 +65,13 @@ struct CampusCardLoginClient: Sendable {
               let result = try? JSONDecoder().decode(LoginResponse.self, from: data) else {
             throw CampusCardLoginError.invalidResponse
         }
-        if result.code == 10_012 { throw CampusCardLoginError.credentialsRejected }
+        if result.code == 10_012 {
+            // ADWMH also uses this code for a bad image code. An explicit password error always stops.
+            let message = result.msg ?? ""
+            if !message.contains("验证码") || message.contains("密码") || message.contains("账号") {
+                throw CampusCardLoginError.credentialsRejected
+            }
+        }
         guard result.code == 10_000 else {
             throw CampusCardLoginError.rejected(
                 String((result.msg ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))

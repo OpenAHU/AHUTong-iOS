@@ -14,8 +14,24 @@ struct PressFeedbackStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
-            .sensoryFeedback(.impact(weight: .light, intensity: 0.55), trigger: configuration.isPressed) { _, pressed in
+            .campusFeedback(.impact(weight: .light, intensity: 0.55), trigger: configuration.isPressed) { _, pressed in
                 pressed
             }
+    }
+}
+
+enum CampusHaptics {
+    static let key = "preferences.haptics"
+    @MainActor static var enabled: Bool {
+        AppRuntime.sessionDefaults.object(forKey: key) as? Bool ?? true
+    }
+}
+
+extension View {
+    @MainActor func campusFeedback<Value: Equatable>(_ feedback: SensoryFeedback, trigger: Value,
+                                         when predicate: @escaping (Value, Value) -> Bool = { _, _ in true }) -> some View {
+        sensoryFeedback(feedback, trigger: trigger) { old, new in
+            CampusHaptics.enabled && predicate(old, new)
+        }
     }
 }

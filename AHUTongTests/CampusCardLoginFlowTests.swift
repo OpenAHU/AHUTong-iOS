@@ -103,6 +103,12 @@ final class CampusCardLoginFlowTests: XCTestCase {
         XCTAssertEqual(fixture.paths, Array(repeating: "/remind/authcode", count: 5))
     }
 
+    func testAmbiguousSchoolCodeOnlyRetriesAnExplicitImageError() async throws {
+        let fixture = LoginFlowFixture(loginReplies: [#"{"code":10012,"msg":"验证码错误"}"#, #"{"code":10000}"#])
+        _ = try await fixture.flow.renew(credentials: fixture.credentials)
+        XCTAssertEqual(fixture.paths, ["/remind/authcode", "/user/login", "/remind/authcode", "/user/login"])
+    }
+
     func testExplicitCredentialRejectionIsNeverRetriedEvenIfMessageMentionsCaptcha() async {
         let fixture = LoginFlowFixture(loginReplies: [#"{"code":10012,"msg":"密码错误，请重新输入验证码"}"#])
         do {

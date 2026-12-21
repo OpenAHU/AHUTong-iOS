@@ -13,14 +13,16 @@ final class HomeWidgetLayoutTests: XCTestCase {
     }
 
     func testDecodingPreservesStoredIDsAndRemovesRetiredWidgets() throws {
-        let data = Data(#"{"slots":["phone_book","repository","evaluation","student_mail",null,null,null,null]}"#.utf8)
+        let data = Data(#"{"slots":["phone_book","repository","evaluation","student_mail","retired",null,null,null]}"#.utf8)
 
         let layout = try JSONDecoder().decode(HomeWidgetLayout.self, from: data)
 
         XCTAssertEqual(layout.slots[0], "phone_book")
         XCTAssertEqual(layout.slots[1], "repository")
-        XCTAssertNil(layout.slots[2])
+        XCTAssertEqual(layout.slots[2], "evaluation")
+        XCTAssertNil(layout.available(postgraduate: true).slots[2])
         XCTAssertEqual(layout.slots[3], "student_mail")
+        XCTAssertNil(layout.slots[4])
     }
 
     func testAddRemoveAndMovePreserveUniqueSlots() {

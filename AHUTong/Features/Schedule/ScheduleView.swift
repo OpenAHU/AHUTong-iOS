@@ -421,14 +421,14 @@ struct ScheduleView: View {
                 .accessibilityIdentifier("schedule.scroll")
             }
             .toolbar {
-                if widthClass == .regular {
+                if widthClass == .regular && geometry.size.width >= 520 {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("共享课表", systemImage: hasPartner ? "person.2.fill" : "person.2") { showSharing = true }
                             .disabled(previewNextSemester)
                             .accessibilityIdentifier("schedule.share")
                     }
                 }
-                ScheduleWeekToolbar(weekWidth: max(44, geometry.size.width - (widthClass == .regular ? 230 : 184)),
+                ScheduleWeekToolbar(weekWidth: ScheduleToolbarLayout.width(in: geometry.size.width, regular: widthClass == .regular),
                                     presentation: presentation, selectedWeek: $selectedWeek)
                 RefreshToolbar("刷新课表", disabled: model.state.isLoading, refresh: refresh,
                                action: refreshSchedule) { refresh in
@@ -626,6 +626,7 @@ private struct ScheduleSettingsView: View {
     @Binding var showAllCourses: Bool
     @Binding var previewNextSemester: Bool
     @Binding var sundayFirst: Bool
+    @AppStorage(ScheduleClock.key, store: AppRuntime.sessionDefaults) private var showsTime = false
     let isExperienceMode: Bool
     let openSharing: () -> Void
     let importAction: () -> Void
@@ -638,6 +639,8 @@ private struct ScheduleSettingsView: View {
                                   identifier: "schedule.settings.overview", isOn: $showAllCourses)
                     settingToggle(title: "每周开始于周日", description: "从周日连续显示到周六，不改变课程日期",
                                   identifier: "schedule.settings.sunday-first", isOn: $sundayFirst)
+                    settingToggle(title: "显示当前时间线", description: "仅在本周课表中标出当前时间",
+                                  identifier: "schedule.settings.timeline", isOn: $showsTime)
                     settingToggle(title: "预览下学期课表", description: "切换到教务系统中的下学期课表",
                                   identifier: "schedule.settings.next-semester", isOn: $previewNextSemester)
                     if isExperienceMode {
@@ -666,7 +669,7 @@ private struct ScheduleSettingsView: View {
             // for partial-height sheets; painting an opaque background hides it.
             .background(Color.clear)
         }
-        .componentSheet(detents: dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(isExperienceMode ? 460 : 400), .large])
+        .componentSheet(detents: dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(isExperienceMode ? 540 : 480), .large])
         .presentationDragIndicator(.visible)
     }
 
@@ -679,6 +682,6 @@ private struct ScheduleSettingsView: View {
             }
         }
         .accessibilityIdentifier(identifier)
-        .sensoryFeedback(.selection, trigger: isOn.wrappedValue)
+        .campusFeedback(.selection, trigger: isOn.wrappedValue)
     }
 }

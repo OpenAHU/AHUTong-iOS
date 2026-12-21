@@ -122,7 +122,7 @@ struct ScanView: View {
     private func handle(_ raw: String) {
         guard canScan else { return }
         isHandling = true
-        UISelectionFeedbackGenerator().selectionChanged()
+        if CampusHaptics.enabled { UISelectionFeedbackGenerator().selectionChanged() }
         switch ScanRoute(raw) {
         case let .meituan(url): Task { await open(url, app: "美团") }
         case let .chaoxing(url): Task { await open(url, app: "学习通") }

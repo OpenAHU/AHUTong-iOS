@@ -14,6 +14,90 @@ final class CampusLifeUITests: XCTestCase {
         return app
     }
 
+    func testAppealHistoryIsReadOnly() {
+        let app = open("tools.attendance")
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["大学英语"].waitForExistence(timeout: 5))
+        app.staticTexts["大学英语"].tap()
+        let history = app.buttons["attendance.history"]
+        XCTAssertTrue(history.waitForExistence(timeout: 4))
+        history.tap()
+        XCTAssertTrue(app.navigationBars["申诉记录"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已核实")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["提交申诉"].exists)
+    }
+
+    func testEvaluationOpensQuestionnaireWithoutRealWrites() {
+        let app = open("tools.evaluation")
+        defer { app.terminate() }
+        let task = app.buttons["evaluation.task"]
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        task.tap()
+        XCTAssertTrue(app.buttons["清晰"].waitForExistence(timeout: 4))
+        app.buttons["清晰"].tap()
+        app.buttons["模拟提交"].tap()
+        XCTAssertTrue(app.buttons["确认提交"].waitForExistence(timeout: 4))
+        app.buttons["取消"].firstMatch.tap()
+    }
+
+    func testFitnessGroupChangesTimedEvent() {
+        let app = open("tools.fitness")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["女"].waitForExistence(timeout: 4))
+        app.buttons["女"].tap()
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["800 米跑"].waitForExistence(timeout: 4))
+    }
+
+    func testBusDirection() {
+        let app = open("tools.school-bus")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["bus.reverse"].waitForExistence(timeout: 5))
+        if app.staticTexts["所选方向暂无班次"].exists { app.buttons["bus.reverse"].tap() }
+        XCTAssertTrue(app.staticTexts["08:30"].waitForExistence(timeout: 4))
+        app.buttons["bus.reverse"].tap()
+        XCTAssertTrue(app.staticTexts["所选方向暂无班次"].waitForExistence(timeout: 4))
+        app.buttons["bus.reverse"].tap()
+    }
+
+    func testLaundryFloorGridAndMachineDetail() {
+        let app = open("tools.laundry")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["龙河"].waitForExistence(timeout: 5))
+        app.buttons["龙河"].tap()
+        let machine = app.buttons["3 楼 9 号洗衣机 使用中"]
+        XCTAssertTrue(machine.waitForExistence(timeout: 5))
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "laundry-floors"
+        image.lifetime = .keepAlways
+        add(image)
+        machine.tap()
+        XCTAssertTrue(app.buttons["设为常用"].waitForExistence(timeout: 4))
+    }
+
+    func testScheduleClockAndHapticSettings() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-consent", "--demo-session"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["课表"].waitForExistence(timeout: 7))
+        app.tabBars.buttons["课表"].tap()
+        app.buttons["schedule.settings"].tap()
+        let clock = app.switches["schedule.settings.timeline"]
+        XCTAssertTrue(clock.waitForExistence(timeout: 4))
+        clock.tapNativeSwitch()
+        app.buttons["schedule.settings.done"].tap()
+        app.tabBars.buttons["设置"].tap()
+        app.buttons["settings.preferences"].tap()
+        let haptic = app.switches["preferences.haptics"]
+        for _ in 0..<4 where !haptic.exists || !haptic.isHittable { app.swipeUp() }
+        XCTAssertTrue(haptic.isHittable)
+        let initial = haptic.value as? String
+        haptic.tapNativeSwitch()
+        XCTAssertNotEqual(initial, haptic.value as? String)
+        haptic.tapNativeSwitch()
+    }
+
     func testAttendanceFiltersAndShowsActualAbsenceDetails() {
         let app = open("tools.attendance")
         defer { app.terminate() }

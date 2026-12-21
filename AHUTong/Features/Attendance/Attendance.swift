@@ -13,7 +13,11 @@ struct AttendanceRecord: Equatable, Sendable {
     let punchTime: String
     let status: Int
     let canAppeal: Bool
-    var statusText: String {
+    var periodCode = ""
+    var classNo = ""
+    var statusText: String { Self.label(status) }
+
+    static func label(_ status: Int) -> String {
         switch status { case 1: "正常"; case 2: "迟到"; case 3: "缺勤"; case 5: "请假"; default: "其他" }
     }
 }
@@ -53,7 +57,8 @@ enum AttendanceContract {
                 teacher: text(item, "teachNameList"), room: room.isEmpty ? building : room, building: building,
                 section: section, classDate: date, startTime: text(detail, "lessonstime_start_starttime"),
                 endTime: text(detail, "lessonstime_end_endtime"), punchTime: punch,
-                status: water["status"] as? Int ?? 0, canAppeal: text(item, "isSupportAppeal") == "1")
+                status: water["status"] as? Int ?? 0, canAppeal: text(item, "isSupportAppeal") == "1",
+                periodCode: text(account, "jtNo"), classNo: text(object("stuClassBean"), "classNo"))
         })
     }
 
@@ -124,7 +129,12 @@ enum AttendanceContract {
     }
 }
 
+extension AttendanceRemote {
+    func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal] { [] }
+}
+
 protocol AttendanceRemote: Sendable {
+    func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal]
     func page(status: Int, page: Int) async throws -> AttendancePage
 }
 
@@ -147,16 +157,26 @@ actor OfficialAttendanceRemote: AttendanceRemote {
     }
 
     func page(status: Int, page: Int) async throws -> AttendancePage {
+        try AttendanceContract.parsePage(await read(AttendanceContract.pageURL,
+                                                     body: AttendanceContract.payload(status: status, page: page)))
+    }
+
+    func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal] {
+        try AttendanceContract.appeals(await read(AttendanceContract.appealHistoryURL,
+                                                  body: AttendanceContract.appealRequest(for: record)))
+    }
+
+    private func read(_ url: URL, body: Data) async throws -> Data {
         for attempt in 0...1 {
             let token = try await token()
-            var request = URLRequest(url: AttendanceContract.pageURL)
-            request.httpMethod = "POST"; request.httpBody = try AttendanceContract.payload(status: status, page: page)
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"; request.httpBody = body
             request.timeoutInterval = 30; request.httpShouldHandleCookies = false
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("bearer " + token, forHTTPHeaderField: "synjones-auth")
             // School service credential, identical to the public Android client.
             request.setValue("Basic YWN0aXZpdHk6YWN0aXZpdHlfc2VjcmV0", forHTTPHeaderField: "Authorization")
-            let (data, response) = try await session.diagnosticData(for: request)
+            let (data, response) = try await session.data(for: request)
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse else { throw CampusWebError.invalidResponse }
             if YCardSessionExpiry.isExpired(response, data: data) {
@@ -164,8 +184,8 @@ actor OfficialAttendanceRemote: AttendanceRemote {
                 if attempt == 0 { continue }
                 throw CampusCoreError.sessionRefreshDeferred
             }
-            guard response.statusCode == 200, response.url == AttendanceContract.pageURL else { throw CampusWebError.server("考勤查询失败，请稍后重试") }
-            return try AttendanceContract.parsePage(data)
+            guard response.statusCode == 200, response.url == url else { throw CampusWebError.server("考勤查询失败，请稍后重试") }
+            return data
         }
         throw CampusWebError.unauthorized
     }

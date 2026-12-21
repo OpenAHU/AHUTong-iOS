@@ -338,7 +338,7 @@ struct CampusCardPanel: View {
         .componentSurface(24, fill: AndroidParityPalette.surface(colorScheme))
         .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.86), value: showsQRCode)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: expandedHeight)
-        .sensoryFeedback(.selection, trigger: showsQRCode)
+        .campusFeedback(.selection, trigger: showsQRCode)
         .onGeometryChange(for: CGFloat.self) { min(150, max(100, $0.size.width - 32)) } action: { inlineQRSize = $0 }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }

@@ -54,6 +54,8 @@ struct ToolsView: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: 1024)
+            .frame(maxWidth: .infinity)
         }
         .appBackground()
         .accessibilityIdentifier("tools.grid")
