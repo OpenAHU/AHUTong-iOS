@@ -275,12 +275,13 @@ private struct ReportShareView: View {
             HStack(spacing: 24) {
                 Button("保存到相册", systemImage: "square.and.arrow.down") {
                     saving = true
-                    Task {
+                    Task { @MainActor in
                         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                         guard status == .authorized || status == .limited else { complete("请允许添加照片后重试"); return }
                         let data = card.data
                         do {
-                            try await PHPhotoLibrary.shared().performChanges {
+                            // PhotoKit runs this block on its own queue, outside the view's main actor.
+                            try await PHPhotoLibrary.shared().performChanges { @Sendable [data] in
                                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
                             }
                             complete("已保存到相册")
