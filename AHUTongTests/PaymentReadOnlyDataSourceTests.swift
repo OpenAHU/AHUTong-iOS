@@ -306,6 +306,33 @@ final class PaymentReadOnlyRequestPolicyTests: XCTestCase {
         XCTAssertEqual(detail["room"], "room-id")
     }
 
+    func testDirectElectricityDirectoriesRejectCampusAndUseControllerSpecificLevels() throws {
+        for (controller, fee) in [(ElectricityController.a, "408"), (.b, "428")] {
+            let root = try XCTUnwrap(controller.directRoot)
+            let items = ["building", "floor"].map { URLQueryItem(name: $0, value: $0) }
+            for count in 0...2 {
+                let fields = YCardReadOnlyContract.electricitySelectionForm(level: String(count),
+                    values: Array(items.prefix(count)), controller: controller)
+                let request = try YCardReadOnlyClient.makeRequest(.feeItemData, formItems: fields,
+                                                                  accessToken: "fixture", cookies: [])
+                try YCardReadOnlyRequestPolicy.authorize(request)
+                let payload = try StrictServerFormTestDecoder.values(XCTUnwrap(request.httpBody))
+                XCTAssertEqual(payload["feeitemid"], fee)
+                XCTAssertEqual(payload["level"], String(count))
+                XCTAssertNil(payload["campus"])
+            }
+            let form = YCardReadOnlyContract.electricityRoomForm(campus: root, building: .init(name: "楼", value: "x"),
+                floor: .init(name: "层", value: "y"), room: .init(name: "房间", value: "z"))
+            XCTAssertEqual(form.map(\.name), ["feeitemid","type","level","building","floor","room"])
+            XCTAssertEqual(form.compactMap(\.value), [fee,"IEC","3","x","y","z"])
+            let request = try YCardReadOnlyClient.makeRequest(.feeItemData, formItems: form, accessToken: "fixture", cookies: [])
+            try YCardReadOnlyRequestPolicy.authorize(request)
+            var invalid = request
+            invalid.httpBody?.append(Data("&campus=wrong".utf8))
+            XCTAssertThrowsError(try YCardReadOnlyRequestPolicy.authorize(invalid))
+        }
+    }
+
     func testPhoneContractAcceptsOnlyElevenASCIIDigits() {
         XCTAssertTrue(YCardReadOnlyContract.isValidPhone("13800000000"))
         XCTAssertFalse(YCardReadOnlyContract.isValidPhone("１３８００００００００"))
@@ -1088,11 +1115,11 @@ final class ElectricityAccountViewModelTests: XCTestCase {
         await model.load()
 
         let firstRequest = try XCTUnwrap(
-            model.selectCampus(named: "校区 A")
+            model.selectCampus(try XCTUnwrap(model.campuses.first { $0.name == "校区 A" }))
         )
         await source.waitUntilFirstBuildingRequestStarts()
         let latestRequest = try XCTUnwrap(
-            model.selectCampus(named: "校区 B")
+            model.selectCampus(try XCTUnwrap(model.campuses.first { $0.name == "校区 B" }))
         )
         await latestRequest.value
         XCTAssertEqual(model.selectedCampus?.name, "校区 B")
@@ -1106,6 +1133,38 @@ final class ElectricityAccountViewModelTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    func testControllerChangeDropsStaleRoomAndPresetsRestoreTheirOwnController() async throws {
+        let suite = "test.electricity.controllers.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ElectricityRoomPresetStore(userID: "fixture", defaults: defaults)
+        let model = ElectricityAccountViewModel(dataSource: ContextElectricityAccountDataSource(), presetStore: store)
+        await model.load()
+        XCTAssertEqual(model.controller, .c)
+        for controller in [ElectricityController.a, .b] {
+            await model.selectController(controller)?.value
+            XCTAssertNil(model.selectedRoomThirdPartyJSON)
+            XCTAssertTrue(model.campuses.isEmpty)
+            model.selectBuilding(try XCTUnwrap(model.buildings.first))
+            try await waitUntil { !model.floors.isEmpty }
+            model.selectFloor(try XCTUnwrap(model.floors.first))
+            try await waitUntil { !model.rooms.isEmpty }
+            model.selectRoom(try XCTUnwrap(model.rooms.first))
+            try await waitUntil { model.selectedRoom != nil }
+            XCTAssertEqual(model.currentPreset?.campus.controller, controller)
+        }
+        XCTAssertEqual(store.load().map(\.campus.controller), [.b, .a])
+        let restored = ElectricityAccountViewModel(dataSource: ContextElectricityAccountDataSource(), presetStore: store)
+        await restored.load()
+        XCTAssertEqual(restored.controller, .b)
+        XCTAssertNotNil(restored.selectedRoomThirdPartyJSON)
+        await restored.selectController(.c)?.value
+        XCTAssertNil(restored.selectedRoom)
+        XCTAssertNil(restored.selectedRoomThirdPartyJSON)
+        XCTAssertTrue(restored.buildings.isEmpty)
+        XCTAssertFalse(restored.campuses.isEmpty)
+    }
+
     func testRoomPaymentContextFollowsSelectionAndClearsOnAncestorChange() async throws {
         let suite = "test.electricity.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1115,12 +1174,12 @@ final class ElectricityAccountViewModelTests: XCTestCase {
         let model = ElectricityAccountViewModel(dataSource: source, presetStore: store)
         await model.load()
 
-        await model.selectCampus(named: "校区 A")?.value
-        model.selectBuilding(named: "A 楼")
+        await model.selectCampus(try XCTUnwrap(model.campuses.first { $0.name == "校区 A" }))?.value
+        model.selectBuilding(try XCTUnwrap(model.buildings.first { $0.name == "A 楼" }))
         try await waitUntil { !model.floors.isEmpty }
-        model.selectFloor(named: "3 层")
+        model.selectFloor(try XCTUnwrap(model.floors.first { $0.name == "3 层" }))
         try await waitUntil { !model.rooms.isEmpty }
-        model.selectRoom(named: "305")
+        model.selectRoom(try XCTUnwrap(model.rooms.first { $0.name == "305" }))
         try await waitUntil { model.selectedRoom != nil }
 
         XCTAssertEqual(
@@ -1128,7 +1187,7 @@ final class ElectricityAccountViewModelTests: XCTestCase {
             Data(#"{"revision":"room-305"}"#.utf8)
         )
 
-        await model.selectCampus(named: "校区 A")?.value
+        await model.selectCampus(try XCTUnwrap(model.campuses.first { $0.name == "校区 A" }))?.value
         XCTAssertNil(model.selectedRoom)
         XCTAssertNil(model.selectedRoomThirdPartyJSON)
 

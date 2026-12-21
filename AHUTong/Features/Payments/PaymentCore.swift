@@ -91,7 +91,7 @@ struct PaymentAmount: Equatable, Sendable {
 enum PaymentTransactionContext: Equatable, Sendable {
     case card(cardType: String)
     case bathroom(feeItemID: String, thirdPartyJSON: String)
-    case electricity(thirdPartyJSON: String)
+    case electricity(thirdPartyJSON: String, controller: ElectricityController = .c)
     case networkRecharge(thirdPartyJSON: String)
     case demo
 

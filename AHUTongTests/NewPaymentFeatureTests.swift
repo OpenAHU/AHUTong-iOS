@@ -466,6 +466,23 @@ final class PaymentThirdPartyCanonicalizationTests: XCTestCase {
         )
     }
 
+    func testDirectElectricityOrderUsesTheSameControllerAsTheSelectedRoom() async throws {
+        for (controller, fee) in [(ElectricityController.a, "408"), (.b, "428")] {
+            let captured = NetworkRechargeTestLockedBox([String]())
+            PaymentCanonicalizationTestURLProtocol.handler = { request in
+                guard request.url?.path == "/blade-pay/pay" else { throw PaymentCanonicalizationTestError.unexpectedRequest }
+                let fields = paymentCanonicalFormValues(request)
+                captured.withValue { $0.append(fields["feeitemid"] ?? "") }
+                return try paymentCanonicalResponse(request, json: PaymentCanonicalizationFixtures.orderResponse)
+            }
+            let request = try PaymentRequest(feature: .electricity, method: .campusAccount,
+                amount: PaymentAmount("10"), accountID: "fixture", accountLabel: "fixture",
+                context: .electricity(thirdPartyJSON: PaymentCanonicalizationFixtures.electricityCanonical, controller: controller))
+            _ = try await makePaymentCanonicalizationGateway().createOrder(request: request, idempotencyKey: "fixture-" + fee)
+            XCTAssertEqual(captured.value, [fee])
+        }
+    }
+
     func testNetworkDecoderToCreateOrderUsesAndroidTenFieldNullOmissionAndOrder() async throws {
         let snapshot = try NetworkRechargeDecoder.decode(
             configurationData: PaymentCanonicalizationFixtures.networkConfiguration,

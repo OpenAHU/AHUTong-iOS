@@ -752,7 +752,7 @@ struct ElectricityPaymentView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if !accountModel.presets.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolActionToolbar {
                     Button("预设房间", systemImage: "clock.arrow.circlepath") { showsPresets = true }
                         .accessibilityIdentifier("payment.electricity.presets")
                         .disabled(selectionLocked || accountModel.isLoading)
@@ -847,38 +847,39 @@ struct ElectricityPaymentView: View {
     }
 
     @ViewBuilder private var roomDirectory: some View {
-        PaymentMenuRow(
-            title: "选择校区",
-            value: accountModel.selectedCampus?.name ?? "请选择校区",
-            options: accountModel.campuses.map(\.name),
-            identifier: "payment.electricity.campus"
-        ) { value in
-            editingLocation = true
-            accountModel.selectCampus(named: value)
+        if !demo {
+            Picker("电控入口", selection: Binding(get: { accountModel.controller }, set: { value in
+                editingLocation = true
+                accountModel.selectController(value)
+            })) {
+                ForEach(ElectricityController.allCases, id: \.self) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("payment.electricity.controller")
+            .padding([.horizontal, .top], 16)
         }
-        PaymentMenuRow(
-            title: "选择楼栋",
-            value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
-            options: accountModel.buildings.map(\.name),
-            identifier: "payment.electricity.building"
-        ) { value in
-            accountModel.selectBuilding(named: value)
+        if accountModel.controller.requiresCampus {
+            PaymentMenuRow(title: "选择校区", value: accountModel.selectedCampus?.name ?? "请选择校区",
+                           options: accountModel.campuses, identifier: "payment.electricity.campus") { option in
+                editingLocation = true
+                accountModel.selectCampus(option)
+            }
         }
-        PaymentMenuRow(
-            title: "选择楼层",
-            value: accountModel.selectedFloor?.name ?? "请选择楼层",
-            options: accountModel.floors.map(\.name),
-            identifier: "payment.electricity.floor"
-        ) { value in
-            accountModel.selectFloor(named: value)
-        }
-        PaymentMenuRow(
-            title: "选择房间",
-            value: accountModel.selectedRoomOption?.name ?? "请选择房间",
-            options: accountModel.rooms.map(\.name),
-            identifier: "payment.electricity.room"
-        ) { value in
-            accountModel.selectRoom(named: value)
+        PaymentMenuRow(title: "选择楼栋", value: accountModel.selectedBuilding?.name ?? "请选择楼栋",
+                       options: accountModel.buildings, identifier: "payment.electricity.building",
+                       select: accountModel.selectBuilding)
+        PaymentMenuRow(title: "选择楼层", value: accountModel.selectedFloor?.name ?? "请选择楼层",
+                       options: accountModel.floors, identifier: "payment.electricity.floor",
+                       select: accountModel.selectFloor)
+        PaymentMenuRow(title: "选择房间", value: accountModel.selectedRoomOption?.name ?? "请选择房间",
+                       options: accountModel.rooms, identifier: "payment.electricity.room",
+                       select: accountModel.selectRoom)
+        if !demo && accountModel.selectedBuilding == nil {
+            Text("找不到楼栋？试试其他电控入口。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
     }
 
@@ -905,11 +906,11 @@ struct ElectricityPaymentView: View {
                 let meters = accountModel.meterOptions
                 if !meters.isEmpty, let room = accountModel.selectedRoomOption {
                     Picker("用电类型", selection: Binding(
-                        get: { room.name },
-                        set: { accountModel.selectRoom(named: $0) }
+                        get: { room },
+                        set: accountModel.selectRoom
                     )) {
                         ForEach(meters, id: \.title) { meter in
-                            Text(meter.title).tag(meter.option.name)
+                            Text(meter.title).tag(meter.option)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -1033,7 +1034,7 @@ struct ElectricityPaymentView: View {
                       let thirdPartyJSON = String(data: data, encoding: .utf8) else {
                     throw PaymentValidationError.invalidTransactionContext
                 }
-                context = .electricity(thirdPartyJSON: thirdPartyJSON)
+                context = .electricity(thirdPartyJSON: thirdPartyJSON, controller: accountModel.controller)
             }
             let paymentAmount = try PaymentAmount(amount)
             let request = try PaymentRequest(
@@ -1146,16 +1147,18 @@ private struct PaymentValueRow: View {
 private struct PaymentMenuRow: View {
     let title: String
     let value: String
-    let options: [String]
+    let options: [YCardSelectionOption]
     let identifier: String
-    let select: (String) -> Void
+    let select: (YCardSelectionOption) -> Void
 
     var body: some View {
         HStack {
             Text(title).font(.headline)
             Spacer()
             Menu {
-                ForEach(options, id: \.self) { option in Button(option) { select(option) } }
+                ForEach(options) { option in
+                    Button(option.name) { select(option) }
+                }
             } label: {
                 HStack(spacing: 4) {
                     Text(value)

@@ -70,6 +70,33 @@ enum YCardReadOnlyEndpoint: Equatable, Sendable {
     }
 }
 
+enum ElectricityController: String, CaseIterable, Sendable, Codable {
+    case a = "408", b = "428", c = "488"
+
+    var title: String {
+        switch self {
+        case .a: "电控 A"
+        case .b: "电控 B"
+        case .c: "电控 C"
+        }
+    }
+
+    var requiresCampus: Bool { self == .c }
+    var path: [String] { (requiresCampus ? ["campus"] : []) + ["building", "floor", "room"] }
+    var roomLevel: String { String(path.count) }
+
+    // A and B start at the building list. This local root never goes into a campus field.
+    var directRoot: YCardSelectionOption? {
+        requiresCampus ? nil : .init(name: title, value: "electricity-" + rawValue, directController: self)
+    }
+
+    func lookupKeys(type: String, level: String) -> Set<String>? {
+        guard let count = Int(level), String(count) == level, (0...path.count).contains(count),
+              type == (count == path.count ? "IEC" : "select") else { return nil }
+        return Set(["feeitemid", "type", "level"] + path.prefix(count))
+    }
+}
+
 enum YCardReadOnlyContract {
     static let cardAccountQuery = [
         URLQueryItem(name: "scene", value: "cardRecharge"),
@@ -98,10 +125,11 @@ enum YCardReadOnlyContract {
 
     static func electricitySelectionForm(
         level: String,
-        values: [URLQueryItem] = []
+        values: [URLQueryItem] = [],
+        controller: ElectricityController = .c
     ) -> [URLQueryItem] {
         [
-            URLQueryItem(name: "feeitemid", value: "488"),
+            URLQueryItem(name: "feeitemid", value: controller.rawValue),
             URLQueryItem(name: "type", value: "select"),
             URLQueryItem(name: "level", value: level)
         ] + values
@@ -113,11 +141,12 @@ enum YCardReadOnlyContract {
         floor: YCardSelectionOption,
         room: YCardSelectionOption
     ) -> [URLQueryItem] {
-        [
-            URLQueryItem(name: "feeitemid", value: "488"),
+        let controller = campus.controller
+        return [
+            URLQueryItem(name: "feeitemid", value: controller.rawValue),
             URLQueryItem(name: "type", value: "IEC"),
-            URLQueryItem(name: "level", value: "4"),
-            URLQueryItem(name: "campus", value: campus.value),
+            URLQueryItem(name: "level", value: controller.roomLevel)
+        ] + campus.campusFields + [
             URLQueryItem(name: "building", value: building.value),
             URLQueryItem(name: "floor", value: floor.value),
             URLQueryItem(name: "room", value: room.value)
@@ -218,39 +247,12 @@ enum YCardReadOnlyRequestPolicy {
                 throw YCardReadOnlyError.disallowedEndpoint
             }
             expectedKeys = ["feeitemid", "type", "level", "telPhone"]
-        case ("488", "select", "0"):
-            expectedKeys = ["feeitemid", "type", "level"]
-        case ("488", "select", "1"):
-            expectedKeys = ["feeitemid", "type", "level", "campus"]
-        case ("488", "select", "2"):
-            expectedKeys = [
-                "feeitemid",
-                "type",
-                "level",
-                "campus",
-                "building"
-            ]
-        case ("488", "select", "3"):
-            expectedKeys = [
-                "feeitemid",
-                "type",
-                "level",
-                "campus",
-                "building",
-                "floor"
-            ]
-        case ("488", "IEC", "4"):
-            expectedKeys = [
-                "feeitemid",
-                "type",
-                "level",
-                "campus",
-                "building",
-                "floor",
-                "room"
-            ]
         default:
-            throw YCardReadOnlyError.disallowedEndpoint
+            guard let controller = ElectricityController(rawValue: feeItemID),
+                  let keys = controller.lookupKeys(type: type, level: level) else {
+                throw YCardReadOnlyError.disallowedEndpoint
+            }
+            expectedKeys = keys
         }
         guard Set(values.keys) == expectedKeys else {
             throw YCardReadOnlyError.disallowedEndpoint
@@ -574,8 +576,19 @@ struct YCardSelectionOption:
 {
     let name: String
     let value: String
+    let directController: ElectricityController?
+
+    init(name: String, value: String, directController: ElectricityController? = nil) {
+        self.name = name
+        self.value = value
+        self.directController = directController
+    }
 
     var id: String { value }
+    var controller: ElectricityController { directController ?? .c }
+    var campusFields: [URLQueryItem] {
+        controller.requiresCampus ? [URLQueryItem(name: "campus", value: value)] : []
+    }
 }
 
 struct ElectricityRoomLookupResult: Equatable, Sendable {
@@ -783,7 +796,7 @@ enum YCardPaymentDecoder {
         guard envelope.code == 0 || envelope.code == 200 else {
             throw YCardReadOnlyError.server
         }
-        return envelope.map?.data ?? []
+        return (envelope.map?.data ?? []).map { YCardSelectionOption(name: $0.name, value: $0.value) }
     }
 
     static func decodeElectricityRoom(
@@ -992,7 +1005,11 @@ private struct BathroomEnvelope: Decodable {
 
 private struct SelectionEnvelope: Decodable {
     struct Payload: Decodable {
-        let data: [YCardSelectionOption]?
+        struct Item: Decodable {
+            let name: String
+            let value: String
+        }
+        let data: [Item]?
     }
 
     let msg: String?
@@ -1186,29 +1203,17 @@ actor OfficialElectricityAccountDataSource: ElectricityAccountDataSource {
     }
 
     func campuses() async throws -> [YCardSelectionOption] {
-        try await selection(level: "0")
+        try await selection(controller: .c, values: [])
     }
 
-    func buildings(
-        campus: YCardSelectionOption
-    ) async throws -> [YCardSelectionOption] {
-        try await selection(
-            level: "1",
-            values: [URLQueryItem(name: "campus", value: campus.value)]
-        )
+    func buildings(campus: YCardSelectionOption) async throws -> [YCardSelectionOption] {
+        try await selection(controller: campus.controller, values: campus.campusFields)
     }
 
-    func floors(
-        campus: YCardSelectionOption,
-        building: YCardSelectionOption
-    ) async throws -> [YCardSelectionOption] {
-        try await selection(
-            level: "2",
-            values: [
-                URLQueryItem(name: "campus", value: campus.value),
-                URLQueryItem(name: "building", value: building.value)
-            ]
-        )
+    func floors(campus: YCardSelectionOption, building: YCardSelectionOption) async throws -> [YCardSelectionOption] {
+        try await selection(controller: campus.controller, values: campus.campusFields + [
+            URLQueryItem(name: "building", value: building.value)
+        ])
     }
 
     func rooms(
@@ -1216,14 +1221,10 @@ actor OfficialElectricityAccountDataSource: ElectricityAccountDataSource {
         building: YCardSelectionOption,
         floor: YCardSelectionOption
     ) async throws -> [YCardSelectionOption] {
-        try await selection(
-            level: "3",
-            values: [
-                URLQueryItem(name: "campus", value: campus.value),
-                URLQueryItem(name: "building", value: building.value),
-                URLQueryItem(name: "floor", value: floor.value)
-            ]
-        )
+        try await selection(controller: campus.controller, values: campus.campusFields + [
+            URLQueryItem(name: "building", value: building.value),
+            URLQueryItem(name: "floor", value: floor.value)
+        ])
     }
 
     func room(
@@ -1259,15 +1260,16 @@ actor OfficialElectricityAccountDataSource: ElectricityAccountDataSource {
     }
 
     private func selection(
-        level: String,
-        values: [URLQueryItem] = []
+        controller: ElectricityController,
+        values: [URLQueryItem]
     ) async throws -> [YCardSelectionOption] {
         do {
             let data = try await client.request(
                 .feeItemData,
                 formItems: YCardReadOnlyContract.electricitySelectionForm(
-                    level: level,
-                    values: values
+                    level: String(values.count),
+                    values: values,
+                    controller: controller
                 )
             )
             return try YCardPaymentDecoder.decodeSelectionOptions(data)
@@ -1469,6 +1471,7 @@ final class BathroomAccountViewModel: ObservableObject {
 
 @MainActor
 final class ElectricityAccountViewModel: ObservableObject {
+    @Published private(set) var controller: ElectricityController = .c
     @Published private(set) var campuses: [YCardSelectionOption] = []
     @Published private(set) var buildings: [YCardSelectionOption] = []
     @Published private(set) var floors: [YCardSelectionOption] = []
@@ -1530,9 +1533,22 @@ final class ElectricityAccountViewModel: ObservableObject {
         }
     }
 
-    private func loadSelection(_ preset: ElectricityRoomPreset?, revision id: Int) async {
-        guard id == revision else { return }
-        selectedCampus = nil
+    @discardableResult
+    func selectController(_ value: ElectricityController) -> Task<Void, Never>? {
+        guard value != controller else { return nil }
+        let id = beginRequest()
+        resetDirectory(value)
+        let request = Task<Void, Never> { [weak self] in
+            guard let self, id == revision else { return }
+            await loadRoot(revision: id)
+        }
+        task = request
+        return request
+    }
+
+    private func resetDirectory(_ value: ElectricityController) {
+        controller = value
+        selectedCampus = value.directRoot
         selectedBuilding = nil
         selectedFloor = nil
         selectedRoomOption = nil
@@ -1540,6 +1556,19 @@ final class ElectricityAccountViewModel: ObservableObject {
         buildings = []
         floors = []
         rooms = []
+    }
+
+    private func loadRoot(revision id: Int) async {
+        if let root = controller.directRoot {
+            await loadBuildings(campus: root, revision: id)
+        } else {
+            await loadCampuses(revision: id)
+        }
+    }
+
+    private func loadSelection(_ preset: ElectricityRoomPreset?, revision id: Int) async {
+        guard id == revision else { return }
+        resetDirectory(preset?.campus.controller ?? .c)
         interruptedPreset = preset
 
         // Restore only exact, live directory entries. Never choose a similarly
@@ -1554,10 +1583,13 @@ final class ElectricityAccountViewModel: ObservableObject {
             return true
         }
 
-        await loadCampuses(revision: id)
-        guard let preset, matches(preset.campus, in: campuses) else { return }
-        selectedCampus = preset.campus
-        await loadBuildings(campus: preset.campus, revision: id)
+        await loadRoot(revision: id)
+        guard let preset else { return }
+        if controller.requiresCampus {
+            guard matches(preset.campus, in: campuses) else { return }
+            selectedCampus = preset.campus
+            await loadBuildings(campus: preset.campus, revision: id)
+        } else if preset.campus != selectedCampus { return }
         guard matches(preset.building, in: buildings) else { return }
         selectedBuilding = preset.building
         await loadFloors(campus: preset.campus, building: preset.building, revision: id)
@@ -1572,8 +1604,8 @@ final class ElectricityAccountViewModel: ObservableObject {
     }
 
     @discardableResult
-    func selectCampus(named name: String) -> Task<Void, Never>? {
-        guard let option = campuses.first(where: { $0.name == name }) else {
+    func selectCampus(_ option: YCardSelectionOption) -> Task<Void, Never>? {
+        guard campuses.contains(option) else {
             return nil
         }
         let requestRevision = beginRequest()
@@ -1595,9 +1627,9 @@ final class ElectricityAccountViewModel: ObservableObject {
         return loadTask
     }
 
-    func selectBuilding(named name: String) {
+    func selectBuilding(_ option: YCardSelectionOption) {
         guard let campus = selectedCampus,
-              let option = buildings.first(where: { $0.name == name }) else {
+              buildings.contains(option) else {
             return
         }
         let requestRevision = beginRequest()
@@ -1615,10 +1647,10 @@ final class ElectricityAccountViewModel: ObservableObject {
         }
     }
 
-    func selectFloor(named name: String) {
+    func selectFloor(_ option: YCardSelectionOption) {
         guard let campus = selectedCampus,
               let building = selectedBuilding,
-              let option = floors.first(where: { $0.name == name }) else {
+              floors.contains(option) else {
             return
         }
         let requestRevision = beginRequest()
@@ -1650,11 +1682,11 @@ final class ElectricityAccountViewModel: ObservableObject {
         return options.count > 1 && options.contains(where: { $0.1 == selected }) ? options : []
     }
 
-    func selectRoom(named name: String) {
+    func selectRoom(_ option: YCardSelectionOption) {
         guard let campus = selectedCampus,
               let building = selectedBuilding,
               let floor = selectedFloor,
-              let option = rooms.first(where: { $0.name == name }) else {
+              rooms.contains(option) else {
             return
         }
         let requestRevision = beginRequest()
