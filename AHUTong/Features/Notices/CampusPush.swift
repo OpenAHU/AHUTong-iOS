@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UserNotifications
 
@@ -5,7 +6,7 @@ enum PushDestination: Equatable, Sendable {
     case notice(NoticeChannel, URL?)
     case testFlight([Int])
 
-    init?(_ content: UNNotificationContent, installed: ReleaseDiagnostics = .current()) {
+    init?(_ content: UNNotificationContent, installed: ReleaseDiagnostics = .testFlightBaseline()) {
         let data = content.userInfo
         switch content.categoryIdentifier {
         case "ahu.campus-notice":
@@ -50,6 +51,9 @@ final class CampusPush: ObservableObject {
     @Published private(set) var updating = false
     @Published private(set) var feedback: String?
     @Published private(set) var permissionDenied = false
+    #if AHUTONG_ALPHA
+    @Published private(set) var deviceDigest: String?
+    #endif
     @Published var route: PushDestination?
     @Published var foregroundUpdate: [Int]?
 
@@ -66,7 +70,7 @@ final class CampusPush: ObservableObject {
         defaults = store
         let active = store.stringArray(forKey: key) ?? []
         let stored = store.stringArray(forKey: selectionKey) ?? (active.isEmpty ? nil : active)
-        #if AHUTONG_TESTFLIGHT
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         let initial = PushSelection(stored, supportsUpdates: true)
         #else
         let initial = PushSelection(stored, supportsUpdates: false)
@@ -126,6 +130,9 @@ final class CampusPush: ObservableObject {
         if !current.updates { foregroundUpdate = nil }
         if !enabled {
             pendingToken = nil
+            #if AHUTONG_ALPHA
+            deviceDigest = nil
+            #endif
             UIApplication.shared.unregisterForRemoteNotifications()
         }
         lastSync = nil
@@ -161,6 +168,10 @@ final class CampusPush: ObservableObject {
         guard configured, allowed, enabled else { return }
         waitingForToken = false
         timeout?.cancel()
+        #if AHUTONG_ALPHA
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        deviceDigest = SHA256.hash(data: Data(hex.utf8)).map { String(format: "%02x", $0) }.joined()
+        #endif
         if saving { pendingToken = deviceToken; return }
         save(token: deviceToken)
     }
@@ -172,7 +183,7 @@ final class CampusPush: ObservableObject {
         updating = true
         Task {
             do {
-                try await subscriptions.sync(requested.campuses, token: token, installed: requested.updates ? .current() : nil)
+                try await subscriptions.sync(requested.campuses, token: token, installed: requested.updates ? .testFlightBaseline() : nil)
                 if requested.isEmpty { defaults.removeObject(forKey: deleteKey) }
                 feedback = nil
                 lastSync = Date()
@@ -193,6 +204,9 @@ final class CampusPush: ObservableObject {
 
 struct PushPreferencesView: View {
     @ObservedObject private var push = CampusPush.shared
+    #if AHUTONG_ALPHA
+    @State private var copiedDigest = false
+    #endif
 
     var body: some View {
         ComponentForm {
@@ -201,7 +215,7 @@ struct PushPreferencesView: View {
                     Task { await push.request(enabled) }
                 }))
                 .disabled(push.updating || push.selection.isEmpty)
-                if push.updating { ProgressView("正在同步…") }
+                if push.updating { CenteredLoadingRow("正在同步…") }
                 if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("在系统设置中允许通知", destination: url)
                 } else if let feedback = push.feedback {
@@ -210,7 +224,7 @@ struct PushPreferencesView: View {
             } footer: {
                 Text("开启后会发送推送令牌、随机订阅标识和所选栏目。关闭后取消设备登记。")
             }
-            #if AHUTONG_TESTFLIGHT
+            #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
             Section {
                 Toggle("TestFlight 更新", isOn: Binding(get: { push.selection.updates }, set: { value in
                     var selection = push.selection
@@ -221,6 +235,27 @@ struct PushPreferencesView: View {
                 .disabled(push.updating)
             } footer: {
                 Text("订阅更新时同步应用版本和构建号，仅在有可安装的新版本时推送。")
+            }
+            #endif
+            #if AHUTONG_ALPHA
+            if let digest = push.deviceDigest {
+                Section("沙盒验证") {
+                    Button {
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": digest]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                        copiedDigest = true
+                    } label: {
+                        Label(copiedDigest ? "已复制到本机，2 分钟内有效" : "复制本机推送摘要",
+                              systemImage: copiedDigest ? "checkmark.circle" : "doc.on.doc")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .task(id: copiedDigest) {
+                        guard copiedDigest else { return }
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { copiedDigest = false }
+                    }
+                }
             }
             #endif
             Section("校园通知") {

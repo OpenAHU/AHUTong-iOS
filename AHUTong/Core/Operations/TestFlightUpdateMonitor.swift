@@ -25,6 +25,17 @@ struct TestFlightManifest: Codable, Sendable {
 }
 
 extension ReleaseDiagnostics {
+    // The side-by-side alpha has a separate bundle version. Compare its source build to the TF channel.
+    static func testFlightBaseline(bundle: Bundle = .main) -> Self {
+        #if AHUTONG_ALPHA
+        if let version = bundle.object(forInfoDictionaryKey: "AHUTongTestFlightVersion") as? String,
+           let build = bundle.object(forInfoDictionaryKey: "AHUTongTestFlightBuild") as? String {
+            return .init(version: version, build: build)
+        }
+        #endif
+        return current(bundle: bundle)
+    }
+
     var testFlightNumber: [Int]? {
         guard let build = Int(build) else { return nil }
         return TestFlightManifest(version: version, build: build, joinCode: "").number
@@ -114,7 +125,7 @@ final class TestFlightUpdateMonitor: ObservableObject {
         return value
     }
 
-    func check(installed: ReleaseDiagnostics = .current(), now: Date = Date()) async {
+    func check(installed: ReleaseDiagnostics = .testFlightBaseline(), now: Date = Date()) async {
         guard !checking, now >= nextCheck else { return }
         checking = true
         defer { checking = false }
@@ -132,7 +143,7 @@ final class TestFlightUpdateMonitor: ObservableObject {
     }
 
     // Resolve the current group link again. A notification may outlive its build.
-    func resolvePush(_ number: [Int], installed: ReleaseDiagnostics = .current(),
+    func resolvePush(_ number: [Int], installed: ReleaseDiagnostics = .testFlightBaseline(),
                      userTapped: Bool) async throws -> TestFlightUpdate? {
         guard let current = installed.testFlightNumber, current.lexicographicallyPrecedes(number) else { return nil }
         let release = try await fetchManifest()

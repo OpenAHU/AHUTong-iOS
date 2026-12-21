@@ -469,7 +469,7 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.course-reminders"
                     )
                     .disabled(model.isUpdatingReminders)
-                    if model.isUpdatingReminders { ProgressView("正在更新提醒…").font(.footnote) }
+                    if model.isUpdatingReminders { CenteredLoadingRow("正在更新提醒…").font(.footnote) }
                 }
                 Section {
                     preferenceToggle(
@@ -480,7 +480,7 @@ private struct AndroidPreferencesView: View {
                         }), identifier: "preferences.island-reminder"
                     )
                     .disabled(model.isUpdatingLiveActivity)
-                    if model.isUpdatingLiveActivity { ProgressView("正在更新实时活动…").font(.footnote) }
+                    if model.isUpdatingLiveActivity { CenteredLoadingRow("正在更新实时活动…").font(.footnote) }
                     Button("管理系统实时活动权限") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }

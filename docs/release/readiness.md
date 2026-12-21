@@ -31,6 +31,8 @@ python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 
 Build 5 开始可在 TestFlight 构建配置注入 `AHUTONG_NOTICE_SUBSCRIPTIONS`，值为已验证的推送服务 HTTPS 地址，路径为 `/v1/subscriptions`。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，保留官网清单检查。
 
+独立 alpha 使用开发签名及独立 Sandbox 服务，启用 `AHUTONG_ALPHA` 并按对应的 TestFlight 版本和构建号判断是否有更新。不要将 alpha 安装包自己的版本号用于外测比较。两端的应用标识、推送主题、凭据和订阅不能混用。
+
 兼容 Build 3 和 4 时，可将原站 `/ahutong/testflight.json` 单独映射到 Worker 的同名路径。未映射时，外测组确认可安装后，将[版本清单模板](testflight.example.json)中的 `version` 和 `build` 改为实际对外开放的版本号与整数构建号，`joinCode` 填入该组 Apple 公开链接 `https://testflight.apple.com/join/` 后的 8 位代码。仅使用可公开的外测组，不在清单中放置私密邀请或密钥。空代码会停用提示。
 
 将文件作为官网静态资源 `public/ahutong/testflight.json` 发布，确认 `https://openahu.org/ahutong/testflight.json` 直接返回这份 JSON。清单发布独立于构建。请勿在仅上传、等待审核或尚未开放安装时提前更新清单。

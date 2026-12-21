@@ -147,6 +147,16 @@ export async function dispatch(db, now, send, targets = null) {
   }
 }
 
+// Retain just the event fingerprint after one delivery window. Never redeliver archive entries.
+export async function expireContent(db, now) {
+  await db.batch([
+    db.prepare("DELETE FROM deliveries WHERE event IN (SELECT id FROM events WHERE expires<=? AND payload!='')").bind(now),
+    db.prepare("UPDATE events SET payload='' WHERE expires<=? AND payload!=''").bind(now),
+    db.prepare("UPDATE feeds SET manifest=NULL WHERE expires<=? AND manifest IS NOT NULL").bind(now),
+    db.prepare("DELETE FROM rate_buckets WHERE expires<=?").bind(now)
+  ]);
+}
+
 export async function maintain(db, now) {
   await db.batch([
     db.prepare("DELETE FROM installs WHERE updated<?").bind(now - 90 * day),

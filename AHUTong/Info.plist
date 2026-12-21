@@ -4,6 +4,10 @@
 <dict>
     <key>AHUTongAppGroupIdentifier</key>
     <string>$(AHUTONG_APP_GROUP)</string>
+    <key>AHUTongTestFlightVersion</key>
+    <string>$(AHUTONG_TESTFLIGHT_VERSION)</string>
+    <key>AHUTongTestFlightBuild</key>
+    <string>$(AHUTONG_TESTFLIGHT_BUILD)</string>
     <key>AHUTongNoticeSubscriptions</key>
     <string>$(AHUTONG_NOTICE_SUBSCRIPTIONS)</string>
     <key>AHUTongCanteenWriteKey</key>

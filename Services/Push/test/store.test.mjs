@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { versionKey } from "../src/apple.mjs";
-import { digest, dispatch, pending, publishRelease, publishNotices, registration, subscribe } from "../src/store.mjs";
+import { digest, dispatch, expireContent, maintain, pending, publishRelease, publishNotices, registration, subscribe } from "../src/store.mjs";
 import { unseal } from "../src/vault.mjs";
 
 const now=Date.now(), secret=randomBytes(32).toString("base64");
@@ -20,22 +20,24 @@ before(async () => {
   const cfg=JSON.parse(await readFile("wrangler.jsonc","utf8"));
   mf=new Miniflare(convertV4MiniflareOptions({
     cf:false,
-    modules:true, scriptPath:".wrangler/check/index.js", compatibilityDate:cfg.compatibility_date,
+    modules:true, scriptPath:"build/index.js", compatibilityDate:cfg.compatibility_date,
     d1Databases:["DB"], ratelimits:Object.fromEntries(cfg.ratelimits.map(({name,...r})=>[name,r])),
-    bindings:{ PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", APNS_PRIVATE_KEY:"test-only",
+    bindings:{ ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", APNS_PRIVATE_KEY:"test-only",
       TOKEN_AES_KEY:secret, SANDBOX_TOKEN_HASH:await digest(device(1)) },
     outboundService: () => { throw Error("Unexpected network access"); }
   }));
   db=await mf.getD1Database("DB");
-  const sql=await readFile("migrations/0001_push.sql","utf8");
-  for (const statement of sql.split(";").map(s=>s.trim()).filter(Boolean)) await db.prepare(statement).run();
+  for (const name of ["0001_push.sql","0002_rate_buckets.sql"]) {
+    const sql=await readFile("migrations/"+name,"utf8");
+    for (const statement of sql.split(";").map(s=>s.trim()).filter(Boolean)) await db.prepare(statement).run();
+  }
 });
 beforeEach(async () => {
   for (const table of ["deliveries","events","feeds","installs","locks"]) await db.prepare("DELETE FROM "+table).run();
 });
 after(async () => { await mf?.dispose(); });
 
-test("Wrangler bundle refuses unsigned events, enforces sandbox allowlist and supports idempotent opt-out",async()=>{
+test("Worker bundle refuses unsigned events, enforces sandbox allowlist and supports idempotent opt-out",async()=>{
   const url=host+"/v1/subscriptions";
   const request=(n,method="PUT")=>mf.dispatchFetch(url,{method,headers:{Authorization:"Bearer "+"a".repeat(96)},
     body:method==="DELETE"?undefined:JSON.stringify({deviceToken:device(n),channels:["academic"]})});
@@ -144,7 +146,7 @@ test("Rate limit denial occurs before reading or writing subscriptions", async (
     {SUBSCRIPTIONS_LIMIT:limited});
   assert.equal(response.status,429);
   const hook=await service.fetch(new Request(host+"/v1/apple",{method:"POST",body:"{}"}),
-    {WEBHOOK_LIMIT:limited});
+    {ASC_WEBHOOK_SECRET:"test-fixture",WEBHOOK_LIMIT:limited});
   assert.equal(hook.status,429);
 });
 
@@ -184,4 +186,49 @@ test("Queues carry identifiers only and ignore delayed duplicate batches",async(
   const row=await db.prepare("SELECT state,attempts FROM deliveries").first();
   assert.equal(row.state,"rejected");
   assert.equal(row.attempts,1);
+});
+
+test("Hourly expiration removes bodies and deliveries but preserves short deduplication history",async()=>{
+  const old = now - 86400000;
+  await subscribe(db,"device",selection(1,4),old,secret);
+  await publishRelease(db,build5,old);
+  assert.ok((await db.prepare("SELECT payload FROM events").first()).payload.includes("testflight"));
+  assert.equal((await pending(db,old+1,6)).length,1);
+  await expireContent(db,now);
+  assert.equal((await db.prepare("SELECT payload FROM events").first()).payload,"");
+  assert.equal((await pending(db,now,6)).length,0);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM installs").first()).n,1);
+  await maintain(db,now+91*86400000);
+  for (const table of ["installs","events","deliveries"]) {
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM "+table).first()).n,0);
+  }
+});
+
+test("Dashboard smoke test checks schema without exposing the subscription database",async()=>{
+  const res=await mf.dispatchFetch(host+"/health");
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),{ok:true});
+});
+
+test("Dashboard D1 limiting resets at the next minute without storing source addresses",async()=>{
+  const {permit}=await import("../src/index.mjs");
+  const source="192.0.2.2";
+  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now),true);
+  const row=await db.prepare("SELECT * FROM rate_buckets").first();
+  assert.ok(!row.id.includes(source));
+  await db.prepare("UPDATE rate_buckets SET hits=60").run();
+  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now),false);
+  assert.equal(await permit({DB:db},"WEBHOOK_LIMIT",source,now+60000),true);
+  await expireContent(db,now+120000);
+  assert.equal(await db.prepare("SELECT * FROM rate_buckets").first(),null);
+});
+
+test("Alpha follows the public TestFlight release without copying the production API key",async()=>{
+  const {refreshTestFlight}=await import("../src/index.mjs");
+  const env={DB:db,PUSH_MODE:"sandbox",TF_MANIFEST:"https://push.example/v1/testflight.json"};
+  await subscribe(db,"alpha",selection(2,4),now,secret);
+  await refreshTestFlight(env,now,async()=>Response.json(build5.manifest));
+  assert.equal((await pending(db,now+1,5)).length,1);
+  await refreshTestFlight(env,now+2,async()=>new Response(null,{status:404}));
+  assert.equal((await pending(db,now+3,5)).length,0);
 });

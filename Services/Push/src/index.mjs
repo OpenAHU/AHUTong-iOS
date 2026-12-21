@@ -1,6 +1,6 @@
 import { unseal } from "./vault.mjs";
-import { readRelease, sendAPNs, validWebhook } from "./apple.mjs";
-import { dispatch, digest, getManifest, maintain, pending, publishNotices, publishRelease, registration, sources, subscribe } from "./store.mjs";
+import { readRelease, sendAPNs, validWebhook, versionKey } from "./apple.mjs";
+import { dispatch, digest, expireContent, getManifest, maintain, pending, publishNotices, publishRelease, registration, sources, subscribe } from "./store.mjs";
 
 function publicManifest(value) {
   return Response.json(value, { status: value ? 200 : 404, headers: { "Cache-Control": "no-store" } });
@@ -69,7 +69,23 @@ async function exclusive(db, id, now, run) {
 }
 
 export async function refreshTestFlight(env, now, request = fetch) {
-  if (env.PUSH_MODE === "sandbox" || !env.ASC_GROUP_ID) return;
+  if (env.PUSH_MODE === "sandbox") {
+    // Alpha never needs App Store Connect credentials. It mirrors the already verified public feed.
+    if (!env.TF_MANIFEST) return;
+    const url = new URL(env.TF_MANIFEST);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+        !["/v1/testflight.json", "/ahutong/testflight.json"].includes(url.pathname)) throw new Error("invalid feed");
+    const response = await request(url, {redirect: "error", signal: AbortSignal.timeout(6000)});
+    if (response.status === 404) return publishRelease(env.DB, null, now);
+    if (!response.ok) throw new Error("feed unavailable");
+    const raw = await bytes(response,2048);
+    if (!raw) throw new Error("invalid feed");
+    const {version,build,joinCode} = JSON.parse(new TextDecoder().decode(raw));
+    const key = versionKey(version,build);
+    if (!key || !/^[a-zA-Z0-9]{8}$/.test(joinCode)) throw new Error("invalid release");
+    return publishRelease(env.DB, {key,manifest:{version,build,joinCode},expiration:now+86400000}, now);
+  }
+  if (!env.ASC_GROUP_ID) return;
   await exclusive(env.DB, "testflight", now, async () => {
     const release = await readRelease(env, now, request);
     await publishRelease(env.DB, release, now);
@@ -81,16 +97,35 @@ function sending(env) {
     !!(env.TOKEN_AES_KEY && env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_PRIVATE_KEY);
 }
 
+// Use the same minute window in D1 when a native rate-limit binding is absent.
+export async function permit(env, name, source, now) {
+  const binding = env[name];
+  if (binding) return (await binding.limit({key:source})).success;
+  const window = Math.floor(now / 60000);
+  const bucket = await digest([name,window,source].join("/"));
+  const max = name === "WEBHOOK_LIMIT" ? 60 : 120;
+  const hit = await env.DB.prepare("INSERT INTO rate_buckets(id,hits,expires) VALUES(?,1,?) " +
+    "ON CONFLICT(id) DO UPDATE SET hits=hits+1 WHERE hits<? RETURNING hits")
+    .bind(bucket, (window+1)*60000, max).first();
+  return !!hit;
+}
+
 const reply = status => new Response(null, { status, headers: { "Cache-Control":"no-store" } });
 async function route(request, env) {
   const path = new URL(request.url).pathname;
   const now = Date.now();
   const source = request.headers.get("cf-connecting-ip") || "local";
+  if (path === "/health" && request.method === "GET") {
+    const schema = await env.DB.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('installs','feeds','events','deliveries','locks','rate_buckets')").first();
+    if (schema.n !== 6) return reply(503);
+    return Response.json({ok:true}, {headers:{"Cache-Control":"no-store"}});
+  }
   if (request.method === "GET" && ["/v1/testflight.json","/ahutong/testflight.json"].includes(path)) {
     return publicManifest(await getManifest(env.DB, now));
   }
   if (path === "/v1/apple" && request.method === "POST") {
-    if (!(await env.WEBHOOK_LIMIT.limit({key:source})).success) return reply(429);
+    if (!env.ASC_WEBHOOK_SECRET) return reply(503);
+    if (!await permit(env, "WEBHOOK_LIMIT", source, now)) return reply(429);
     const data = await bytes(request, 65536);
     if (!data || !await validWebhook(data, request.headers.get("X-Apple-Signature"), env.ASC_WEBHOOK_SECRET)) return reply(401);
     let event;
@@ -108,7 +143,7 @@ async function route(request, env) {
     return reply(204);
   }
   if (path !== "/v1/subscriptions" || !["PUT", "DELETE"].includes(request.method)) return reply(404);
-  if (!(await env.SUBSCRIPTIONS_LIMIT.limit({key:source})).success) return reply(429);
+  if (!await permit(env, "SUBSCRIPTIONS_LIMIT", source, now)) return reply(429);
   const credential = request.headers.get("Authorization");
   if (!/^Bearer [A-Za-z0-9+/]{96}$/.test(credential || "")) return reply(401);
   const id = await digest(credential);
@@ -122,7 +157,6 @@ async function route(request, env) {
   let item;
   try { item = registration(JSON.parse(new TextDecoder().decode(data))); } catch { return reply(400); }
   if (!item) return reply(400);
-  if (item.key && (!env.ASC_GROUP_ID || env.PUSH_MODE !== "production")) return reply(503);
   if (env.PUSH_MODE === "sandbox" && await digest(item.token) !== env.SANDBOX_TOKEN_HASH) return reply(403);
   if (!await subscribe(env.DB, id, item, now, env.TOKEN_AES_KEY)) return reply(409);
   return reply(204);
@@ -156,6 +190,7 @@ export default {
         });
       }
     } catch { console.warn("A notice source is unavailable", slot); }
+    if (minute % 60 === 0) await expireContent(env.DB, now);
     if (minute % 1440 === 0) await maintain(env.DB, now);
     if (!sending(env)) return;
     if (!env.JOBS) {

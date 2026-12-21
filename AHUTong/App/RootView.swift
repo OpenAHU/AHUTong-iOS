@@ -196,7 +196,7 @@ struct RootView: View {
             }
         }
         .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
-        #if AHUTONG_TESTFLIGHT
+        #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         .onChange(of: push.foregroundUpdate) { _, number in
             guard let number else { return }
             push.foregroundUpdate = nil
@@ -419,7 +419,7 @@ struct RootView: View {
             selectedTab = .tools
             toolsPath.append(channel)
         case let .testFlight(number):
-            #if AHUTONG_TESTFLIGHT
+            #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
             resolveUpdate(number, userTapped: true)
             #else
             break
@@ -427,7 +427,7 @@ struct RootView: View {
         }
     }
 
-    #if AHUTONG_TESTFLIGHT
+    #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
     private func resolveUpdate(_ number: [Int], userTapped: Bool) {
         guard !resolvingUpdate, push.enabled, push.selection.updates else { return }
         resolvingUpdate = true

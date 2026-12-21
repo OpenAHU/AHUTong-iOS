@@ -9,26 +9,30 @@
 ```sh
 npm ci
 npm test
-npx wrangler d1 migrations apply DB --local
-npm run dev
 ```
 
 ## 服务配置
 
-将 `wrangler.jsonc` 复制为本地忽略的 `wrangler.test.local.jsonc` 或 `wrangler.production.local.jsonc`。为每个环境分别选择项目名、数据库、限流命名空间和队列，替换数据库 ID。队列和数据库内不可存放私钥。每条 Wrangler 命令都要用同一份 `--config`。先以 off 模式迁移和验证。不要在日志、构建参数、Git 或客户端放入密钥。
+在 Edge 的 Cloudflare 控制台分别管理 alpha 和 TestFlight。每端使用独立 Worker、D1、令牌加密密钥和仅限该应用及环境的 Apple 推送密钥。不要把生产密钥共享到预览环境。只托管凭据时保持 `PUSH_MODE=off`，不要启动生产定时器。
+
+1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql) 和 [限流表](migrations/0002_rate_buckets.sql)，把数据库绑定为 `DB`。
+2. 运行 `npm run check`，将生成的 `build/index.js` 全文部署到目标 Worker 的模块入口。检查 `GET /health` 确认表结构。此检查不验证 APNs。
+3. 配置下表的变量和加密 Secrets。启用接收前配置每分钟一次的 Cron 触发器。在弹窗点「添加」后，还要点击设置页底部的「保存」，刷新页面确认「下次」仍显示时间。检查第一次实际调用，确认过期清理可以持续执行。首次生效可能需要 [最多 15 分钟](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。停用发信但仍有历史数据时保留清理任务。
+4. 未配置原生限流绑定时，用 D1 按来源和分钟限制订阅及事件请求。只保存当前时间窗的来源摘要和请求次数，过期后每小时清理。大流量部署优先在边缘限流，减少数据库写入。
 
 | 变量 | 用途 |
 |---|---|
 | `PUSH_MODE` | `off` 禁止登记与发送，`sandbox` 仅限已指定测试设备，`production` 用于正式 TestFlight |
 | `NOTICE_SOURCES` | 通过实测的栏目，使用英文逗号分隔的 `campus,academic,graduate` 子集。空值关闭学校公告采集 |
-| `ASC_GROUP_ID` | App Store Connect 公开外测组的资源 ID。缺失时不生成版本清单，不能订阅 TestFlight |
+| `ASC_GROUP_ID` | App Store Connect 公开外测组的资源 ID。生产环境缺失时不发布 TestFlight 版本清单或新版本事件 |
+| `TF_MANIFEST` | 可选。alpha 仅从可信的生产服务读取公开的 `/v1/testflight.json`，不持有生产端的 App Store Connect 密钥。未配置时不采集新版本 |
 | `SANDBOX_TOPIC` | 沙盒填独立 alpha 的 Bundle ID，不能复用生产主题。真机开发签名必须包含推送权限 |
 
 通过 Cloudflare Secrets 分别注入以下配置。APNs 使用独立的应用范围密钥。App Store Connect 使用有权读取该 App 测试组和构建的最小权限团队密钥，两把私钥不可混用。
 
 - `APNS_TEAM_ID`、`APNS_KEY_ID`、`APNS_PRIVATE_KEY` 用于 APNs。私钥保留完整 PKCS#8 PEM 换行。
 - `TOKEN_AES_KEY` 是 32 个随机字节的 Base64 表示，用于保护 D1 内的设备令牌。丢失或直接替换会使已有登记无法解密，轮换时先迁移密文或安排重新注册。
-- `SANDBOX_TOKEN_HASH` 是允许测试的单台设备令牌小写十六进制字符串的 SHA-256 十六进制摘要。沙盒不发 TestFlight 更新。
+- `SANDBOX_TOKEN_HASH` 是允许测试的单台设备令牌小写十六进制字符串的 SHA-256 十六进制摘要。alpha 开启接收通知后可以在「设置 → 推送通知」复制本机摘要。更换手机或令牌后需更新白名单。
 - `ASC_ISSUER_ID`、`ASC_KEY_ID`、`ASC_PRIVATE_KEY` 供 App Store Connect API 读取外测状态。可用独立的 `ASC_WEBHOOK_SECRET` 验证 Apple 事件。
 
 App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `POST /v1/apple`。验证原始请求体的 Apple 签名后，服务仅以该事件触发重新查询。每五分钟还会重新查询一次。必须同时满足外测组与 `org.openahu.ahutong` 一致、组为外部组、公开链接已启用、构建在该组内、iOS 平台、VALID、未过期且 IN_BETA_TESTING。审核通过或上传结束都不足以通知用户。根据最近一次上报的版本筛选设备。尚未重新打开 App 的设备可能保留旧版信息。
@@ -39,6 +43,12 @@ App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `
 - `PUT /v1/subscriptions` 使用随机安装凭证与必选的 APNs 令牌、所选栏目，只在订阅 `testflight` 时带版本与整数构建号。使用同一凭证的 `DELETE` 可以重复执行。不要记录 Authorization 和请求体。
 - `GET /v1/testflight.json` 与 `GET /ahutong/testflight.json` 使用同一条公开记录。超过 15 分钟未核实状态或构建过期时返回 404。老版本仅访问官网固定地址，需另外配置精确路径，避免改变整个站点。不能让未实现推送注册的旧包补收 APNs。
 - 通知只携带版本信息或白名单内的学校文章地址。App 不采信通知里的 TestFlight 跳转地址，点击后再次核验清单。校园公告首次读取只建立基线。HTTP 412、解析失败和空列表均保留旧记录。保持失败来源关闭，先确认官方可用数据源。
+
+## 手动发送单机测试
+
+仅在隔离的沙盒 D1 执行一次 [单机视图](tools/alpha-only.sql)。生产库不得创建这个视图。确保 `PUSH_MODE=sandbox`，测试机已登记且开启「学校」通知。
+
+用 Edge 在本地打开 [单机推送页](tools/alpha-notification.html)。编辑标题和正文，点击「复制发送命令」，在 `ahutong-push-test` 的 D1 控制台执行。点击「复制状态查询」并在同一控制台执行可查看回执。同一命令重复执行会去重，消息 15 分钟后过期。视图只在库中恰好有一台设备且已订阅学校通知时返回目标，发信前还会校验设备摘要。不需要原始设备令牌。不要发送含私人信息的内容，命令本身也可能留在控制台历史中。
 
 ## 负载与验收
 
@@ -53,6 +63,6 @@ App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `
 }
 ```
 
-投递前重新核对订阅与版本，按事件和安装去重。临时错误退避，失效令牌清理。送达后响应丢失仍可能发生，APNs 接受不保证终端展示。每天清理连续 90 天未同步的登记和过期超过 90 天的事件。
+投递前重新核对订阅与版本，按事件和安装去重。临时错误退避，失效令牌清理。送达后响应丢失仍可能发生，APNs 接受不保证终端展示。通知正文与投递明细在投递窗口到期后按小时清理，普通窗口最长 24 小时。每天清理连续 90 天未同步的登记和过期超过 90 天的去重记录。各来源保留最近检查时间，TestFlight 仅保存当前清单至过期。D1 [恢复历史](https://developers.cloudflare.com/d1/reference/time-travel/)独立于在线表，免费计划可恢复近 7 天。
 
 上线前先在隔离账号或测试项目测量 CPU 时间、D1 实际读写、队列积压及 APNs 返回码。验证弱网重试、撤回订阅、前后台和冷启动点击。所有公开登记都需要限流。当前随机凭证只证明对本机订阅的控制权，不能证明 App 来源。暴露大规模公开流量前评估 App Attest 和额外的 Cloudflare 流量防护。未实测前勿将测试环境改作生产。
