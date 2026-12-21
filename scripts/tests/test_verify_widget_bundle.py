@@ -42,6 +42,19 @@ class WidgetBundleTests(unittest.TestCase):
     def write_metadata(self, bundle, value):
         (bundle / "Metadata.appintents/extract.actionsdata").write_text(json.dumps(value))
 
+    def test_exported_testflight_requires_the_production_endpoint_and_apns_profile(self):
+        info = {"CFBundleIdentifier": "org.openahu.ahutong",
+                "AHUTongNoticeSubscriptions": "https://ahutong-push.hermit403.workers.dev/v1/subscriptions"}
+        prod = {"aps-environment": "production"}
+        dev = {"aps-environment": "development"}
+        verifier.verify_testflight_push(info, prod, prod)
+        for wrong in ["", "https://ahutong-push-test.hermit403.workers.dev/v1/subscriptions", "https://openahu.org/"]:
+            with self.assertRaisesRegex(ValueError, "endpoint"):
+                verifier.verify_testflight_push({**info, "AHUTongNoticeSubscriptions": wrong}, prod, prod)
+        for signature, profile in [(dev, prod), (prod, dev), (prod, None), ({}, prod)]:
+            with self.assertRaisesRegex(ValueError, "production APNs"):
+                verifier.verify_testflight_push(info, signature, profile)
+
     def test_complete_unsigned_structure_passes(self):
         verifier.verify(self.app, False)
 

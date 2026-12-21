@@ -114,7 +114,17 @@ def verify_shared_group(configured, app_entitlements, widget_entitlements, app_p
     return group
 
 
-def verify(app, require_signature, require_entitlements=False, require_release=False, local_schedule=False):
+def verify_testflight_push(info, entitlements, profile):
+    if info.get("CFBundleIdentifier") != "org.openahu.ahutong":
+        raise ValueError("Unexpected TestFlight app identifier")
+    if info.get("AHUTongNoticeSubscriptions") != "https://ahutong-push.hermit403.workers.dev/v1/subscriptions":
+        raise ValueError("Missing or incorrect TestFlight subscription endpoint")
+    if entitlements.get("aps-environment") != "production" or (profile or {}).get("aps-environment") != "production":
+        raise ValueError("Exported TestFlight signature and profile must both authorize production APNs")
+
+
+def verify(app, require_signature, require_entitlements=False, require_release=False, local_schedule=False,
+           require_testflight_push=False):
     app_info = read_plist(app / "Info.plist")
     candidates = []
     for bundle in (app / "PlugIns").glob("*.appex"):
@@ -168,19 +178,23 @@ def verify(app, require_signature, require_entitlements=False, require_release=F
             raise ValueError("A bundle is missing its executable")
         if require_release:
             verify_release_binary(executable)
-    if require_signature:
-        verify_shared_group(group, signed_entitlements(app), signed_entitlements(widget),
-                            profile_entitlements(app), profile_entitlements(widget))
+    if require_signature or require_testflight_push:
+        app_rights = signed_entitlements(app)
+        app_profile = profile_entitlements(app)
+        verify_shared_group(group, app_rights, signed_entitlements(widget), app_profile, profile_entitlements(widget))
+        if require_testflight_push:
+            verify_testflight_push(app_info, app_rights, app_profile)
+            print("PASS: TestFlight subscription endpoint and production APNs signature and profile")
     elif require_entitlements:
         for bundle in (app, widget):
             if group not in signed_entitlements(bundle).get("com.apple.security.application-groups", []):
                 raise ValueError("Re-signable App/Widget must both preserve the configured App Group declaration")
-    if require_signature or require_entitlements:
+    if require_signature or require_testflight_push or require_entitlements:
         verify_embedded_code(app)
     print("PASS: embedded Widget, bundle IDs, versions, executables, shared group and App Intents metadata")
     if require_release:
         print("PASS: arm64 iPhoneOS Release executables are stripped and contain no coverage/debug sections")
-    if require_signature:
+    if require_signature or require_testflight_push:
         print("PASS: App/Widget and embedded code signatures; shared-group entitlements (profiles checked when present)")
     elif require_entitlements:
         print("PASS: App/Widget and embedded code signatures; App Group declarations preserved; developer re-signing is still required")
@@ -193,12 +207,15 @@ def main():
     parser.add_argument("artifact", type=Path, help=".app bundle or .ipa file")
     parser.add_argument("--local-schedule", action="store_true", help="Check the independent LocalSchedule product")
     parser.add_argument("--require-signature", action="store_true")
+    parser.add_argument("--require-testflight-push", action="store_true",
+                        help="Verify the exported TestFlight production push configuration and signatures")
     parser.add_argument("--require-entitlements", action="store_true", help="Check re-signable ad-hoc App Group declarations, without requiring a developer team")
     parser.add_argument("--require-release", action="store_true", help="Require stripped arm64 iPhoneOS executables without test coverage")
     args = parser.parse_args()
     try:
         if args.artifact.is_dir():
-            verify(args.artifact, args.require_signature, args.require_entitlements, args.require_release, args.local_schedule)
+            verify(args.artifact, args.require_signature, args.require_entitlements, args.require_release,
+                   args.local_schedule, args.require_testflight_push)
         else:
             with tempfile.TemporaryDirectory(prefix="ahutong-widget-check-") as temporary:
                 root = Path(temporary).resolve()
@@ -210,7 +227,8 @@ def main():
                 apps = [bundle for bundle in (root / "Payload").glob("*.app") if bundle.is_dir()]
                 if len(apps) != 1:
                     raise ValueError("Expected exactly one application in IPA Payload")
-                verify(apps[0], args.require_signature, args.require_entitlements, args.require_release, args.local_schedule)
+                verify(apps[0], args.require_signature, args.require_entitlements, args.require_release,
+                       args.local_schedule, args.require_testflight_push)
     except (OSError, ValueError, KeyError, struct.error, zipfile.BadZipFile, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
         # Never dump profiles or codesign output, which can contain device IDs.
         parser.exit(1, f"FAIL: {error if not isinstance(error, subprocess.CalledProcessError) else 'signature or profile validation failed'}\n")

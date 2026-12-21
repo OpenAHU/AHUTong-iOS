@@ -21,7 +21,7 @@ CHECK="$(mktemp -d)"
 ditto -x -k "$OUT/安大通.ipa" "$CHECK"
 APP="$CHECK/Payload/AHUTong.app"
 codesign --verify --deep --strict "$APP"
-python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release
+python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release --require-testflight-push
 python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 ```
 
