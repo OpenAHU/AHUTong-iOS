@@ -39,6 +39,26 @@ final class StudentMailTests: XCTestCase {
         XCTAssertEqual(redirect?.host, StudentMailRoutes.host)
     }
 
+    func testMailEntryAcceptsQuotedRefreshTargetsAndStillValidatesTheHost() throws {
+        let base = try XCTUnwrap(URL(string: "https://entryhz.qiye.163.com/domain/oa/Entry"))
+        let target = "https://mail.stu.ahu.edu.cn/redirect?sid=fixture&amp;lang=zh"
+        for html in [
+            #"<meta http-equiv="refresh" content="0; URL='\#(target)'">"#,
+            #"<META content='0;url="\#(target)"' HTTP-EQUIV='Refresh'>"#,
+            #"<meta http-equiv="refresh" content="0;url=\#(target)">"#,
+            #"<script>window.location.href = 'https:\/\/mail.stu.ahu.edu.cn\/redirect?sid=fixture\u0026lang=zh';</script>"#,
+            #"<script>location.assign("\#(target)")</script>"#
+        ] {
+            let redirect = try XCTUnwrap(StudentMailRoutes.htmlRedirect(html, base: base))
+            let validated = try StudentMailRoutes.validate(redirect, campus: false)
+            XCTAssertEqual(validated.absoluteString, "https://mail.stu.ahu.edu.cn/redirect?sid=fixture&lang=zh")
+        }
+        let untrusted = #"<meta http-equiv="refresh" content="0;url='https://other.example/redirect'">"#
+        if let redirect = StudentMailRoutes.htmlRedirect(untrusted, base: base) {
+            XCTAssertThrowsError(try StudentMailRoutes.validate(redirect, campus: false))
+        }
+    }
+
     func testOfficialVPNAndMailboxFragmentsAreLocalRoutesOnly() throws {
         let vpn = URL(string: "https://wvpn.ahu.edu.cn/https/77726476706e69737468656265737421fff944d226387d1e7b0c9ce29b5b/tp_up/view?m=up#/")!
         let normalized = try StudentMailRoutes.validate(vpn, campus: true)
@@ -72,6 +92,8 @@ final class StudentMailTests: XCTestCase {
         let requests = MailHTTPFixture.state.requests
         XCTAssertEqual(requests.filter { function($0) == "mbox:getAllFolders" }.count, 2)
         XCTAssertEqual(requests.filter { $0.url?.path == "/cas/login" }.count, 1)
+        XCTAssertEqual(requests.filter { $0.url?.host == StudentMailRoutes.entryHost }.map { $0.url?.path },
+                       ["/domain/oa/Entry", "/mail-login"])
         XCTAssertEqual(requests.first { $0.url?.path.hasSuffix("generateSsoUrl") == true }?.value(forHTTPHeaderField: "Referer"),
                        "https://one.ahu.edu.cn/tp_up/view?m=up")
         for request in requests {
@@ -223,8 +245,10 @@ private final class MailHTTPState: @unchecked Sendable {
             if url.path == "/tp_up/view" { return (200, [:], "portal", false) }
             if url.path.hasSuffix("generateSsoUrl") { return (200, [:], #"{"ssourl":"https://entryhz.qiye.163.com/domain/oa/Entry?token=synthetic"}"#, false) }
             if url.host == StudentMailRoutes.entryHost {
-                return (200, ["Set-Cookie": "ENTRY-ONLY=synthetic; Path=/; Secure"],
-                    #"<script>window.location.replace('https://mail.stu.ahu.edu.cn/redirect?sid=new-fixture')</script>"#, false)
+                if url.path == "/domain/oa/Entry" {
+                    return (302, ["Location": "/mail-login", "Set-Cookie": "ENTRY-ONLY=synthetic; Path=/; Secure"], "", false)
+                }
+                return (200, [:], #"<meta http-equiv="refresh" content="0;url='https://mail.stu.ahu.edu.cn/redirect?sid=new-fixture'">"#, false)
             }
             if url.path == "/redirect" {
                 return (302, ["Location": "https://mail.stu.ahu.edu.cn/static/sirius-web/?sid=new-fixture",

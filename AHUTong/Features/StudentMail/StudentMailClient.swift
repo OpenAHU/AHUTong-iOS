@@ -87,15 +87,18 @@ enum StudentMailRoutes {
 
     static func htmlRedirect(_ html: String, base: URL) -> URL? {
         let patterns = [
-            #"(?i)window\.location\.replace\(\s*['"]([^'"]+)['"]\s*\)"#,
-            #"(?i)<meta\b[^>]*content\s*=\s*["'][^"']*?url\s*=\s*([^"'>]+)"#
+            #"(?i)\blocation\s*\.\s*(?:replace|assign)\s*\(\s*['"]([^'"]+)['"]\s*\)"#,
+            #"(?i)\blocation(?:\s*\.\s*href)?\s*=\s*['"]([^'"]+)['"]\s*(?:;|<|$)"#,
+            #"(?i)<meta\b[^>]*\bcontent\s*=\s*["'][^"'>]*?\burl\s*=\s*["']?([^"'>]+)"#
         ]
         for pattern in patterns {
             guard let expression = try? NSRegularExpression(pattern: pattern),
                   let match = expression.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
                   let range = Range(match.range(at: 1), in: html) else { continue }
             return URL(string: String(html[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "&amp;", with: "&"), relativeTo: base)?.absoluteURL
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: #"\/"#, with: "/")
+                .replacingOccurrences(of: #"\u0026"#, with: "&"), relativeTo: base)?.absoluteURL
         }
         return nil
     }
@@ -216,7 +219,8 @@ actor StudentMailClient {
         var capturedSID = URLComponents(url: mailPage.0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value
         if mailPage.0.host == StudentMailRoutes.entryHost {
             guard let redirect = StudentMailRoutes.htmlRedirect(String(decoding: mailPage.1, as: UTF8.self), base: mailPage.0) else {
-                throw StudentMailError.invalidResponse
+                logger.notice("entry.redirect.missing")
+                throw StudentMailError.missingRedirect
             }
             let target = try StudentMailRoutes.validate(redirect, campus: false)
             guard target.host == StudentMailRoutes.host, target.path == "/redirect" else { throw StudentMailError.untrustedRoute }
@@ -225,7 +229,7 @@ actor StudentMailClient {
         }
         capturedSID = URLComponents(url: mailPage.0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value ?? capturedSID
         guard mailPage.0.host == StudentMailRoutes.host, let capturedSID, !capturedSID.isEmpty,
-              !(jars["mail.\(StudentMailRoutes.host)"] ?? []).isEmpty else { throw StudentMailError.invalidResponse }
+              !(jars["mail.\(StudentMailRoutes.host)"] ?? []).isEmpty else { throw StudentMailError.missingSession }
         sid = capturedSID
         sessionKey = UUID()
         do {
@@ -234,7 +238,7 @@ actor StudentMailClient {
             let defaultSender = StudentMailProtocol.object(account["defaultSender"])
             address = StudentMailProtocol.string(defaultSender, "email")
             if address.isEmpty { address = StudentMailProtocol.string(account, "email") }
-            guard StudentMailProtocol.validAddress(address) else { throw StudentMailError.invalidResponse }
+            guard StudentMailProtocol.validAddress(address) else { throw StudentMailError.missingAddress }
             try await persist()
             return address
         } catch {

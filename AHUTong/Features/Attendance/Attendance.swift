@@ -16,6 +16,7 @@ struct AttendanceRecord: Equatable, Sendable {
     var periodCode = ""
     var classNo = ""
     var statusText: String { Self.label(status) }
+    var hasAppealCoordinates: Bool { !classNo.isEmpty && !periodCode.isEmpty && !classDate.isEmpty }
 
     static func label(_ status: Int) -> String {
         switch status { case 1: "正常"; case 2: "迟到"; case 3: "缺勤"; case 5: "请假"; default: "其他" }
@@ -44,11 +45,17 @@ enum AttendanceContract {
               let list = page["list"] as? [[String: Any]] else { throw CampusWebError.invalidResponse }
         return AttendancePage(totalCount: page["totalCount"] as? Int ?? list.count, records: list.map { item in
             func object(_ key: String) -> [String: Any] { item[key] as? [String: Any] ?? [:] }
-            func text(_ object: [String: Any], _ key: String) -> String { object[key] as? String ?? "" }
+            func text(_ object: [String: Any], _ key: String) -> String {
+                if let value = object[key] as? String { return value.trimmingCharacters(in: .whitespacesAndNewlines) }
+                guard let number = object[key] as? NSNumber,
+                      CFGetTypeID(number) != CFBooleanGetTypeID() else { return "" }
+                return number.stringValue
+            }
             let subject = object("subjectBean"), water = object("classWaterBean"), account = object("accountBean")
             let detail = object("accountDetailEntity"), building = text(object("buildBean"), "name")
             let punch = text(water, "operdate"), checkDate = text(account, "checkdate")
-            let date = checkDate.count >= 10 ? checkDate : (punch.count >= 10 ? String(punch.prefix(10)) : text(detail, "timingdate_startdate"))
+            // The semester template's start date cannot identify a particular attendance record.
+            let date = [checkDate, punch].first { $0.count >= 10 }.map { String($0.prefix(10)) } ?? ""
             let start = account["startJc"] as? Int ?? 0, end = account["endJc"] as? Int ?? 0
             let fallback = text(water, "jc")
             let section = start > 0 ? (end > start ? "第\(start)-\(end)节" : "第\(start)节") : (fallback.isEmpty ? "" : "第\(fallback)节")

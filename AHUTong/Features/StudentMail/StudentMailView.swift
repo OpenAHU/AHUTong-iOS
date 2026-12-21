@@ -11,6 +11,7 @@ final class StudentMailViewModel: ObservableObject {
     @Published var account = ""
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published private(set) var offerWebLogin = false
     @Published var total = 0
     let client: StudentMailClient
     let demo: Bool
@@ -28,8 +29,10 @@ final class StudentMailViewModel: ObservableObject {
         requestID = id
         isLoading = true
         errorMessage = nil
+        offerWebLogin = false
         var keepsLoading = false
         defer { if requestID == id && !keepsLoading { isLoading = false } }
+        var stage = "连接校园邮箱"
         do {
             if demo {
                 switch DemoDataState.current {
@@ -52,7 +55,9 @@ final class StudentMailViewModel: ObservableObject {
                 return
             }
             let email = try await client.connect()
+            stage = "读取文件夹"
             let loadedFolders = try await client.folders()
+            stage = "读取邮件列表"
             let page = try await client.messages(folder: selectedFolder, start: reset ? 0 : messages.count, unread: unreadOnly)
             guard requestID == id, !Task.isCancelled else { return }
             account = email
@@ -65,7 +70,11 @@ final class StudentMailViewModel: ObservableObject {
             total = page.total
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
-            errorMessage = Self.message(for: error)
+            if let failure = error as? StudentMailError {
+                offerWebLogin = failure == .missingRedirect || failure == .missingSession
+            }
+            errorMessage = (error as? StudentMailError) == .invalidResponse
+                ? "\(stage)时未能识别返回数据，请重试" : Self.message(for: error)
         }
     }
 
@@ -138,6 +147,9 @@ struct StudentMailView: View {
                 Section {
                     Text(error).foregroundStyle(.secondary)
                     Button("重试") { Task { await model.load() } }.accessibilityIdentifier("mail.retry")
+                    if model.offerWebLogin {
+                        Link("在浏览器打开校园邮箱", destination: URL(string: "https://mail.stu.ahu.edu.cn/")!)
+                    }
                 }
             }
             if !model.account.isEmpty {
