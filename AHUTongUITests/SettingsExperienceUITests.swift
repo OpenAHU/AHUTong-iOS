@@ -281,6 +281,30 @@ final class SettingsExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testUndergraduateCanChooseGraduateNoticesWithPushOff() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-consent", "--demo-session", "-appearance.mode", "dark"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        app.buttons["settings.preferences"].tap()
+        app.buttons["preferences.push"].tap()
+        let graduate = app.switches["preferences.push.graduate"]
+        XCTAssertTrue(graduate.waitForExistence(timeout: 4))
+        XCTAssertTrue(graduate.label.contains("研究生院"))
+        XCTAssertEqual(app.switches["preferences.push.campus"].value as? String, "1")
+        XCTAssertEqual(app.switches["preferences.push.academic"].value as? String, "1")
+        if graduate.value as? String == "1" { graduate.tapNativeSwitch() }
+        XCTAssertEqual(graduate.value as? String, "0")
+        capture("push-channels-undergraduate", app)
+        graduate.tapNativeSwitch()
+        XCTAssertEqual(graduate.value as? String, "1")
+        graduate.tapNativeSwitch()
+        XCTAssertEqual(graduate.value as? String, "0")
+    }
+
+    @MainActor
     func testNativeNotificationToggleRespondsBeforeAsyncUpdateFinishes() {
         let app = XCUIApplication()
         app.launchEnvironment["AHUTONG_CI_DISABLE_LIVE_PAYMENT"] = "1"

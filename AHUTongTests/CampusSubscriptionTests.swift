@@ -84,14 +84,101 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertFalse(PushSelection(nil, supportsUpdates: false).updates)
     }
 
-    func testAcademicIdentityFiltersTheWireSelectionWithoutOverwritingPreferences() {
-        let defaults = PushSelection(nil, supportsUpdates: true)
-        XCTAssertEqual(defaults.eligible(forPostgraduate: false).values, ["academic", "campus", "testflight"])
-        XCTAssertEqual(defaults.eligible(forPostgraduate: true).values, ["academic", "campus", "graduate", "testflight"])
-        let custom = PushSelection(["graduate", "campus"], supportsUpdates: true)
-        XCTAssertEqual(custom.eligible(forPostgraduate: false).values, ["campus"])
-        XCTAssertEqual(custom.eligible(forPostgraduate: true).values, ["campus", "graduate"])
-        XCTAssertEqual(PushSelection(["academic"], supportsUpdates: true).eligible(forPostgraduate: true).values, ["academic"])
+    @MainActor
+    func testUndergraduateOptInSurvivesRelaunchAndDoesNotChangeGraduateChoice() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://push.example/v1/subscriptions",
+                                                   secure: InMemorySecureStore(), transport: SubscriptionRecorder()))
+        let push = CampusPush(subscriptions: api, store: defaults)
+        push.restore(allowed: true)
+        XCTAssertEqual(push.selection.campuses, [.academic, .campus])
+        push.restore(allowed: true, postgraduate: true)
+        XCTAssertTrue(push.selection[.graduate])
+        var graduate = push.selection
+        graduate[.graduate] = false
+        push.changeSelection(graduate)
+        push.restore(allowed: true)
+        var undergraduate = push.selection
+        undergraduate[.graduate] = true
+        push.changeSelection(undergraduate)
+        XCTAssertFalse(push.enabled)
+        XCTAssertFalse(push.accepts(.notice(.graduate, nil)))
+
+        let relaunched = CampusPush(subscriptions: api, store: defaults)
+        relaunched.restore(allowed: true)
+        XCTAssertTrue(relaunched.selection[.graduate])
+        relaunched.restore(allowed: true, postgraduate: true)
+        XCTAssertFalse(relaunched.selection[.graduate])
+        relaunched.restore(allowed: true)
+        undergraduate[.graduate] = false
+        relaunched.changeSelection(undergraduate)
+        relaunched.restore(allowed: true)
+        XCTAssertFalse(relaunched.selection[.graduate])
+    }
+
+    @MainActor
+    func testLegacyGraduateDefaultRequiresExplicitUndergraduateOptInForDelivery() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["academic", "campus", "graduate"], forKey: "push.preferences")
+        defaults.set([String](), forKey: "campus-notices.subscriptions")
+        let recorder = SubscriptionRecorder()
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://push.example/v1/subscriptions",
+                                                   secure: InMemorySecureStore(), transport: recorder))
+        let push = CampusPush(subscriptions: api, store: defaults)
+        push.restore(allowed: true)
+        XCTAssertFalse(push.selection[.graduate])
+        var choice = push.selection
+        choice[.academic] = false
+        push.changeSelection(choice)
+        push.restore(allowed: true, postgraduate: true)
+        XCTAssertEqual(push.selection.campuses, [.campus, .graduate])
+        push.restore(allowed: true)
+        choice[.graduate] = true
+        push.changeSelection(choice)
+        push.restore(allowed: true)
+        try await api.sync(push.selection.campuses, token: Data([1, 2]))
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        let body = try XCTUnwrap(requests.first?.httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(payload["channels"] as? [String], ["campus", "graduate"])
+    }
+
+    @MainActor
+    func testOptOutFailureKeepsLocalSwitchOffUntilManualRetrySucceeds() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let endpoint = "https://push.example/v1/subscriptions"
+        defaults.set(true, forKey: "campus-notices.pending-delete")
+        let store = InMemorySecureStore()
+        try await store.set(Data("fixture".utf8), forAccount: endpoint)
+        let recorder = SubscriptionRecorder(failures: 1)
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: store, transport: recorder))
+        let push = CampusPush(subscriptions: api, store: defaults) { _ in false }
+        push.restore(allowed: true)
+        XCTAssertTrue(push.updating)
+        var choice = push.selection
+        choice[.graduate] = true
+        push.changeSelection(choice)
+        XCTAssertTrue(push.selection[.graduate])
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(push.enabled)
+        XCTAssertTrue(defaults.bool(forKey: "campus-notices.pending-delete"))
+        XCTAssertTrue(push.feedback?.contains("本机已关闭通知") == true)
+        XCTAssertTrue(push.feedback?.contains("网络连接失败") == true)
+        push.synchronize()
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(push.feedback)
+        XCTAssertFalse(push.enabled)
+        XCTAssertTrue(push.selection[.graduate])
+        XCTAssertFalse(defaults.bool(forKey: "campus-notices.pending-delete"))
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["DELETE", "DELETE"])
     }
 
     func testOnlyUpdateSubscribersSendTheirVersionAndBuild() async throws {
