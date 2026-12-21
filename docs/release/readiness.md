@@ -21,7 +21,7 @@ CHECK="$(mktemp -d)"
 ditto -x -k "$OUT/安大通.ipa" "$CHECK"
 APP="$CHECK/Payload/AHUTong.app"
 codesign --verify --deep --strict "$APP"
-python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release
+python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release --require-testflight-push
 python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 ```
 
@@ -29,7 +29,7 @@ python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
 
 ### TestFlight 更新提醒
 
-Build 5 开始可在 TestFlight 构建配置注入 `AHUTONG_NOTICE_SUBSCRIPTIONS`，值为已验证的推送服务 HTTPS 地址，路径为 `/v1/subscriptions`。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，跳过远程版本检查。
+Build 5 的 TestFlight 主应用单独设置 `AHUTONG_NOTICE_SUBSCRIPTIONS`。分发前核对正式 Worker 的 `/health` 返回 JSON 且 `ok` 为 true，确认已连接独立生产库并启用登记。默认模板返回的 200 不代表推送服务可用。客户端会从同一服务读取 `/v1/testflight.json`。确保 [Worker 的外测组配置](../../Services/Push/README.md)与受众一致。导出后核对主应用签名中 `aps-environment` 为 `production`。未配置服务时隐藏推送入口，跳过远程版本检查。
 
 独立 alpha 使用开发签名及独立 Sandbox 服务，启用 `AHUTONG_ALPHA` 并按对应的 TestFlight 版本和构建号判断是否有更新。不要将 alpha 安装包自己的版本号用于外测比较。两端的应用标识、推送主题、凭据和订阅不能混用。
 

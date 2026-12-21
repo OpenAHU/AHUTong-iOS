@@ -6,14 +6,18 @@ private actor SubscriptionRecorder: NetworkTransport {
     var requests = [URLRequest]()
     private var failures: Int
 
-    init(failures: Int = 0) { self.failures = failures }
+    private let status: Int
+    init(failures: Int = 0, status: Int = 204) {
+        self.failures = failures
+        self.status = status
+    }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
         if failures > 0 {
             failures -= 1
             throw URLError(.notConnectedToInternet)
         }
-        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
+        return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 }
 
@@ -31,10 +35,10 @@ final class CampusSubscriptionTests: XCTestCase {
         let recorder = SubscriptionRecorder(failures: 2)
         let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: store, transport: recorder))
         var delays = [Int]()
-        let push = CampusPush(subscriptions: api, store: defaults) { seconds in
+        let push = CampusPush(subscriptions: api, store: defaults, waitToRetry: { seconds in
             delays.append(seconds)
             return true
-        }
+        })
         push.restore(allowed: false)
         for _ in 0..<100 where defaults.bool(forKey: "campus-notices.pending-delete") {
             try await Task.sleep(for: .milliseconds(10))
@@ -48,6 +52,53 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertNil(push.feedback)
         XCTAssertFalse(push.accepts(.notice(.campus, nil)))
         XCTAssertFalse(push.permitsUpdateChecks)
+    }
+
+    @MainActor
+    func testOfflineRegistrationRetriesWithTheSameTokenAndLatestSelection() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["academic", "campus"], forKey: "campus-notices.subscriptions")
+        let recorder = SubscriptionRecorder(failures: 1)
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: "https://push.example/v1/subscriptions",
+                                                    secure: InMemorySecureStore(), transport: recorder))
+        var registrations = 0
+        let push = CampusPush(subscriptions: api, store: defaults, register: { registrations += 1 }, waitToRetry: { _ in false })
+        push.restore(allowed: true)
+        push.received(Data([0x01, 0x02]))
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(push.feedback)
+        var selection = push.selection
+        selection[.academic] = false
+        push.changeSelection(selection)
+        for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(push.feedback)
+        XCTAssertEqual(registrations, 1)
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "PUT"])
+        XCTAssertEqual(Set(requests.compactMap { $0.value(forHTTPHeaderField: "Authorization") }).count, 1)
+        let body = try XCTUnwrap(requests.last?.httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(payload["channels"] as? [String], ["campus"])
+        XCTAssertEqual(payload["deviceToken"] as? String, "0102")
+    }
+
+    func testPlaceholderHTTP200CannotAcknowledgeRegistrationOrDiscardTheUnsubscribeCredential() async throws {
+        let endpoint = "https://push.example/v1/subscriptions"
+        let store = InMemorySecureStore()
+        let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: store,
+                                                    transport: SubscriptionRecorder(status: 200)))
+        for channels: Set<NoticeChannel> in [[.campus], []] {
+            do {
+                try await api.sync(channels, token: channels.isEmpty ? nil : Data([1]))
+                XCTFail("Expected an explicit 204 from the subscription service")
+            } catch let error as NetworkError {
+                XCTAssertEqual(error, .unacceptableStatusCode(200))
+            }
+        }
+        let credential = try await store.data(forAccount: endpoint)
+        XCTAssertNotNil(credential)
     }
 
     func testTokenRotationAndUnsubscribeShareOneInstallationWithoutSendingAccountDetails() async throws {
@@ -159,7 +210,7 @@ final class CampusSubscriptionTests: XCTestCase {
         try await store.set(Data("fixture".utf8), forAccount: endpoint)
         let recorder = SubscriptionRecorder(failures: 1)
         let api = try XCTUnwrap(NoticeSubscriptions(endpoint: endpoint, secure: store, transport: recorder))
-        let push = CampusPush(subscriptions: api, store: defaults) { _ in false }
+        let push = CampusPush(subscriptions: api, store: defaults, waitToRetry: { _ in false })
         push.restore(allowed: true)
         XCTAssertTrue(push.updating)
         var choice = push.selection
@@ -170,7 +221,7 @@ final class CampusSubscriptionTests: XCTestCase {
         XCTAssertFalse(push.enabled)
         XCTAssertTrue(defaults.bool(forKey: "campus-notices.pending-delete"))
         XCTAssertTrue(push.feedback?.contains("本机已关闭通知") == true)
-        XCTAssertTrue(push.feedback?.contains("网络连接失败") == true)
+        XCTAssertTrue(push.feedback?.contains("网络错误 \(URLError.notConnectedToInternet.rawValue)") == true)
         push.synchronize()
         for _ in 0..<100 where push.updating { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNil(push.feedback)

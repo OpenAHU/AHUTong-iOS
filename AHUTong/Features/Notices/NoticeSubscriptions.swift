@@ -60,7 +60,8 @@ struct NoticeSubscriptions: Sendable {
         let (_, response) = try await DiagnosticLog.$suppressNetworkCapture.withValue(true) {
             try await transport.data(for: request)
         }
-        guard response.url == endpoint, [200, 204].contains(response.statusCode) else {
+        // An unconfigured host can return a placeholder page with HTTP 200.
+        guard response.url == endpoint, response.statusCode == 204 else {
             throw NetworkError.unacceptableStatusCode(response.statusCode)
         }
         if desired.isEmpty { try await secure.removeValue(forAccount: account) }

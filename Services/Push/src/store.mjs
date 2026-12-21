@@ -100,7 +100,10 @@ export async function publishNotices(db, channel, articles, now) {
   if (!articles.length) throw new Error("empty source");
   const baseline = await db.prepare("SELECT checked FROM feeds WHERE channel=?").bind(channel).first();
   const queries = [];
-  const items = articles.slice(0, 20);
+  const campusDate = value => new Date(value + 8 * 3600000).toISOString().slice(0, 10);
+  const today = campusDate(now);
+  const items = articles.slice(0, 20).filter(a => a.date <= today);
+  if (!items.length) throw new Error("no published notices");
   const ids = await Promise.all(items.map(a => noticeID(channel, a.url)));
   const known = await db.prepare("SELECT id FROM events WHERE id IN (" + ids.map(() => "?").join(",") + ")")
     .bind(...ids).all();
@@ -112,8 +115,8 @@ export async function publishNotices(db, channel, articles, now) {
     const payload = { aps: { alert: { title: sources[channel][0] + "通知", body: article.title },
       sound: "default", category: "ahu.campus-notice" }, channel, url: article.url };
     const statements = record(db, id, channel, payload, now + day);
-    // First successful read and older archive items seed the history without sending a notification.
-    if (!baseline || article.date < new Date(now - 2 * day + 8 * 3600000).toISOString().slice(0, 10)) statements.pop();
+    // Seed quietly on first use or after a prolonged outage. Never replay older archive items.
+    if (!baseline || now - baseline.checked >= day || article.date < campusDate(baseline.checked)) statements.pop();
     queries.push(...statements);
   }
   queries.push(db.prepare("INSERT OR REPLACE INTO feeds(channel,checked) VALUES(?,?)").bind(channel, now));
@@ -139,7 +142,7 @@ export async function dispatch(db, now, send, targets = null) {
       "WHERE event=? AND install=? AND state='pending' AND due<=? AND attempts=?")
       .bind(now + 2 * minute, event, install, now, attempts).run();
     if (!lease.meta.changes) continue;
-    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,i.token,i.updated,e.channel,e.version_key FROM deliveries d " +
+    const row = await db.prepare("SELECT d.event,d.install,e.payload,e.expires,e.batch,i.token,i.updated,e.channel,e.version_key FROM deliveries d " +
       "JOIN events e ON e.id=d.event JOIN installs i ON i.id=d.install " +
       "WHERE d.event=? AND d.install=? AND e.expires>? AND e.channel IN (SELECT value FROM json_each(i.channels)) " +
       "AND (e.version_key IS NULL OR i.version_key<e.version_key)").bind(event, install, now).first();
