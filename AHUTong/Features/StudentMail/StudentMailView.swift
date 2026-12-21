@@ -129,6 +129,7 @@ struct StudentMailView: View {
     @StateObject private var model: StudentMailViewModel
     @State private var query = ""
     @State private var draft: StudentMailDraft?
+    @State private var verifying = false
 
     init(appModel: AppModel) {
         let owner = if case let .authenticated(user) = appModel.sessionState { user.studentID } else { "" }
@@ -146,9 +147,13 @@ struct StudentMailView: View {
             if let error = model.errorMessage {
                 Section {
                     Text(error).foregroundStyle(.secondary)
+                    if model.offerWebLogin {
+                        Button("网页验证", systemImage: "person.badge.shield.checkmark") { verifying = true }
+                            .accessibilityIdentifier("mail.verify")
+                    }
                     Button("重试") { Task { await model.load() } }.accessibilityIdentifier("mail.retry")
                     if model.offerWebLogin {
-                        Link("在浏览器打开校园邮箱", destination: URL(string: "https://mail.stu.ahu.edu.cn/")!)
+                        Link("在浏览器打开校园邮箱", destination: StudentMailRoutes.home)
                     }
                 }
             }
@@ -212,6 +217,19 @@ struct StudentMailView: View {
                 .accessibilityIdentifier("mail.folders")
                 Button("写信", systemImage: "square.and.pencil") { draft = StudentMailDraft() }
                     .disabled(model.account.isEmpty).accessibilityIdentifier("mail.compose")
+            }
+        }
+        .sheet(isPresented: $verifying) {
+            NavigationStack {
+                StudentMailWebView(client: model.client) {
+                    verifying = false
+                    Task { await model.load() }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { verifying = false }
+                    }
+                }
             }
         }
         .sheet(item: $draft, onDismiss: { Task { await model.load() } }) { value in

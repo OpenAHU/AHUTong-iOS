@@ -5,19 +5,24 @@ import WebKit
 /// operations outside the observed native contract. Never shares the campus jar.
 struct StudentMailWebView: View {
     let client: StudentMailClient
+    var onVerified: (() -> Void)? = nil
     @State private var context: StudentMailWebContext?
     @State private var error: String?
 
     var body: some View {
         Group {
             if let context {
-                StudentMailWebContainer(context: context, error: $error)
+                StudentMailWebContainer(context: context, error: $error) { target, id in
+                    try await client.finishVerification(target, id: id)
+                    try Task.checkCancellation()
+                    onVerified?()
+                }
             } else if let error {
                 ContentUnavailableView("暂时无法打开邮箱", systemImage: "envelope.badge",
                     description: Text(error))
             } else { ProgressView("正在打开邮箱...") }
         }
-        .navigationTitle("邮箱网页版")
+        .navigationTitle(onVerified == nil ? "邮箱网页版" : "网页验证")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .tabBar)
         .overlay(alignment: .bottom) {
@@ -25,25 +30,40 @@ struct StudentMailWebView: View {
                 Text(error).font(.footnote).padding().background(.regularMaterial)
             }
         }
+        .onDisappear {
+            if let id = context?.verificationID {
+                Task { await client.cancelVerification(id) }
+            }
+        }
         .task {
-            do { context = try await client.webContext() }
-            catch { self.error = StudentMailViewModel.message(for: error) }
+            do {
+                if onVerified == nil { context = try await client.webContext() }
+                else { context = try await client.verificationEntry() }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = StudentMailViewModel.message(for: error)
+            }
         }
     }
 }
 
-private struct StudentMailWebContainer: UIViewRepresentable {
+struct StudentMailWebContainer: UIViewRepresentable {
     let context: StudentMailWebContext
     @Binding var error: String?
 
-    func makeCoordinator() -> Coordinator { Coordinator(error: $error) }
+    let verify: @MainActor (URL, UUID) async throws -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(error: $error, verificationID: context.verificationID, verify: verify)
+    }
 
     func makeUIView(context wrapper: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.limitsNavigationsToAppBoundDomains = true
         configuration.ignoresViewportScaleLimits = true
-        configuration.defaultWebpagePreferences.preferredContentMode = .mobile
+        configuration.defaultWebpagePreferences.preferredContentMode = context.verificationID == nil ? .mobile : .desktop
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = wrapper.coordinator
         view.allowsBackForwardNavigationGestures = true
@@ -70,6 +90,7 @@ private struct StudentMailWebContainer: UIViewRepresentable {
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.loading?.cancel()
+        coordinator.returning?.cancel()
         view.stopLoading()
         view.navigationDelegate = nil
     }
@@ -77,13 +98,42 @@ private struct StudentMailWebContainer: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         var loading: Task<Void, Never>?
+        var returning: Task<Void, Never>?
         private let error: Binding<String?>
-        init(error: Binding<String?>) { self.error = error }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url else { return .cancel }
+        private let verificationID: UUID?
+        private let verify: @MainActor (URL, UUID) async throws -> Void
+
+        init(error: Binding<String?>, verificationID: UUID?,
+             verify: @escaping @MainActor (URL, UUID) async throws -> Void) {
+            self.error = error
+            self.verificationID = verificationID
+            self.verify = verify
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url else { return .cancel }
             if url.absoluteString == "about:blank" { return .allow }
-            guard (try? StudentMailRoutes.validate(url, campus: false)) != nil else {
-                error.wrappedValue = "此链接不能在邮箱内打开，请返回原生页面重新连接。"
+            guard let trusted = try? StudentMailRoutes.validate(url, campus: false) else {
+                if action.targetFrame?.isMainFrame == true { error.wrappedValue = "请使用浏览器打开此链接。" }
+                return .cancel
+            }
+            // Only the official top-level callback is returned to the native client. Never read form fields or WebKit cookies.
+            if let verificationID, action.targetFrame?.isMainFrame != false,
+               action.sourceFrame.isMainFrame, action.request.httpMethod == "GET",
+               let target = StudentMailRoutes.mailboxCallback(trusted) {
+                if returning == nil {
+                    returning = Task { [verify, error] in
+                        do { try await verify(target, verificationID) }
+                        catch is CancellationError { return }
+                        catch let failure { error.wrappedValue = StudentMailViewModel.message(for: failure) }
+                    }
+                }
+                return .cancel
+            }
+            if url.scheme != "https" || action.targetFrame == nil {
+                if action.targetFrame?.isMainFrame != false, action.sourceFrame.isMainFrame, action.request.httpMethod == "GET" {
+                    webView.load(URLRequest(url: trusted))
+                }
                 return .cancel
             }
             return .allow

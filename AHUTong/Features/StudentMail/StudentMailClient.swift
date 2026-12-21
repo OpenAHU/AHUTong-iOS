@@ -15,6 +15,7 @@ struct StudentMailStoredSession: Codable, Sendable {
 struct StudentMailWebContext: Sendable {
     let url: URL
     let cookies: [StudentMailStoredCookie]
+    var verificationID: UUID?
 }
 
 enum StudentMailRoutes {
@@ -85,22 +86,12 @@ enum StudentMailRoutes {
         return result.url!
     }
 
-    static func htmlRedirect(_ html: String, base: URL) -> URL? {
-        let patterns = [
-            #"(?i)\blocation\s*\.\s*(?:replace|assign)\s*\(\s*['"]([^'"]+)['"]\s*\)"#,
-            #"(?i)\blocation(?:\s*\.\s*href)?\s*=\s*['"]([^'"]+)['"]\s*(?:;|<|$)"#,
-            #"(?i)<meta\b[^>]*\bcontent\s*=\s*["'][^"'>]*?\burl\s*=\s*["']?([^"'>]+)"#
-        ]
-        for pattern in patterns {
-            guard let expression = try? NSRegularExpression(pattern: pattern),
-                  let match = expression.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-                  let range = Range(match.range(at: 1), in: html) else { continue }
-            return URL(string: String(html[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: #"\/"#, with: "/")
-                .replacingOccurrences(of: #"\u0026"#, with: "&"), relativeTo: base)?.absoluteURL
-        }
-        return nil
+    static let home = URL(string: "https://mail.stu.ahu.edu.cn/")!
+
+    static func mailboxCallback(_ url: URL) -> URL? {
+        guard let trusted = try? validate(url, campus: false),
+              trusted.host == host, trusted.path == "/redirect" else { return nil }
+        return trusted
     }
 }
 
@@ -134,6 +125,7 @@ actor StudentMailClient {
     private var address = ""
     private var sessionKey = UUID()
     private var connecting: Task<String, Error>?
+    private var verificationID: UUID?
     private let deviceID = UUID().uuidString
 
     init(owner: String, campus: any CampusCoreAPI, campusStore: CampusSessionStore = CampusSessionStore(),
@@ -158,16 +150,17 @@ actor StudentMailClient {
 
     func connect() async throws -> String {
         try await assertCurrent()
-        if sid != nil { return address }
         if let connecting { return try await connecting.value }
+        if sid != nil { return address }
+        verificationID = nil
         let task = Task { try await establish() }
         connecting = task
         defer { connecting = nil }
         return try await task.value
     }
 
-    private func establish() async throws -> String {
-        logger.notice("connect.begin")
+    private func restoreMailbox() async throws -> Bool {
+        if sid != nil { return true }
         if let data = try await secureStore.data(forAccount: StudentMailRoutes.secureAccount),
            let stored = try? JSONDecoder().decode(StudentMailStoredSession.self, from: data),
            stored.owner == owner, !stored.sid.isEmpty, StudentMailProtocol.validAddress(stored.address) {
@@ -177,22 +170,28 @@ actor StudentMailClient {
                 jars["mail.\(StudentMailRoutes.host)"] = cookies
                 sid = stored.sid
                 address = stored.address
-                return address
+                return true
             }
         }
+        return false
+    }
+
+    private func freshEntry() async throws -> URL {
+        try await assertCurrent()
+        jars.removeAll()
         let revision = await SessionRefreshCoordinator.shared.revision()
         let initial = try await campus.cookiesFlat()
         try seedPortal(initial)
         let loginURL = StudentMailRoutes.cas(service: StudentMailRoutes.portal)
         var page = try await follow(loginURL, scope: "portal", campus: true)
-        if page.0.path.hasPrefix("/cas/login") {
+        if page.url.path.hasPrefix("/cas/login") {
             try await SessionRefreshCoordinator.shared.refresh(observedRevision: revision) { [campus] in
                 try await campus.refreshSession(scope: .academic)
             }
             try seedPortal(try await campus.cookiesFlat())
             page = try await follow(loginURL, scope: "portal", campus: true)
         }
-        guard !page.0.path.hasPrefix("/cas/login") else { throw StudentMailError.signInRequired }
+        guard !page.url.path.hasPrefix("/cas/login") else { throw StudentMailError.signInRequired }
         let endpoint = URL(string: "https://one.ahu.edu.cn/tp_up/up/subgroup/generateSsoUrl")!
         var entry = try await sso(endpoint, scope: "portal")
         if let vpnView = entry.vpn {
@@ -202,34 +201,86 @@ actor StudentMailClient {
             _ = try await send(URLRequest(url: URL(string: "https://wvpn.ahu.edu.cn/login")!), scope: "vpn", campus: true)
             let vpnLogin = StudentMailRoutes.cas(service: URL(string: "https://wvpn.ahu.edu.cn/login?cas_login=true")!)
             let vpnPage = try await follow(vpnLogin, scope: "vpn", campus: true)
-            guard vpnPage.0.host == "wvpn.ahu.edu.cn" else { throw StudentMailError.signInRequired }
+            guard vpnPage.url.host == "wvpn.ahu.edu.cn" else { throw StudentMailError.signInRequired }
             let callbackResponse = try await send(URLRequest(url: loginURL), scope: "vpn", campus: true)
             guard callbackResponse.1.statusCode == 302,
                   let location = callbackResponse.1.value(forHTTPHeaderField: "Location"),
                   let callback = URL(string: location, relativeTo: loginURL)?.absoluteURL else { throw StudentMailError.invalidResponse }
             let proxied = try StudentMailRoutes.proxyCallback(view: vpnView, callback: callback)
             let proxyPage = try await follow(proxied, scope: "vpn", campus: true)
-            guard proxyPage.0.host == vpnView.host, proxyPage.0.path == vpnView.path else { throw StudentMailError.signInRequired }
+            guard proxyPage.url.host == vpnView.host, proxyPage.url.path == vpnView.path else { throw StudentMailError.signInRequired }
             let vpnEndpoint = vpnView.deletingLastPathComponent().appendingPathComponent("up/subgroup/generateSsoUrl")
             entry = try await sso(vpnEndpoint, scope: "vpn")
         }
         guard let entryURL = entry.url else { throw StudentMailError.invalidResponse }
+        return entryURL
+    }
+
+    private func establish() async throws -> String {
+        logger.notice("connect.begin")
+        if try await restoreMailbox() { return address }
+        let entryURL = try await freshEntry()
         logger.notice("connect.mail.begin")
-        var mailPage = try await follow(entryURL, scope: "mail", campus: false)
-        var capturedSID = URLComponents(url: mailPage.0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value
-        if mailPage.0.host == StudentMailRoutes.entryHost {
-            guard let redirect = StudentMailRoutes.htmlRedirect(String(decoding: mailPage.1, as: UTF8.self), base: mailPage.0) else {
-                logger.notice("entry.redirect.missing")
-                throw StudentMailError.missingRedirect
-            }
-            let target = try StudentMailRoutes.validate(redirect, campus: false)
-            guard target.host == StudentMailRoutes.host, target.path == "/redirect" else { throw StudentMailError.untrustedRoute }
-            capturedSID = URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value
-            mailPage = try await follow(target, scope: "mail", campus: false)
+        let page = try await follow(entryURL, scope: "mail", campus: false)
+        if page.url.host == StudentMailRoutes.host {
+            return try await finishMailbox(page.url, fallbackSID: nil)
         }
-        capturedSID = URLComponents(url: mailPage.0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value ?? capturedSID
-        guard mailPage.0.host == StudentMailRoutes.host, let capturedSID, !capturedSID.isEmpty,
-              !(jars["mail.\(StudentMailRoutes.host)"] ?? []).isEmpty else { throw StudentMailError.missingSession }
+        guard let target = StudentMailEntryPage.redirect(page.data, base: page.url,
+            encoding: page.response.textEncodingName, refresh: page.response.value(forHTTPHeaderField: "Refresh")) else {
+            logger.notice("entry.redirect.missing")
+            throw StudentMailError.missingRedirect
+        }
+        return try await redeem(target)
+    }
+
+    /// A user-initiated verification starts with a new one-time entry. Campus cookies stay in the native client.
+    func verificationEntry() async throws -> StudentMailWebContext {
+        guard connecting == nil, sid == nil else { throw StudentMailError.unavailable }
+        let id = UUID()
+        verificationID = id
+        do {
+            let entry = try await freshEntry()
+            guard verificationID == id else { throw CancellationError() }
+            return StudentMailWebContext(url: entry, cookies: [], verificationID: id)
+        } catch {
+            cancelVerification(id)
+            throw error
+        }
+    }
+
+    func cancelVerification(_ id: UUID) {
+        if verificationID == id { verificationID = nil }
+    }
+
+    func finishVerification(_ callback: URL, id: UUID) async throws {
+        try await assertCurrent()
+        guard verificationID == id, connecting == nil, sid == nil,
+              let target = StudentMailRoutes.mailboxCallback(callback) else { throw StudentMailError.untrustedRoute }
+        verificationID = nil
+        let task = Task { try await redeem(target, verifyingOwner: true) }
+        connecting = task
+        defer { connecting = nil }
+        _ = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func redeem(_ target: URL, verifyingOwner: Bool = false) async throws -> String {
+        let page = try await follow(target, scope: "mail", campus: false)
+        return try await finishMailbox(page.url, fallbackSID: Self.sessionID(target), verifyingOwner: verifyingOwner)
+    }
+
+    private static func sessionID(_ url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "sid" }?.value
+    }
+
+    private func finishMailbox(_ url: URL, fallbackSID: String?, verifyingOwner: Bool = false) async throws -> String {
+        guard url.host == StudentMailRoutes.host, let capturedSID = Self.sessionID(url) ?? fallbackSID,
+              !capturedSID.isEmpty, !(jars["mail.\(StudentMailRoutes.host)"] ?? []).isEmpty else {
+            throw StudentMailError.missingSession
+        }
         sid = capturedSID
         sessionKey = UUID()
         do {
@@ -239,10 +290,21 @@ actor StudentMailClient {
             address = StudentMailProtocol.string(defaultSender, "email")
             if address.isEmpty { address = StudentMailProtocol.string(account, "email") }
             guard StudentMailProtocol.validAddress(address) else { throw StudentMailError.missingAddress }
+            if verifyingOwner {
+                let primary = StudentMailProtocol.string(account, "email")
+                let mailbox = primary.isEmpty ? address : primary
+                guard mailbox.caseInsensitiveCompare("\(owner)@stu.ahu.edu.cn") == .orderedSame else {
+                    throw StudentMailError.accountMismatch
+                }
+            }
             try await persist()
             return address
         } catch {
-            await invalidate()
+            // A failed verification may belong to an account that has already been replaced.
+            sid = nil
+            address = ""
+            jars.removeAll()
+            sessionKey = UUID()
             throw error
         }
     }
@@ -283,7 +345,8 @@ actor StudentMailClient {
         return (trusted, nil)
     }
 
-    private func follow(_ initial: URL, scope: String, campus: Bool) async throws -> (URL, Data) {
+    private func follow(_ initial: URL, scope: String, campus: Bool) async throws
+        -> (url: URL, data: Data, response: HTTPURLResponse) {
         var url = try StudentMailRoutes.validate(initial, campus: campus)
         for _ in 0..<12 {
             let (data, response) = try await send(URLRequest(url: url), scope: scope, campus: campus)
@@ -293,7 +356,7 @@ actor StudentMailClient {
                 url = try StudentMailRoutes.validate(next, campus: campus)
             } else {
                 guard (200..<300).contains(response.statusCode) else { throw StudentMailError.unavailable }
-                return (url, data)
+                return (url, data, response)
             }
         }
         throw StudentMailError.invalidResponse
@@ -308,6 +371,7 @@ actor StudentMailClient {
         request.url = url
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
         request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0", forHTTPHeaderField: "User-Agent")
         let cookies = (jars[key] ?? []).filter { ($0.expiresAt == nil || $0.expiresAt! > Date()) && $0.cookie.matches(url) }
         request.setValue(cookies.map { "\($0.cookie.name)=\($0.cookie.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
@@ -387,6 +451,7 @@ actor StudentMailClient {
     }
 
     func invalidate() async {
+        verificationID = nil
         sid = nil
         address = ""
         jars.removeAll()
@@ -461,10 +526,20 @@ actor StudentMailClient {
     }
 
     func webContext() async throws -> StudentMailWebContext {
-        // A long-lived native page may outlive its mailbox session. Validate a
-        // read before handing the official client a SID rather than a stale URL.
-        _ = try await read(path: "cowork/api/biz/enter/accountInfo", query: ["needUnitNamePath": "false"])
-        guard let sid else { throw StudentMailError.expired }
+        try await assertCurrent()
+        let official = StudentMailWebContext(url: StudentMailRoutes.home, cookies: [])
+        // A failed native login must not prevent the user opening the independent official web client.
+        guard connecting == nil, try await restoreMailbox(), let sid else { return official }
+        do {
+            _ = try await rawRPC(path: "cowork/api/biz/enter/accountInfo", query: ["needUnitNamePath": "false"])
+        } catch StudentMailError.expired {
+            await invalidate()
+            return official
+        } catch {
+            try await assertCurrent()
+            return official
+        }
+        guard self.sid == sid else { throw CancellationError() }
         var components = URLComponents(string: "https://\(StudentMailRoutes.host)/static/sirius-web/")!
         components.queryItems = [URLQueryItem(name: "sid", value: sid)]
         return StudentMailWebContext(url: components.url!, cookies: jars["mail.\(StudentMailRoutes.host)"] ?? [])
