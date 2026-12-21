@@ -1,7 +1,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { versionKey } from "../src/apple.mjs";
 import { digest, dispatch, expireContent, maintain, pending, publishRelease, publishNotices, registration, subscribe } from "../src/store.mjs";
@@ -16,18 +16,24 @@ const selection=(id,build) => registration({
 const build5={key:versionKey("1.0.0",5),manifest:{version:"1.0.0",build:5,joinCode:"abcd1234"},expiration:now+86400000};
 const host="https://push.example";
 let mf,db;
+let simulatedAPNs;
 before(async () => {
   const cfg=JSON.parse(await readFile("wrangler.jsonc","utf8"));
+  const {privateKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
   mf=new Miniflare(convertV4MiniflareOptions({
     cf:false,
     modules:true, scriptPath:"build/index.js", compatibilityDate:cfg.compatibility_date,
     d1Databases:["DB"], ratelimits:Object.fromEntries(cfg.ratelimits.map(({name,...r})=>[name,r])),
-    bindings:{ ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", APNS_PRIVATE_KEY:"test-only",
+    bindings:{ ASC_WEBHOOK_SECRET:"test-fixture", PUSH_MODE:"sandbox", APNS_TEAM_ID:"team",APNS_KEY_ID:"key", SANDBOX_TOPIC:"test.alpha",
+      APNS_PRIVATE_KEY:privateKey.export({type:"pkcs8",format:"pem"}),
       TOKEN_AES_KEY:secret, SANDBOX_TOKEN_HASH:await digest(device(1)) },
-    outboundService: () => { throw Error("Unexpected network access"); }
+    outboundService: request => {
+      if (!simulatedAPNs) throw Error("Unexpected network access");
+      return simulatedAPNs(request);
+    }
   }));
   db=await mf.getD1Database("DB");
-  for (const name of ["0001_push.sql","0002_rate_buckets.sql"]) {
+  for (const name of ["0001_push.sql","0002_rate_buckets.sql","0003_receipt.sql"]) {
     const sql=await readFile("migrations/"+name,"utf8");
     for (const statement of sql.split(";").map(s=>s.trim()).filter(Boolean)) await db.prepare(statement).run();
   }
@@ -50,6 +56,54 @@ test("Worker bundle refuses unsigned events, enforces sandbox allowlist and supp
   assert.equal((await request(1,"DELETE")).status,204);
   assert.equal((await request(1,"DELETE")).status,204);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM installs").first()).n,0);
+});
+
+test("Only the paired alpha can retry its own pending manual test on sync",async()=>{
+  const {default:service}=await import("../src/index.mjs");
+  const env={DB:db,PUSH_MODE:"sandbox",SANDBOX_TOPIC:"test.alpha",SANDBOX_TOKEN_HASH:await digest(device(1)),
+    APNS_TEAM_ID:"test",APNS_KEY_ID:"test",APNS_PRIVATE_KEY:"invalid",TOKEN_AES_KEY:secret};
+  const sync=async n=>{
+    const jobs=[];
+    const request=new Request(host+"/v1/subscriptions",{method:"PUT",headers:{Authorization:"Bearer "+"x".repeat(96)},
+      body:JSON.stringify({deviceToken:device(n),channels:["campus"]})});
+    const response=await service.fetch(request,env,{waitUntil:job=>jobs.push(job)});
+    await Promise.all(jobs);
+    return response.status;
+  };
+  assert.equal(await sync(1),204);
+  for (const batch of ["alpha-manual","normal"]) {
+    await db.prepare("INSERT INTO events(id,channel,payload,batch,expires) VALUES(?,'campus','{}',?,?)")
+      .bind(batch,batch,Date.now()+60000).run();
+    await db.prepare("INSERT INTO deliveries(event,install,due) SELECT ?,id,0 FROM installs").bind(batch).run();
+  }
+  const attempts=async()=> (await db.prepare("SELECT attempts FROM deliveries ORDER BY event").all()).results.map(r=>r.attempts);
+  assert.equal(await sync(2),403);
+  assert.deepEqual(await attempts(),[0,0]);
+  // The fixture has no valid APNs credentials. Signing fails before network access and backs off.
+  assert.equal(await sync(1),204);
+  assert.equal(await sync(1),204);
+  assert.deepEqual(await attempts(),[1,0]);
+  assert.equal((await db.prepare("SELECT last_result FROM deliveries WHERE event='alpha-manual'").first()).last_result,"sign");
+});
+
+test("Deployed bundle can sign and send through the Workers fetch implementation without following redirects", async t=>{
+  const requests=[];
+  simulatedAPNs = request => {
+    requests.push(request.url);
+    return requests.length===1 ? Response.redirect("https://blocked.example/") : new Response(null,{status:200});
+  };
+  t.after(()=>{simulatedAPNs=undefined;});
+  await subscribe(db,"paired",selection(1),now,secret);
+  const worker=await mf.getWorker();
+  for (const id of ["redirect","success"]) {
+    await db.prepare("INSERT INTO events(id,channel,payload,batch,expires) VALUES(?,'academic','{}','test',?)")
+      .bind(id,now+60000).run();
+    await db.prepare("INSERT INTO deliveries(event,install,due) VALUES(?,'paired',0)").bind(id).run();
+    await worker.scheduled({scheduledTime:now,cron:"* * * * *"});
+  }
+  const result=await db.prepare("SELECT state,last_result FROM deliveries ORDER BY event").all();
+  assert.deepEqual(result.results,[{state:"rejected",last_result:"HTTP 302"},{state:"sent",last_result:"HTTP 200"}]);
+  assert.deepEqual(requests,Array(2).fill("https://api.sandbox.push.apple.com/3/device/"+device(1)));
 });
 
 test("Tokens at rest are bound to one installation; rotation preserves preferences without writes on unchanged sync",async()=>{

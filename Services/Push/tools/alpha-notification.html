@@ -52,7 +52,7 @@
     const hex = Array.from(new TextEncoder().encode(payload), byte => byte.toString(16).padStart(2,'0')).join('')
     return {
       send: `INSERT OR IGNORE INTO events(id,channel,payload,batch,expires) SELECT '${id}','campus',CAST(X'${hex}' AS TEXT),'alpha-manual',(unixepoch()+900)*1000 FROM alpha_single_recipient; INSERT OR IGNORE INTO deliveries(event,install,due) SELECT e.id,i.id,0 FROM events e CROSS JOIN alpha_single_recipient i WHERE e.id='${id}' AND e.expires>unixepoch()*1000 AND e.payload!='';`,
-      check: `SELECT state,attempts FROM deliveries WHERE event='${id}';`
+      check: `SELECT state,attempts,last_result FROM deliveries WHERE event='${id}';`
     }
   }
   async function copy(text, message) {

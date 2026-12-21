@@ -54,7 +54,7 @@ export async function readRelease(env, now, request = fetch) {
     .setIssuer(env.ASC_ISSUER_ID).setAudience("appstoreconnect-v1").setIssuedAt(iat).setExpirationTime(iat + 300).sign(key);
   const get = async path => {
     const result = await request(ascOrigin + path, {
-      headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(10000)
+      headers: { Authorization: "Bearer " + token }, redirect: "manual", signal: AbortSignal.timeout(10000)
     });
     if (!result.ok) throw new Error("ASC " + result.status);
     return result.json();
@@ -84,23 +84,31 @@ async function providerToken(env, now) {
   return token;
 }
 
-export async function sendAPNs(env, row, now, request = fetch) {
+const allowedReasons = new Set(["BadDeviceToken","DeviceTokenNotForTopic","ExpiredProviderToken","InvalidProviderToken",
+  "MissingProviderToken","Forbidden","TopicDisallowed","BadTopic","BadPriority","InvalidPushType","TooManyProviderTokenUpdates",
+  "TooManyRequests","Unregistered","PayloadTooLarge","ServiceUnavailable","InternalServerError","BadCertificateEnvironment"]);
+
+export async function sendAPNs(env, row, now, request = fetch, report = () => {}) {
   if (env.PUSH_MODE !== "production" && env.PUSH_MODE !== "sandbox") throw new Error("push disabled");
   if (!/^[a-f0-9]{32,512}$/.test(row.token)) throw new Error("invalid device");
   const production = env.PUSH_MODE === "production";
   const host = production ? "api.push.apple.com" : "api.sandbox.push.apple.com";
   const app = production ? topic : env.SANDBOX_TOPIC;
   if (!app || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(app) || (!production && app === topic)) throw new Error("invalid topic");
+  report("sign");
+  const provider = await providerToken(env, now);
+  report("transport");
   const response = await request("https://" + host + "/3/device/" + row.token, {
-    method: "POST", signal: AbortSignal.timeout(8000), redirect: "error",
+    method: "POST", signal: AbortSignal.timeout(8000), redirect: "manual",
     headers: {
-      authorization: "bearer " + await providerToken(env, now), "apns-topic": app,
+      authorization: "bearer " + provider, "apns-topic": app,
       "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": row.event,
       "apns-expiration": String(Math.floor(row.expires / 1000)), "content-type": "application/json"
     },
     body: row.payload
   });
   const reason = response.ok ? null : (await response.json().catch(() => ({}))).reason;
+  report("HTTP " + response.status + (allowedReasons.has(reason) ? " " + reason : ""));
   if (response.status === 200) return "sent";
   if (response.status === 410 || (response.status === 400 && reason === "BadDeviceToken")) return "invalid";
   if (response.status === 403 || response.status === 429 || response.status >= 500) return "retry";

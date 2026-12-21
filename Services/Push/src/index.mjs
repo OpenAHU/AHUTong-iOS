@@ -35,7 +35,7 @@ export function articleURL(source, path) {
 async function readNotices(source) {
   const [,host,category] = sources[source];
   const response = await fetch("https://" + host + "/" + category + "/list.htm", {
-    redirect: "error", signal: AbortSignal.timeout(10000), headers: { Accept: "text/html" }
+    redirect: "manual", signal: AbortSignal.timeout(10000), headers: { Accept: "text/html" }
   });
   if (response.status !== 200) throw new Error("source unavailable");
   const graduate = source === "graduate";
@@ -75,7 +75,7 @@ export async function refreshTestFlight(env, now, request = fetch) {
     const url = new URL(env.TF_MANIFEST);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
         !["/v1/testflight.json", "/ahutong/testflight.json"].includes(url.pathname)) throw new Error("invalid feed");
-    const response = await request(url, {redirect: "error", signal: AbortSignal.timeout(6000)});
+    const response = await request(url, {redirect: "manual", signal: AbortSignal.timeout(6000)});
     if (response.status === 404) return publishRelease(env.DB, null, now);
     if (!response.ok) throw new Error("feed unavailable");
     const raw = await bytes(response,2048);
@@ -111,7 +111,7 @@ export async function permit(env, name, source, now) {
 }
 
 const reply = status => new Response(null, { status, headers: { "Cache-Control":"no-store" } });
-async function route(request, env) {
+async function route(request, env, ctx) {
   const path = new URL(request.url).pathname;
   const now = Date.now();
   const source = request.headers.get("cf-connecting-ip") || "local";
@@ -159,21 +159,40 @@ async function route(request, env) {
   if (!item) return reply(400);
   if (env.PUSH_MODE === "sandbox" && await digest(item.token) !== env.SANDBOX_TOKEN_HASH) return reply(403);
   if (!await subscribe(env.DB, id, item, now, env.TOKEN_AES_KEY)) return reply(409);
+  // A paired alpha can collect its own manual test while a new Cron trigger propagates.
+  if (env.PUSH_MODE === "sandbox") ctx.waitUntil(flushManualTest(env, id, now));
   return reply(204);
+}
+
+async function flushManualTest(env, id, now) {
+  const row = await env.DB.prepare("SELECT d.event,d.install,d.attempts FROM deliveries d JOIN events e ON e.id=d.event " +
+    "WHERE d.install=? AND d.state='pending' AND d.due<=? AND e.batch='alpha-manual' AND e.expires>? " +
+    "ORDER BY d.due LIMIT 1").bind(id, now, now).first();
+  if (row) await deliver(env, now, [row]);
 }
 
 async function deliver(env, now, targets) {
   if (!sending(env)) return;
   await dispatch(env.DB, now, async row => {
-    const token = await unseal(env.TOKEN_AES_KEY, row.install, row.token);
-    if (env.PUSH_MODE === "sandbox" && await digest(token) !== env.SANDBOX_TOKEN_HASH) return "rejected";
-    return sendAPNs(env, {...row, token}, now);
+    let result = "decrypt";
+    try {
+      const token = await unseal(env.TOKEN_AES_KEY, row.install, row.token);
+      result = "topic";
+      if (env.PUSH_MODE === "sandbox" && await digest(token) !== env.SANDBOX_TOKEN_HASH) return "rejected";
+      return await sendAPNs(env, {...row, token}, now, fetch, value => { result = value; });
+    } finally {
+      // Diagnostics must never retry a successful send or expose a token, URL or exception text.
+      if (env.PUSH_MODE === "sandbox") {
+        await env.DB.prepare("UPDATE deliveries SET last_result=? WHERE event=? AND install=?")
+          .bind(result, row.event, row.install).run().catch(() => {});
+      }
+    }
   }, targets);
 }
 
 export default {
-  async fetch(request, env) {
-    try { return await route(request, env); }
+  async fetch(request, env, ctx) {
+    try { return await route(request, env, ctx); }
     catch { return reply(503); }
   },
   async scheduled(event, env) {

@@ -15,7 +15,7 @@ npm test
 
 在 Edge 的 Cloudflare 控制台分别管理 alpha 和 TestFlight。每端使用独立 Worker、D1、令牌加密密钥和仅限该应用及环境的 Apple 推送密钥。不要把生产密钥共享到预览环境。只托管凭据时保持 `PUSH_MODE=off`，不要启动生产定时器。
 
-1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql) 和 [限流表](migrations/0002_rate_buckets.sql)，把数据库绑定为 `DB`。
+1. 在对应的空 D1 数据库执行 [基础表](migrations/0001_push.sql)、[限流表](migrations/0002_rate_buckets.sql) 和 [投递结果](migrations/0003_receipt.sql)，把数据库绑定为 `DB`。
 2. 运行 `npm run check`，将生成的 `build/index.js` 全文部署到目标 Worker 的模块入口。检查 `GET /health` 确认表结构。此检查不验证 APNs。
 3. 配置下表的变量和加密 Secrets。启用接收前配置每分钟一次的 Cron 触发器。在弹窗点「添加」后，还要点击设置页底部的「保存」，刷新页面确认「下次」仍显示时间。检查第一次实际调用，确认过期清理可以持续执行。首次生效可能需要 [最多 15 分钟](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。停用发信但仍有历史数据时保留清理任务。
 4. 未配置原生限流绑定时，用 D1 按来源和分钟限制订阅及事件请求。只保存当前时间窗的来源摘要和请求次数，过期后每小时清理。大流量部署优先在边缘限流，减少数据库写入。
@@ -48,7 +48,7 @@ App Store Connect 中仅订阅外部测试构建状态变化事件，地址为 `
 
 仅在隔离的沙盒 D1 执行一次 [单机视图](tools/alpha-only.sql)。生产库不得创建这个视图。确保 `PUSH_MODE=sandbox`，测试机已登记且开启「学校」通知。
 
-用 Edge 在本地打开 [单机推送页](tools/alpha-notification.html)。编辑标题和正文，点击「复制发送命令」，在 `ahutong-push-test` 的 D1 控制台执行。点击「复制状态查询」并在同一控制台执行可查看回执。同一命令重复执行会去重，消息 15 分钟后过期。视图只在库中恰好有一台设备且已订阅学校通知时返回目标，发信前还会校验设备摘要。不需要原始设备令牌。不要发送含私人信息的内容，命令本身也可能留在控制台历史中。
+用 Edge 在本地打开 [单机推送页](tools/alpha-notification.html)。编辑标题和正文，点击「复制发送命令」，在 `ahutong-push-test` 的 D1 控制台执行。点击「复制状态查询」并在同一控制台执行可查看回执。同一命令重复执行会去重，消息 15 分钟后过期。定时器尚未生效时，已配对的 alpha 再次同步订阅也会尝试投递一条本机待发的手动消息。生产环境不走此路径。视图只在库中恰好有一台设备且已订阅学校通知时返回目标，发信前还会校验设备摘要。沙盒的 `last_result` 只记录阶段或 HTTP 状态与已知 Apple 错误码，随投递记录清除。不需要原始设备令牌。不要发送含私人信息的内容，命令本身也可能留在控制台历史中。
 
 ## 负载与验收
 

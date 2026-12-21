@@ -91,10 +91,11 @@ test("School articles use known hosts and section paths only", () => {
 test("APNs uses the correct environment, topic, authorization, collapse ID and failure policy", async () => {
   const row={token:"a".repeat(64),event:"testflight-key",expires:now+60000,payload:"{}"};
   const env={PUSH_MODE:"production",APNS_TEAM_ID:"team",APNS_KEY_ID:"key",APNS_PRIVATE_KEY:pem};
-  for (const [status, expected] of [[200,"sent"],[410,"invalid"],[403,"retry"],[429,"retry"],[503,"retry"],[400,"rejected"]]) {
+  for (const [status, expected] of [[200,"sent"],[410,"invalid"],[403,"retry"],[429,"retry"],[503,"retry"],[307,"rejected"],[400,"rejected"]]) {
     const result = await sendAPNs(env,row,now,async(url,o) => {
       assert.ok(url.startsWith("https://api.push.apple.com/3/device/"));
       assert.equal(o.headers["apns-topic"],"org.openahu.ahutong");
+      assert.equal(o.redirect,"manual");
       assert.equal(o.headers["apns-collapse-id"],row.event);
       const {payload} = await jwtVerify(o.headers.authorization.slice(7), publicKey);
       assert.equal(payload.iss, "team");
@@ -102,12 +103,18 @@ test("APNs uses the correct environment, topic, authorization, collapse ID and f
     });
     assert.equal(result,expected);
   }
+  const stages=[];
+  for (const reason of ["InvalidProviderToken",row.token]) {
+    await sendAPNs(env,row,now,async()=>Response.json({reason},{status:403}),value=>stages.push(value));
+  }
+  assert.deepEqual(stages,["sign","transport","HTTP 403 InvalidProviderToken","sign","transport","HTTP 403"]);
   await assert.rejects(sendAPNs({...env,PUSH_MODE:"off"},row,now));
   const testEnv = {...env, PUSH_MODE:"sandbox", SANDBOX_TOPIC:"org.openahu.ahutong"};
   await assert.rejects(sendAPNs(testEnv,row,now,async()=>Response.json({})), /invalid topic/);
   await sendAPNs({...testEnv,SANDBOX_TOPIC:"example.ios.alpha"},row,now,async(url,options)=>{
     assert.equal(new URL(url).hostname,"api.sandbox.push.apple.com");
     assert.equal(options.headers["apns-topic"],"example.ios.alpha");
+    assert.equal(options.redirect,"manual");
     return Response.json({});
   });
 });
