@@ -34,7 +34,7 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         let end = now.addingTimeInterval(31 * 60)
         XCTAssertEqual(ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 1).first?.courses, [record])
         XCTAssertTrue(ScheduleWidgetTimeline.dates(source: snapshot, now: now).contains(end))
-        XCTAssertTrue(ScheduleWidgetAgenda.make(snapshot: snapshot, date: end, limit: 1).isEmpty)
+        XCTAssertEqual(ScheduleWidgetAgenda.make(snapshot: snapshot, date: end, limit: 1).first?.courses, [record])
     }
 
     func testTimelineChangesWeekOnMondayAndIncludesNextWeekCourses() throws {
@@ -47,6 +47,53 @@ final class ScheduleWidgetLayoutTests: XCTestCase {
         XCTAssertTrue(dates.contains(monday))
         XCTAssertTrue(dates.contains(monday.addingTimeInterval(8 * 3600)))
         XCTAssertEqual(dates, Set(dates).sorted())
+    }
+
+    func testEmptyWeekNeverBorrowsCoursesFromAnotherWeek() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-25T14:55:00Z"))
+        let snapshot = ScheduleWidgetSnapshot(status: .empty, currentWeek: 6, updatedAt: now, courses: [],
+                                              allCourses: [course("next", day: 1, start: 1, end: 2)])
+        XCTAssertTrue(ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 2).isEmpty)
+        XCTAssertEqual(snapshot.resolved(at: now).currentWeek, 6)
+        XCTAssertTrue(snapshot.resolved(at: now).courses.isEmpty)
+    }
+
+    func testCompletedWeekRetainsTheLastTeachingDaysInOrder() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-25T14:55:00Z"))
+        let classes = [course("early", day: 1, start: 1, end: 2), course("late", day: 5, start: 6, end: 7),
+                       course("weekend", day: 7, start: 3, end: 4)]
+        let snapshot = ScheduleWidgetSnapshot(status: .ready, currentWeek: 7, updatedAt: now, courses: classes, allCourses: nil)
+        let days = ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 2)
+        XCTAssertEqual(days.map(\.day), [5, 7])
+        XCTAssertEqual(days.flatMap(\.courses).map(\.id), ["late", "weekend"])
+        XCTAssertEqual(ScheduleWidgetAgenda.make(snapshot: snapshot, date: now, limit: 1).first?.day, 7)
+    }
+
+    @MainActor
+    func testRenderFinishedWeekAndEmptySchedule() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-25T14:55:00Z"))
+        let courses = (1...5).flatMap { day in
+            [course("\(day)-early", day: day, start: 1, end: 2), course("\(day)-late", day: day, start: 7, end: 8)]
+        }
+        let finished = ScheduleWidgetSnapshot(status: .ready, currentWeek: 7, updatedAt: now, courses: courses, allCourses: courses)
+        let empty = ScheduleWidgetSnapshot(status: .empty, currentWeek: 16, updatedAt: now, courses: [], allCourses: [])
+        for (name, snapshot) in [("finished", finished), ("empty", empty)] {
+            for family in [WidgetFamily.systemSmall, .systemMedium, .systemLarge] {
+                let small = family == .systemSmall
+                let dark = name == "finished"
+                let content = ScheduleWidgetContent(date: now, snapshot: snapshot, family: family, dark: dark, manual: false)
+                    .padding(16).background(dark ? Color(white: 0.09) : Color(white: 0.97))
+                    .frame(width: small ? 158 : 350, height: family == .systemLarge ? 354 : 158)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.uiImage)
+                let shot = XCTAttachment(image: image)
+                shot.name = "week-\(name)-\(family)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+        }
     }
 
     func testWidgetThemePropagatesWithoutOverwritingTimetable() throws {

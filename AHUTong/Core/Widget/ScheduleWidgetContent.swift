@@ -38,12 +38,19 @@ struct ScheduleWidgetAgenda: Sendable {
     let courses: [ScheduleWidgetCourse]
     static func make(snapshot: ScheduleWidgetSnapshot, date: Date, limit: Int) -> [Self] {
         let today = (ScheduleCalendar.campus.component(.weekday, from: date) + 5) % 7 + 1
-        let days = Array(today...7)
-        return days.map { day in
-            Self(day: day, courses: snapshot.courses.filter { course in
-                course.weekday == day && (day != today || course.end(on: date).map { $0 > date } ?? true)
-            }.sorted { $0.startPeriod < $1.startPeriod })
-        }.filter { !$0.courses.isEmpty }.prefix(limit).map { $0 }
+        let groups = Dictionary(grouping: snapshot.courses, by: \.weekday)
+        let week = groups.keys.sorted().map { day in
+            Self(day: day, courses: groups[day, default: []].sorted { $0.startPeriod < $1.startPeriod })
+        }
+        let remaining = week.compactMap { item -> Self? in
+            guard item.day >= today else { return nil }
+            guard item.day == today else { return item }
+            let lessons = item.courses.filter { ($0.end(on: date) ?? .distantFuture) > date }
+            return lessons.isEmpty ? nil : Self(day: today, courses: lessons)
+        }
+        if !remaining.isEmpty { return Array(remaining.prefix(limit)) }
+        // Once the week is over, retain its last teaching days in chronological order.
+        return Array(week.suffix(limit))
     }
 }
 
@@ -117,14 +124,19 @@ struct ScheduleWidgetContent: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .layoutPriority(1)
+                .offset(x: 4, y: -4)
                 .accessibilityHint("打开安大通校园卡付款码")
                 #endif
             }
             .lineLimit(1)
             .minimumScaleFactor(0.75)
-            if snapshot.status == .ready {
-                if large { weeklyGrid } else { agenda }
-            } else { status }
+            switch snapshot.status {
+            case .ready, .empty:
+                if large { weeklyGrid }
+                else if snapshot.courses.isEmpty { freeWeek }
+                else { agenda }
+            default: status
+            }
         }
         .foregroundStyle(ink)
         .containerBackground(background, for: .widget)
@@ -148,13 +160,17 @@ struct ScheduleWidgetContent: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
                         Text(title(item.day)).foregroundStyle(item.day == today ? accent : secondary)
+                        if let day = weekDate(item.day) {
+                            Text(monthDay(day)).monospacedDigit().foregroundStyle(secondary)
+                        }
                         if item.courses.count > 2 {
                             Text("共\(item.courses.count)门").foregroundStyle(secondary)
                         }
                     }.font(.caption2.bold()).lineLimit(1)
                     ForEach(item.courses.prefix(2)) { course in
                         let start = course.start(on: date)
-                        let current = item.day == today && (start ?? .distantFuture) <= date && course.end(on: date) != nil
+                        let current = item.day == today && (start ?? .distantFuture) <= date &&
+                            (course.end(on: date) ?? .distantPast) > date
                         HStack(spacing: 6) {
                             Capsule().fill(theme.opacity(current ? 1 : 0.48)).frame(width: 3)
                             VStack(alignment: .leading, spacing: 2) {
@@ -179,23 +195,66 @@ struct ScheduleWidgetContent: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if days.isEmpty {
-                Label("本周课程已结束", systemImage: "checkmark.circle")
-                    .font(.subheadline).foregroundStyle(secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    private func weekDate(_ day: Int) -> Date? {
+        ScheduleCalendar.date(week: snapshot.currentWeek, weekday: day, currentWeek: snapshot.currentWeek, referenceDate: date)
+    }
+
+    private func monthDay(_ day: Date) -> String {
+        let calendar = ScheduleCalendar.campus
+        return "\(calendar.component(.month, from: day))/\(calendar.component(.day, from: day))"
+    }
+
+    private var freeWeek: some View {
+        let small = family == .systemSmall
+        return VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(1...7, id: \.self) { day in
+                    if let dayDate = weekDate(day) {
+                        let active = day == today
+                        VStack(spacing: 5) {
+                            Text(weekday(day)).font(.system(size: small ? 10 : 12, weight: .medium))
+                                .minimumScaleFactor(0.7).lineLimit(1)
+                                .foregroundStyle(active ? accent : secondary)
+                            Text("\(ScheduleCalendar.campus.component(.day, from: dayDate))")
+                                .font(.system(size: small ? 11 : 15, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .frame(width: small ? 18 : 30, height: small ? 22 : 30)
+                                .foregroundStyle(active ? accent : ink)
+                                .background(theme.opacity(active ? 0.2 : 0), in: Capsule())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("\(monthDay(dayDate)) 周\(weekday(day))，全天空闲"))
+                    }
+                }
+            }
+            if let first = weekDate(1), let last = weekDate(7) {
+                Text("\(monthDay(first)) – \(monthDay(last)) · 全周空闲")
+                    .font(.system(size: small ? 10 : 12, weight: .medium)).foregroundStyle(secondary)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var weeklyGrid: some View {
-        let days = snapshot.courses.contains { $0.weekday > 5 } ? 1...7 : 1...5
+        let days = snapshot.courses.isEmpty || snapshot.courses.contains { $0.weekday > 5 } ? 1...7 : 1...5
         let periods = max(10, min(20, snapshot.courses.map(\.endPeriod).max() ?? 10))
         return VStack(spacing: 3) {
             HStack(spacing: 3) {
                 Color.clear.frame(width: 13, height: 13)
                 ForEach(days, id: \.self) { day in
-                    Text(weekday(day)).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    VStack(spacing: 1) {
+                        Text(weekday(day)).font(.system(size: 11, weight: .semibold))
+                        if snapshot.courses.isEmpty, let date = weekDate(day) {
+                            Text(monthDay(date)).font(.system(size: 10)).monospacedDigit()
+                        }
+                    }
+                        .minimumScaleFactor(0.75).lineLimit(1)
                         .frame(maxWidth: .infinity).padding(.vertical, 2)
                         .foregroundStyle(day == today ? accent : secondary)
                         .background(accent.opacity(day == today ? 0.12 : 0), in: Capsule())
@@ -251,8 +310,7 @@ struct ScheduleWidgetContent: View {
 
     private var status: some View {
         let message: String = switch snapshot.status {
-        case .ready: ""
-        case .empty: "本周暂无课程"
+        case .ready, .empty: ""
         case .signedOut: "打开安大通同步课表"
         #if LOCAL_SCHEDULE
         case .expired: manual ? "请重新导入本学期的课表" : "打开安大通校准教学周"
@@ -268,13 +326,13 @@ struct ScheduleWidgetContent: View {
         case .importUnavailable: "分享课表暂时无法载入，稍后重试。"
         }
         return VStack(spacing: 8) {
-            Image(systemName: snapshot.status == .empty ? "calendar.badge.checkmark" : "calendar.badge.exclamationmark").font(.title2)
+            Image(systemName: "calendar.badge.exclamationmark").font(.title2)
             Text(message).font(.caption).multilineTextAlignment(.center)
         }.foregroundStyle(secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private func weekday(_ day: Int) -> String {
         let text = ["一", "二", "三", "四", "五", "六", "日"][max(1, min(7, day)) - 1]
-        let dayDate = ScheduleCalendar.date(week: 1, weekday: day, currentWeek: 1, referenceDate: date)
+        let dayDate = weekDate(day)
         guard let holiday = ScheduleHolidayCalendar.local(for: date)[dayDate] else { return text }
         return "\(text)·\(holiday.badge)"
     }
