@@ -75,19 +75,22 @@ final class CampusPush: ObservableObject {
     private var allowed = false
     private var saving = false
     private var waitingForToken = false
-    private var pendingToken: Data?
+    private var registrationToken: Data?
     private var lastSync: Date?
     private var timeout: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private var retrySeconds = 15
+    private let register: @MainActor () -> Void
     private let waitToRetry: @MainActor (Int) async throws -> Bool
 
     init(subscriptions: NoticeSubscriptions?, store: UserDefaults,
+         register: @escaping @MainActor () -> Void = { UIApplication.shared.registerForRemoteNotifications() },
          waitToRetry: @escaping @MainActor (Int) async throws -> Bool = { delay in
              try await Task.sleep(for: .seconds(delay))
              return UIApplication.shared.applicationState == .active
          }) {
         self.subscriptions = subscriptions
+        self.register = register
         self.waitToRetry = waitToRetry
         defaults = store
         let active = store.stringArray(forKey: key) ?? []
@@ -177,7 +180,7 @@ final class CampusPush: ObservableObject {
         if let route, !accepts(route) { self.route = nil }
         if !current.updates { foregroundUpdate = nil }
         if !enabled {
-            pendingToken = nil
+            registrationToken = nil
             #if AHUTONG_ALPHA
             deviceDigest = nil
             #endif
@@ -198,13 +201,15 @@ final class CampusPush: ObservableObject {
         if !enabled {
             waitingForToken = false
             save(token: nil)
+        } else if allowed, let registrationToken {
+            save(token: registrationToken)
         } else if allowed {
             waitingForToken = true
             timeout = Task {
                 try? await Task.sleep(for: .seconds(20))
                 if !Task.isCancelled { registrationFailed() }
             }
-            UIApplication.shared.registerForRemoteNotifications()
+            register()
         }
     }
 
@@ -235,8 +240,8 @@ final class CampusPush: ObservableObject {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         deviceDigest = SHA256.hash(data: Data(hex.utf8)).map { String(format: "%02x", $0) }.joined()
         #endif
-        if saving { pendingToken = deviceToken; return }
-        save(token: deviceToken)
+        registrationToken = deviceToken
+        if !saving { save(token: deviceToken) }
     }
 
     private func save(token: Data?) {
@@ -258,7 +263,7 @@ final class CampusPush: ObservableObject {
                 let reason: String
                 switch error {
                 case NetworkError.unacceptableStatusCode(let code): reason = "（HTTP \(code)）"
-                case is URLError: reason = "（网络连接失败）"
+                case let error as URLError: reason = "（网络错误 \(error.code.rawValue)）"
                 case is SecureStoreError: reason = "（无法访问钥匙串）"
                 default: reason = ""
                 }
@@ -268,11 +273,7 @@ final class CampusPush: ObservableObject {
             }
             saving = false
             updating = false
-            if current != requested { pendingToken = nil; synchronize() }
-            else if let latest = pendingToken {
-                pendingToken = nil
-                if latest != token && enabled { save(token: latest) }
-            }
+            if current != requested || (enabled && registrationToken != token) { synchronize() }
         }
     }
 }
@@ -293,15 +294,15 @@ struct PushPreferencesView: View {
                 if push.updating { CenteredLoadingRow("正在同步...") }
                 if push.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("在系统设置中允许通知", destination: url)
-                } else if push.feedback != nil {
-                    Button("重新同步") { push.synchronize() }.disabled(push.updating)
+                } else if let feedback = push.feedback {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(feedback).font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("重新同步") { push.synchronize() }.disabled(push.updating)
+                    }
                 }
             } footer: {
-                if let feedback = push.feedback {
-                    Text(feedback)
-                } else if !push.enabled {
-                    Text("开启接收通知后，以下选择才会生效。")
-                }
+                Text("启用 APNs 推送通知")
             }
             #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
             Section {

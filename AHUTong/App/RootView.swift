@@ -195,6 +195,9 @@ struct RootView: View {
                 AppDiagnostics.shared.report(.widgetWriteFailed, stage: .widgetPublish, error: error)
             }
         }
+        .retryOnReconnect {
+            if push.feedback != nil && !push.updating { restoreCampusPush() }
+        }
         .onChange(of: push.route, initial: true) { _, _ in openNoticeIfReady() }
         #if AHUTONG_TESTFLIGHT || AHUTONG_ALPHA
         .onChange(of: push.permitsUpdateChecks) { _, permitted in
