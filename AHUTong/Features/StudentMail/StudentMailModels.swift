@@ -2,15 +2,15 @@ import Foundation
 
 enum StudentMailError: LocalizedError, Equatable {
     case expired, invalidResponse, signInRequired, untrustedRoute
-    case missingRedirect, missingSession, missingAddress
+    case missingRedirect, missingSession, missingAddress, accountMismatch
     case unavailable, deliveryUncertain, draftUncertain, moveUncertain, unsupportedDraft
     case attachmentTooLarge
     var errorDescription: String? {
         switch self {
         case .expired: "邮箱会话已失效，请重新连接"
         case .invalidResponse: "邮箱返回了无法识别的数据，请重试"
-        case .missingRedirect: "未识别邮箱登录页的跳转地址，请重试"
-        case .missingSession: "邮箱登录后未能建立会话，请重新连接"
+        case .missingRedirect, .missingSession: "邮箱登录未完成，可继续网页验证。"
+        case .accountMismatch: "无法确认邮箱属于当前校园账号，请使用邮箱网页版。"
         case .missingAddress: "未能获取校园邮箱地址，请确认邮箱已开通"
         case .signInRequired: "请先登录校园账号，再连接校园邮箱"
         case .untrustedRoute: "邮箱登录入口已变化，请稍后重试"
