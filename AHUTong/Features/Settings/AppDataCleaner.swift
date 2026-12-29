@@ -28,6 +28,7 @@ enum AppDataCleaner {
             catch { issues.append("实时活动") }
             do { try await AppPersistence.clearCaches() }
             catch { issues.append("课表及缓存") }
+            await LaundryTokenStore.shared.clear()
 
             let files = FileManager.default
             let support = URL.applicationSupportDirectory.appendingPathComponent("AHUTong", isDirectory: true)
@@ -55,7 +56,7 @@ enum AppDataCleaner {
                     "notifications.course-reminders", "notifications.live-activity"]
         let prefixes = ["annual.", "home.", "schedule.", "theme.", "appearance.", "weather.", "background.", "account.",
                         "users.", "experience.", "session.", "notifications.", "diagnostics.", "updates.",
-                        "repository.", "debug.mock.", "evaluation.", "locker."]
+                        "repository.", "debug.mock.", "evaluation.", "locker.", "laundry."]
         // Keep legacy pending-order keys as well as the durable payment journal until reconciliation.
         for key in defaults.dictionaryRepresentation().keys {
             if keys.contains(key) || key.hasPrefix("campus-card.balance.") || key.hasPrefix(DebugRuntimeSettings.endpointKeyPrefix)
@@ -73,7 +74,10 @@ enum AppDataCleaner {
             ("邮件附件", temporary.appendingPathComponent("AHUTong-Mail")),
             ("临时日志", temporary.appendingPathComponent("feedback-exports"))
         ]
-        if fullReset { targets.append(("校历", support.appendingPathComponent("SchoolCalendar"))) }
+        if fullReset {
+            targets.append(("校历", support.appendingPathComponent("SchoolCalendar")))
+            targets.append(("洗衣房台账", support.appendingPathComponent("Laundry")))
+        }
         return targets.compactMap { label, url in
             do { try FileManager.default.removeItem(at: url); return nil }
             catch CocoaError.fileNoSuchFile { return nil }
