@@ -24,17 +24,33 @@ final class CampusLifeUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '研究生院公告示例'")).firstMatch.waitForExistence(timeout: 3))
     }
 
-    func testAppealHistoryIsReadOnly() {
+    func testAppealSubmissionAndRevocationInDemoMode() {
         let app = open("tools.attendance")
         defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["大学英语"].waitForExistence(timeout: 5))
         app.staticTexts["大学英语"].tap()
+        let openAppeal = app.buttons["attendance.appeal.open"]
+        XCTAssertTrue(openAppeal.waitForExistence(timeout: 4))
+        openAppeal.tap()
+        let remark = app.textFields["attendance.appeal.remark"]
+        XCTAssertTrue(remark.waitForExistence(timeout: 3))
+        remark.tap()
+        remark.typeText("已到课但漏打卡")
+        app.buttons["attendance.appeal.submit"].tap()
+        XCTAssertTrue(app.alerts["确认提交申诉"].waitForExistence(timeout: 3))
+        app.alerts["确认提交申诉"].buttons["确认提交"].tap()
+
         let history = app.buttons["attendance.history"]
         XCTAssertTrue(history.waitForExistence(timeout: 4))
         history.tap()
         XCTAssertTrue(app.navigationBars["申诉记录"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已核实")).firstMatch.waitForExistence(timeout: 4))
-        XCTAssertFalse(app.buttons["提交申诉"].exists)
+        let revoke = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "attendance.appeal.revoke.DEMO-")).firstMatch
+        XCTAssertTrue(revoke.waitForExistence(timeout: 3))
+        revoke.tap()
+        XCTAssertTrue(app.alerts["撤销申诉"].waitForExistence(timeout: 3))
+        app.alerts["撤销申诉"].buttons["确认撤销"].tap()
+        XCTAssertTrue(revoke.waitForNonExistence(timeout: 3))
     }
 
     func testEvaluationOpensQuestionnaireWithoutRealWrites() {

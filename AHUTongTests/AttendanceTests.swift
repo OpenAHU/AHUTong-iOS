@@ -69,6 +69,99 @@ final class AttendanceTests: XCTestCase {
             XCTAssertTrue(AttendanceFixtureProtocol.validRequest)
         }
     }
+
+    func testAttendanceAppealSubmitAndRevokeContracts() throws {
+        let page = try AttendanceContract.parsePage(Data(#"{"code":200,"data":{"totalCount":1,"list":[{"subjectBean":{"sName":"大学英语"},"accountBean":{"bh":"REC-1","jtNo":"3-4","checkdate":"2026-10-23"},"stuClassBean":{"classNo":"C1"},"classWaterBean":{"status":3},"isSupportAppeal":"1","notSupportAppealReason":"请于7日内申诉"}]}}"#.utf8))
+        let record = try XCTUnwrap(page.records.first)
+        XCTAssertEqual(record.recordId, "REC-1")
+        XCTAssertEqual(record.appealDeadline, "请于7日内申诉")
+
+        let submitData = try AttendanceContract.submitAppealPayload(for: record, targetStatus: 1, remark: "  已到课  ")
+        let submitJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: submitData) as? [String: Any])
+        XCTAssertEqual(submitJSON["jc"] as? String, "3-4")
+        XCTAssertEqual(submitJSON["classNo"] as? String, "C1")
+        XCTAssertEqual(submitJSON["sDate"] as? String, "2026-10-23")
+        XCTAssertEqual(submitJSON["status"] as? Int, 3)
+        XCTAssertEqual(submitJSON["aStatus"] as? Int, 1)
+        XCTAssertEqual(submitJSON["remark"] as? String, "已到课")
+
+        XCTAssertThrowsError(try AttendanceContract.submitAppealPayload(for: record, targetStatus: 9, remark: "ok"))
+        XCTAssertThrowsError(try AttendanceContract.submitAppealPayload(for: record, targetStatus: 1, remark: "   "))
+        XCTAssertThrowsError(try AttendanceContract.submitAppealPayload(for: record, targetStatus: 1, remark: String(repeating: "a", count: 101)))
+
+        let revokeData = try AttendanceContract.revokeAppealPayload(bh: " BH-100 ")
+        let revokeJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: revokeData) as? [String: String])
+        XCTAssertEqual(revokeJSON["bh"], "BH-100")
+        XCTAssertThrowsError(try AttendanceContract.revokeAppealPayload(bh: "  "))
+
+        XCTAssertNoThrow(try AttendanceContract.validateMutationResponse(Data(#"{"code":200}"#.utf8), fallbackMessage: "fail"))
+        XCTAssertNoThrow(try AttendanceContract.validateMutationResponse(Data(#"{"code":302}"#.utf8), fallbackMessage: "fail"))
+        XCTAssertThrowsError(try AttendanceContract.validateMutationResponse(Data(#"{"code":500,"msg":"已过申诉期"}"#.utf8), fallbackMessage: "fail")) { error in
+            XCTAssertEqual(error.localizedDescription, "已过申诉期")
+        }
+
+        let appeals = try AttendanceContract.appeals(Data(#"{"code":200,"data":[{"bh":"BH-1","flag":"0","aStatus":"1","status":"3","remark":"补签","auditUser":"王老师","applyDate":"2026-10-26"}]}"#.utf8))
+        let appeal = try XCTUnwrap(appeals.first)
+        XCTAssertEqual(appeal.bh, "BH-1")
+        XCTAssertTrue(appeal.pending)
+        XCTAssertEqual(appeal.result, "未审核")
+        XCTAssertEqual(appeal.auditUser, "王老师")
+    }
+
+    func testAttendanceWriteOperationsNeverAutoReplay() async throws {
+        AttendanceFixtureProtocol.reset(rejection: 401)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AttendanceFixtureProtocol.self]
+        let api = AttendanceAPIStub()
+        let remote = OfficialAttendanceRemote(api: api, session: URLSession(configuration: configuration))
+        let record = AttendanceRecord(
+            courseName: "大学英语", courseCode: "DEMO002", teacher: "教师", room: "B202", building: "博学楼",
+            section: "第3-4节", classDate: "2026-10-23", startTime: "10:15", endTime: "11:50", punchTime: "",
+            status: 3, canAppeal: true, periodCode: "3-4", classNo: "DEMO002"
+        )
+        do {
+            try await remote.submitAppeal(for: record, targetStatus: 1, remark: "已到课")
+            XCTFail("Expected expired session error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "考勤登录已过期，请重新提交")
+        }
+        XCTAssertEqual(AttendanceFixtureProtocol.writeRequests, 1)
+
+        AttendanceFixtureProtocol.reset(rejection: 401)
+        do {
+            try await remote.revokeAppeal(bh: "BH-1")
+            XCTFail("Expected expired session error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "考勤登录已过期，请重新提交")
+        }
+        XCTAssertEqual(AttendanceFixtureProtocol.writeRequests, 1)
+    }
+
+    @MainActor
+    func testAttendanceViewModelSubmitAndRevokeDemoFlow() async throws {
+        let vm = AttendanceViewModel(remote: AttendanceRemoteStub())
+        let record = try XCTUnwrap(AttendanceViewModel.demo.last)
+        let initial = try await vm.appeals(for: record, demo: true)
+        XCTAssertEqual(initial.count, 1)
+
+        try await vm.submitAppeal(for: record, targetStatus: 1, remark: "已签到但系统漏记", demo: true)
+        let afterSubmit = try await vm.appeals(for: record, demo: true)
+        XCTAssertEqual(afterSubmit.count, 2)
+        let created = try XCTUnwrap(afterSubmit.first)
+        XCTAssertTrue(created.pending)
+        XCTAssertEqual(created.reason, "已签到但系统漏记")
+
+        try await vm.revokeAppeal(created, for: record, demo: true)
+        let afterRevoke = try await vm.appeals(for: record, demo: true)
+        XCTAssertEqual(afterRevoke.count, 1)
+        XCTAssertEqual(afterRevoke.first?.bh, AttendanceAppeal.example.bh)
+    }
+}
+
+private struct AttendanceRemoteStub: AttendanceRemote {
+    func page(status: Int, page: Int) async throws -> AttendancePage {
+        AttendancePage(totalCount: 0, records: [])
+    }
 }
 
 private actor AttendanceAPIStub: CampusCoreAPI {
@@ -89,12 +182,14 @@ private actor AttendanceAPIStub: CampusCoreAPI {
 private final class AttendanceFixtureProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var count = 0
+    nonisolated(unsafe) private static var writes = 0
     nonisolated(unsafe) private static var valid = true
     nonisolated(unsafe) private static var rejectionStatus = 401
     static func reset(rejection: Int) {
-        lock.withLock { count = 0; valid = true; rejectionStatus = rejection }
+        lock.withLock { count = 0; writes = 0; valid = true; rejectionStatus = rejection }
     }
     static var pageRequests: Int { lock.withLock { count } }
+    static var writeRequests: Int { lock.withLock { writes } }
     static var validRequest: Bool { lock.withLock { valid } }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -106,6 +201,10 @@ private final class AttendanceFixtureProtocol: URLProtocol, @unchecked Sendable 
             body = #"{"code":10000,"object":[{"items":[{"id":2035,"lk":"http://one.ahu.edu.cn/oauth"}]}]}"#
         } else if url.path == "/oauth" {
             body = #"<script>location.href='https://kqcard.ahu.edu.cn/#/login?token=fixture-jwt';</script>"#
+        } else if url.path.hasSuffix("/classWaterDissent") || url.path.hasSuffix("/deleteByBh") {
+            Self.lock.withLock { Self.writes += 1 }
+            status = Self.lock.withLock { Self.rejectionStatus }
+            body = #"{"code":"401"}"#
         } else {
             let index = Self.lock.withLock { () -> Int in
                 Self.count += 1

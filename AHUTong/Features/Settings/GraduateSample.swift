@@ -50,6 +50,14 @@ struct GraduateSample: CampusCoreAPI, AttendanceRemote {
         return AttendancePage(totalCount: filtered.count, records: page == 1 ? filtered : [])
     }
 
+    func submitAppeal(for record: AttendanceRecord, targetStatus: Int, remark: String) async throws {
+        throw CampusWebError.server("模拟预览不支持提交真实申诉")
+    }
+
+    func revokeAppeal(bh: String) async throws {
+        throw CampusWebError.server("模拟预览不支持撤销真实申诉")
+    }
+
     func grades() throws -> CampusGradeReport {
         try GraduateAcademicParser.grades(in: Data("""
         {"xwklist":[{"kcmc":"矩阵分析","kcbh":"G102","kcxf":3,"cj":93,"xxxq":2},

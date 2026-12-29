@@ -15,6 +15,8 @@ struct AttendanceRecord: Equatable, Sendable {
     let canAppeal: Bool
     var periodCode = ""
     var classNo = ""
+    var recordId = ""
+    var appealDeadline = ""
     var statusText: String { Self.label(status) }
     var hasAppealCoordinates: Bool { !classNo.isEmpty && !periodCode.isEmpty && !classDate.isEmpty }
 
@@ -31,6 +33,59 @@ struct AttendancePage: Sendable {
 enum AttendanceContract {
     static let appsURL = URL(string: "https://adwmh.ahu.edu.cn/commapp/myapp")!
     static let pageURL = URL(string: "https://kqcard.ahu.edu.cn/attendance-student/classWater/getClassWaterPage")!
+    static let submitAppealURL = URL(string: "https://kqcard.ahu.edu.cn/attendance-student/apply/classWaterDissent")!
+    static let revokeAppealURL = URL(string: "https://kqcard.ahu.edu.cn/attendance-student/apply/deleteByBh")!
+    static let appealRemarkMaxLength = 100
+    static let appealTargetStatuses: [Int] = [1, 2, 3, 5]
+
+    static func submitAppealPayload(for record: AttendanceRecord, targetStatus: Int, remark: String) throws -> Data {
+        guard record.hasAppealCoordinates else {
+            throw CampusWebError.server("这条考勤缺少申诉查询信息")
+        }
+        guard appealTargetStatuses.contains(targetStatus) else {
+            throw CampusWebError.server("不支持的目标考勤状态")
+        }
+        let trimmed = remark.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CampusWebError.server("请填写申诉说明")
+        }
+        guard trimmed.count <= appealRemarkMaxLength else {
+            throw CampusWebError.server("申诉说明不能超过 \(appealRemarkMaxLength) 字")
+        }
+        let payload: [String: Any] = [
+            "jc": record.periodCode,
+            "aStatus": targetStatus,
+            "remark": trimmed,
+            "classNo": record.classNo,
+            "sDate": record.classDate,
+            "status": record.status
+        ]
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    static func revokeAppealPayload(bh: String) throws -> Data {
+        let trimmed = bh.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CampusWebError.server("缺少申诉记录编号")
+        }
+        return try JSONEncoder().encode(["bh": trimmed])
+    }
+
+    static func validateMutationResponse(_ data: Data, fallbackMessage: String) throws {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CampusWebError.invalidResponse
+        }
+        let code: Int? = if let value = root["code"] as? Int {
+            value
+        } else if let str = root["code"] as? String {
+            Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            nil
+        }
+        if code == 200 || code == 302 { return }
+        let msg = (root["msg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw CampusWebError.server((msg?.isEmpty == false) ? msg! : fallbackMessage)
+    }
 
     static func payload(status: Int, page: Int) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
@@ -65,7 +120,8 @@ enum AttendanceContract {
                 section: section, classDate: date, startTime: text(detail, "lessonstime_start_starttime"),
                 endTime: text(detail, "lessonstime_end_endtime"), punchTime: punch,
                 status: water["status"] as? Int ?? 0, canAppeal: text(item, "isSupportAppeal") == "1",
-                periodCode: text(account, "jtNo"), classNo: text(object("stuClassBean"), "classNo"))
+                periodCode: text(account, "jtNo"), classNo: text(object("stuClassBean"), "classNo"),
+                recordId: text(account, "bh"), appealDeadline: text(item, "notSupportAppealReason"))
         })
     }
 
@@ -138,10 +194,18 @@ enum AttendanceContract {
 
 extension AttendanceRemote {
     func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal] { [] }
+    func submitAppeal(for record: AttendanceRecord, targetStatus: Int, remark: String) async throws {
+        throw CampusWebError.server("当前模式不支持提交申诉")
+    }
+    func revokeAppeal(bh: String) async throws {
+        throw CampusWebError.server("当前模式不支持撤销申诉")
+    }
 }
 
 protocol AttendanceRemote: Sendable {
     func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal]
+    func submitAppeal(for record: AttendanceRecord, targetStatus: Int, remark: String) async throws
+    func revokeAppeal(bh: String) async throws
     func page(status: Int, page: Int) async throws -> AttendancePage
 }
 
@@ -171,6 +235,38 @@ actor OfficialAttendanceRemote: AttendanceRemote {
     func appealHistory(for record: AttendanceRecord) async throws -> [AttendanceAppeal] {
         try AttendanceContract.appeals(await read(AttendanceContract.appealHistoryURL,
                                                   body: AttendanceContract.appealRequest(for: record)))
+    }
+
+    func submitAppeal(for record: AttendanceRecord, targetStatus: Int, remark: String) async throws {
+        let body = try AttendanceContract.submitAppealPayload(for: record, targetStatus: targetStatus, remark: remark)
+        let data = try await write(AttendanceContract.submitAppealURL, body: body)
+        try AttendanceContract.validateMutationResponse(data, fallbackMessage: "申诉提交失败")
+    }
+
+    func revokeAppeal(bh: String) async throws {
+        let body = try AttendanceContract.revokeAppealPayload(bh: bh)
+        let data = try await write(AttendanceContract.revokeAppealURL, body: body)
+        try AttendanceContract.validateMutationResponse(data, fallbackMessage: "撤销申诉失败")
+    }
+
+    /// Write operation: obtains a fresh token before sending if needed, then sends POST strictly once (no auto-replay).
+    private func write(_ url: URL, body: Data) async throws -> Data {
+        let token = try await token()
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"; request.httpBody = body
+        request.timeoutInterval = 30; request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("bearer " + token, forHTTPHeaderField: "synjones-auth")
+        request.setValue("Basic YWN0aXZpdHk6YWN0aXZpdHlfc2VjcmV0", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse else { throw CampusWebError.invalidResponse }
+        if YCardSessionExpiry.isExpired(response, data: data) {
+            cachedToken = nil
+            throw CampusWebError.server("考勤登录已过期，请重新提交")
+        }
+        guard response.statusCode == 200, response.url == url else { throw CampusWebError.server("考勤请求失败，请稍后重试") }
+        return data
     }
 
     private func read(_ url: URL, body: Data) async throws -> Data {
