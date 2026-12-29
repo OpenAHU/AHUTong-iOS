@@ -397,7 +397,7 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
 
         XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 2)
         let refreshes = await api.refreshes
-        XCTAssertEqual(refreshes, [.campusCard])
+        XCTAssertEqual(refreshes, [.academic])
     }
 
     func testOrderCreationPostIsNeverRepeatedAfterSessionRefresh() async throws {
@@ -431,7 +431,7 @@ final class YCardProductionPaymentGatewayTests: XCTestCase {
 
         XCTAssertEqual(YCardProductionTestURLProtocol.requestCount, 1)
         let refreshes = await api.refreshes
-        XCTAssertEqual(refreshes, [.campusCard])
+        XCTAssertEqual(refreshes, [.academic])
     }
 
     func testCMBResumesOnlyTheSavedChannelAndNeverRepeatsFinalSubmission() async throws {

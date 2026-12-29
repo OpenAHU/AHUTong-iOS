@@ -158,6 +158,56 @@ final class CampusAuthenticatedClientTests: XCTestCase {
         XCTAssertFalse(CampusSessionExpiryDetector.isExpired(response: external, data: Data()))
     }
 
+    func testStudentLoginRedirectRefreshesSafeReadPostWithoutPersistingGuestCookie() async throws {
+        let api = CampusAuthenticatedClientAPIStub(cookies: "[]")
+        let client = CampusAuthenticatedClient(
+            campusAPI: api,
+            session: Self.makeSession(),
+            refreshCoordinator: SessionRefreshCoordinator()
+        )
+        let requestCount = CampusTestLockedBox(0)
+        CampusTestURLProtocol.handler = { request in
+            let count = requestCount.withValue {
+                $0 += 1
+                return $0
+            }
+            if count == 1 {
+                return (
+                    HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: [
+                            "Location": "https://jw.ahu.edu.cn/student/login?refer=https://jw.ahu.edu.cn/student/ws/room-borrow/free-list",
+                            "Set-Cookie": "SESSION=guest-cookie; Path=/student/; Secure; HttpOnly"
+                        ]
+                    )!,
+                    Data()
+                )
+            }
+            return (
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                Data(#"{"roomList":[]}"#.utf8)
+            )
+        }
+
+        let response = try await client.response(
+            url: try XCTUnwrap(URL(string: "https://jw.ahu.edu.cn/student/ws/room-borrow/free-list")),
+            method: "POST",
+            body: Data("{}".utf8),
+            contentType: "application/json",
+            followsRedirects: false,
+            retryPolicy: .safeRead
+        )
+
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(requestCount.value, 2)
+        let refreshCount = await api.refreshCount()
+        XCTAssertEqual(refreshCount, 1)
+        let persisted = try await api.cookiesFlat()
+        XCTAssertFalse(persisted.contains("guest-cookie"))
+    }
+
     func testConcurrentUnauthorizedRequestsShareOneRefresh() async throws {
         let api = CampusAuthenticatedClientAPIStub(
             cookies: "[]",

@@ -11,7 +11,19 @@ struct CampusWebAuthenticationResult: Sendable {
     var graduatePortal: GraduatePortal? = nil
 
     func sessionCookies(merging existing: [CampusCookie]) -> [CampusCookie] {
-        guard graduatePortal != nil else { return CampusCookieMerger.merge(existing: existing, incoming: cookies) }
+        guard graduatePortal != nil else {
+            let replacesCAS = cookies.contains {
+                $0.name == "CASTGC" && !$0.value.isEmpty
+                    && ["one.ahu.edu.cn", "ahu.edu.cn"].contains(CampusCookieJar.domain($0))
+            }
+            let base = replacesCAS
+                ? existing.filter {
+                    !($0.name == "CASTGC"
+                        && ["one.ahu.edu.cn", "ahu.edu.cn"].contains(CampusCookieJar.domain($0)))
+                }
+                : existing
+            return CampusCookieMerger.merge(existing: base, incoming: cookies)
+        }
         // This is a complete verified graduate session. Never resurrect an expired CAS
         // or GMIS cookie from the previous snapshot. Keep unrelated services intact.
         let otherServices = existing.filter {

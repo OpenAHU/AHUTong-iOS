@@ -340,11 +340,12 @@ actor RustCampusCoreAPI: CampusCoreAPI {
     }
 
     func cardAccessToken() async throws -> String {
+        // /ycard/refresh_token authenticates through ycard's neusoftCas redirect to one.ahu.edu.cn (CAS).
         let data = try await authenticatedRequest(
             path: "/ycard/refresh_token",
             method: "POST",
             retryPolicy: .safeRead,
-            scope: .campusCard
+            scope: .academic
         )
         let response = try JSONDecoder().decode(CampusCardTokenResponse.self, from: data)
         guard !response.accessToken.isEmpty else { throw CampusCoreError.invalidResponse }

@@ -101,7 +101,9 @@ enum DiagnosticsSanitizer {
             event.message = SentryMessage(formatted: signal.map { "AHUTong: \($0.rawValue)" }
                 ?? "AHUTong native diagnostic")
         }
-        event.user = nil
+        // Bind only the validated anonymous installation UUID so Sentry can count affected
+        // installations without retaining any personal or account user fields.
+        event.user = tags["dau_id"].map { Sentry.User(userId: $0) }
         event.request = nil
         event.error = nil
         event.extra = nil
