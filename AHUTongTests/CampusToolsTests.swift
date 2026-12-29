@@ -234,4 +234,116 @@ final class CampusToolsTests: XCTestCase {
         XCTAssertEqual(items.first?["score"] as? Double, 5)
         XCTAssertEqual(items.last?["answer"] as? String, "建议")
     }
+
+    func testLaundryTokenExtractAndExpiry() throws {
+        let futureExp = Int(Date(timeIntervalSince1970: 1_900_000_000).timeIntervalSince1970)
+        let pastExp = Int(Date(timeIntervalSince1970: 1_600_000_000).timeIntervalSince1970)
+        func makeJWT(exp: Int) -> String {
+            func b64url(_ text: String) -> String {
+                Data(text.utf8).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+            }
+            return "\(b64url(#"{"alg":"HS256"}"#)).\(b64url(#"{"exp":\#(exp)}"#)).sig12345"
+        }
+        let validJWT = makeJWT(exp: futureExp)
+        let urlString = "https://m.leyaoyao.com/pages/newWasher.html#/home?foo=1&url_token=\(validJWT)&bar=2"
+        XCTAssertEqual(LaundryToken.extract(from: urlString), validJWT)
+        XCTAssertEqual(LaundryToken.extract(from: "  \(validJWT)  "), validJWT)
+        XCTAssertNil(LaundryToken.extract(from: "https://example.com/no-token"))
+        XCTAssertFalse(LaundryToken.isExpired(validJWT, now: Date(timeIntervalSince1970: 1_899_000_000)))
+        XCTAssertTrue(LaundryToken.isExpired(makeJWT(exp: pastExp), now: Date(timeIntervalSince1970: 1_700_000_000)))
+        XCTAssertEqual(LaundryToken.remainingDescription(for: validJWT, now: Date(timeIntervalSince1970: Double(futureExp - 5400))), "剩余 1 小时 30 分")
+    }
+
+    func testLaundryTableStoreVersionUpgradeAndETag() async throws {
+        actor TableTransport: NetworkTransport {
+            var lastETag: String?
+            var status = 200
+            var body = ""
+            var responseETag: String?
+            func setResponse(status: Int, body: String, etag: String?) {
+                self.status = status; self.body = body; self.responseETag = etag
+            }
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                lastETag = request.value(forHTTPHeaderField: "If-None-Match")
+                let headers = responseETag.map { ["ETag": $0] }
+                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+            }
+        }
+        let suite = "laundry-table-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cacheURL = tempDir.appendingPathComponent("table.json")
+        let transport = TableTransport()
+        let store = LaundryTableStore(transport: transport, cacheURL: cacheURL, defaults: defaults)
+
+        let baseline = try await store.loadLocal()
+        XCTAssertEqual(baseline.effectiveVersion, 4)
+
+        // Same version saves ETag but does not report upgrade.
+        await transport.setResponse(status: 200, body: #"{"version":4,"updatedAt":"2026-11-24","parks":[{"parkName":"榴园","devices":[]}]}"#, etag: "\"v4\"")
+        let same = await store.refreshIfNeeded(force: true)
+        XCTAssertNil(same)
+        XCTAssertEqual(defaults.string(forKey: LaundryTableStore.etagKey), "\"v4\"")
+
+        // Higher version upgrades and persists cache; next check sends If-None-Match and honors 304.
+        await transport.setResponse(status: 200, body: #"{"version":5,"updatedAt":"2026-12-01","parks":[{"parkName":"榴园","devices":[{"deviceId":"999","deviceType":"washingMachine","online":true}]}]}"#, etag: "\"v5\"")
+        let upgraded = await store.refreshIfNeeded(force: true)
+        XCTAssertEqual(upgraded?.effectiveVersion, 5)
+        await transport.setResponse(status: 304, body: "", etag: nil)
+        let notModified = await store.refreshIfNeeded(force: true)
+        XCTAssertNil(notModified)
+        let sentETag = await transport.lastETag
+        XCTAssertEqual(sentETag, "\"v5\"")
+    }
+
+    func testQingyuanLaundryClientLiveStatusAndAuthError() async throws {
+        actor QYTransport: NetworkTransport {
+            var mode = 0
+            func setMode(_ value: Int) { mode = value }
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization_Bar"), "tok")
+                let url = request.url!
+                if mode == 1 {
+                    return (Data(#"{"code":"401"}"#.utf8), HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+                }
+                if url.query?.contains("idle1") == true {
+                    return (Data(#"{"code":"0000000","body":{}}"#.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                let body = #"{"code":"0000000","body":{"openid":"secret-openid","serviceName":"标准洗","price":3,"nowTime":1700000000000,"endTime":1700001800000}}"#
+                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        let now = Date(timeIntervalSince1970: 1_699_999_900)
+        let transport = QYTransport()
+        let client = QingyuanLaundryClient(transport: transport, now: { now })
+        let batch = try await client.fetchBatch(deviceIds: ["idle1", "busy1"], token: "tok", maxConcurrency: 2)
+        XCTAssertEqual(batch["idle1"], .idle)
+        guard case let .inUse(_, offset, serviceName, price) = batch["busy1"] else {
+            return XCTFail("Expected inUse occupancy")
+        }
+        XCTAssertEqual(offset, 100, accuracy: 0.1)
+        XCTAssertEqual(serviceName, "标准洗")
+        XCTAssertEqual(price, "3")
+        XCTAssertEqual(batch["busy1"]?.remainingMinutes(now: now), 30)
+
+        await transport.setMode(1)
+        do {
+            _ = try await client.fetchBatch(deviceIds: ["idle1"], token: "tok")
+            XCTFail("Expected unauthorized")
+        } catch let error as LaundryAuthError {
+            XCTAssertEqual(error, .unauthorized)
+        }
+    }
+
+    func testToolItemIncludesLocker() {
+        XCTAssertTrue(ToolItem.allCases.contains(.locker))
+        XCTAssertEqual(ToolItem.locker.homeID, "locker")
+        XCTAssertEqual(ToolItem.locker.category, .campus)
+        XCTAssertTrue(ToolItem.locker.isAvailable(postgraduate: true))
+    }
 }

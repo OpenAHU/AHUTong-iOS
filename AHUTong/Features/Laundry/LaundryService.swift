@@ -40,8 +40,13 @@ struct LaundryMachine: Identifiable {
     let status: String
     let floor: Int?
     let slot: String
+    var deviceId: String = ""
+    var occupancy: LaundryOccupancy? = nil
     var idle: Bool { status == "空闲" }
-    var caption: String { status == "使用中" && !detail.isEmpty ? detail : status }
+    var caption: String {
+        if let occupancy { return occupancy.caption() }
+        return status == "使用中" && !detail.isEmpty ? detail : status
+    }
 }
 
 struct LaundryDirectory: Decodable {
@@ -59,8 +64,10 @@ struct LaundryDirectory: Decodable {
         let online: Bool
     }
 
+    let version: Int?
     let updatedAt: String
     let parks: [Park]
+    var effectiveVersion: Int { version ?? 0 }
 
     static func bundled() throws -> Self {
         guard let url = Bundle.main.url(forResource: "LaundryRooms", withExtension: "json") else {
@@ -69,13 +76,91 @@ struct LaundryDirectory: Decodable {
         return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     }
 
-    func machines(park: String, kind: LaundryKind) -> [LaundryMachine] {
-        (parks.first { $0.parkName == park }?.devices ?? []).filter { $0.deviceType == kind.rawValue }.map { device in
+    func devices(park: String, kind: LaundryKind) -> [Device] {
+        let raw = (parks.first { $0.parkName == park }?.devices ?? []).filter { $0.deviceType == kind.rawValue }
+        return Self.normalizeMissingFloorSlots(raw)
+    }
+
+    func machines(
+        park: String,
+        kind: LaundryKind,
+        occupancies: [String: LaundryOccupancy] = [:],
+        now: Date = .now
+    ) -> [LaundryMachine] {
+        let list = devices(park: park, kind: kind)
+        let ordered = Self.orderedDevices(list)
+        return ordered.map { device in
             let position = device.location ?? device.remark ?? ""
             let slot = device.slot.map { position + $0 + "号" } ?? (position.isEmpty ? String(device.deviceId.suffix(4)) : position)
-            let detail = [device.floor.map { "\($0) 楼" }, "编号 \(device.deviceId)"].compactMap { $0 }.joined(separator: " · ")
-            return LaundryMachine(id: "qy-" + device.deviceId, name: slot + kind.title, detail: detail,
-                                  status: device.online ? "已登记" : "登记离线", floor: device.floor, slot: slot)
+            let baseDetail = [device.floor.map { "\($0) 楼" }, "编号 \(device.deviceId)"].compactMap { $0 }.joined(separator: " · ")
+            let occupancy = occupancies[device.deviceId]
+            let status: String
+            let detail: String
+            if let occupancy {
+                status = occupancy.statusText
+                let occDetail = occupancy.detail(now: now)
+                detail = occDetail.isEmpty ? baseDetail : "\(occDetail) · 编号 \(device.deviceId)"
+            } else {
+                status = device.online ? "已登记" : "登记离线"
+                detail = baseDetail
+            }
+            return LaundryMachine(
+                id: "qy-" + device.deviceId,
+                name: slot + kind.title,
+                detail: detail,
+                status: status,
+                floor: device.floor,
+                slot: slot,
+                deviceId: device.deviceId,
+                occupancy: occupancy
+            )
+        }
+    }
+
+    /// Mirrors Android LaundryViewModel.normalizeMissingFloorSlots: when a floor+location
+    /// group already has numeric slots and a sibling is missing one, fill the smallest gap.
+    private static func normalizeMissingFloorSlots(_ devices: [Device]) -> [Device] {
+        let hasMissing = devices.contains {
+            ($0.slot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && $0.floor != nil && $0.location != nil
+        }
+        guard hasMissing else { return devices }
+        struct GroupKey: Hashable { let floor: Int; let location: String? }
+        var usedByGroup: [GroupKey: Set<Int>] = [:]
+        for device in devices {
+            guard let floor = device.floor, let slot = device.slot, let num = Int(slot) else { continue }
+            usedByGroup[GroupKey(floor: floor, location: device.location), default: []].insert(num)
+        }
+        return devices.map { device in
+            let slotEmpty = device.slot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+            guard slotEmpty, let floor = device.floor else { return device }
+            let key = GroupKey(floor: floor, location: device.location)
+            guard var used = usedByGroup[key], !used.isEmpty else { return device }
+            var candidate = 1
+            while used.contains(candidate) { candidate += 1 }
+            used.insert(candidate)
+            usedByGroup[key] = used
+            return Device(
+                deviceId: device.deviceId,
+                deviceType: device.deviceType,
+                slot: String(candidate),
+                floor: device.floor,
+                location: device.location,
+                remark: device.remark,
+                online: device.online
+            )
+        }
+    }
+
+    private static func orderedDevices(_ devices: [Device]) -> [Device] {
+        guard !devices.isEmpty, devices.allSatisfy({ $0.floor != nil }) else { return devices }
+        return devices.sorted { lhs, rhs in
+            let lf = lhs.floor ?? .max, rf = rhs.floor ?? .max
+            if lf != rf { return lf < rf }
+            let ll = lhs.location ?? "", rl = rhs.location ?? ""
+            if ll != rl { return ll < rl }
+            let ls = lhs.slot.flatMap(Int.init) ?? .max, rs = rhs.slot.flatMap(Int.init) ?? .max
+            if ls != rs { return ls < rs }
+            return lhs.deviceId < rhs.deviceId
         }
     }
 }
