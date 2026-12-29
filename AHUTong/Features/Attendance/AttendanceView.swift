@@ -14,11 +14,60 @@ final class AttendanceViewModel: ObservableObject {
     private var failedPage: Int?
     private(set) var retryFirstPage = true
     @Published private(set) var retryAt: Date?
+    private var demoAppeals: [String: [AttendanceAppeal]] = [:]
+
     init(remote: any AttendanceRemote) { self.remote = remote }
 
+    private func key(for record: AttendanceRecord) -> String {
+        "\(record.classNo)|\(record.periodCode)|\(record.classDate)"
+    }
+
     func appeals(for record: AttendanceRecord, demo: Bool) async throws -> [AttendanceAppeal] {
-        if demo { return record.canAppeal ? [.example] : [] }
+        if demo {
+            let recordKey = key(for: record)
+            if let existing = demoAppeals[recordKey] { return existing }
+            let seeded = record.canAppeal ? [AttendanceAppeal.example] : []
+            demoAppeals[recordKey] = seeded
+            return seeded
+        }
         return try await remote.appealHistory(for: record)
+    }
+
+    func submitAppeal(for record: AttendanceRecord, targetStatus: Int, remark: String, demo: Bool) async throws {
+        // Validate locally before sending in both demo and live modes.
+        _ = try AttendanceContract.submitAppealPayload(for: record, targetStatus: targetStatus, remark: remark)
+        if demo {
+            let recordKey = key(for: record)
+            var list = demoAppeals[recordKey] ?? (record.canAppeal ? [AttendanceAppeal.example] : [])
+            let entry = AttendanceAppeal(
+                requested: targetStatus,
+                original: record.status,
+                reason: remark.trimmingCharacters(in: .whitespacesAndNewlines),
+                result: "未审核",
+                submitted: "2026-10-28",
+                reviewed: "",
+                response: "",
+                bh: "DEMO-\(UUID().uuidString.prefix(8))",
+                pending: true,
+                auditUser: ""
+            )
+            list.insert(entry, at: 0)
+            demoAppeals[recordKey] = list
+            return
+        }
+        try await remote.submitAppeal(for: record, targetStatus: targetStatus, remark: remark)
+    }
+
+    func revokeAppeal(_ appeal: AttendanceAppeal, for record: AttendanceRecord, demo: Bool) async throws {
+        _ = try AttendanceContract.revokeAppealPayload(bh: appeal.bh)
+        if demo {
+            let recordKey = key(for: record)
+            var list = demoAppeals[recordKey] ?? (record.canAppeal ? [AttendanceAppeal.example] : [])
+            list.removeAll { $0.bh == appeal.bh }
+            demoAppeals[recordKey] = list
+            return
+        }
+        try await remote.revokeAppeal(bh: appeal.bh)
     }
 
     func recover(status: Int) async {
@@ -104,7 +153,16 @@ struct AttendanceView: View {
             Section {
                 ForEach(Array(model.records.enumerated()), id: \.offset) { _, record in
                     NavigationLink {
-                        AttendanceDetailView(record: record) { try await model.appeals(for: record, demo: demo) }
+                        AttendanceDetailView(
+                            record: record,
+                            history: { try await model.appeals(for: record, demo: demo) },
+                            submit: { targetStatus, remark in
+                                try await model.submitAppeal(for: record, targetStatus: targetStatus, remark: remark, demo: demo)
+                            },
+                            revoke: { appeal in
+                                try await model.revokeAppeal(appeal, for: record, demo: demo)
+                            }
+                        )
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .firstTextBaseline) {
@@ -150,6 +208,12 @@ struct AttendanceView: View {
 private struct AttendanceDetailView: View {
     let record: AttendanceRecord
     let history: () async throws -> [AttendanceAppeal]
+    let submit: (Int, String) async throws -> Void
+    let revoke: (AttendanceAppeal) async throws -> Void
+
+    @State private var showsAppealSheet = false
+    @State private var submitSuccess = false
+
     var body: some View {
         ComponentForm {
             Section {
@@ -162,17 +226,151 @@ private struct AttendanceDetailView: View {
                 if !record.teacher.isEmpty { LabeledContent("教师", value: record.teacher) }
                 LabeledContent("打卡时间", value: record.punchTime.isEmpty ? "未记录" : record.punchTime)
                 if !record.courseCode.isEmpty { LabeledContent("课程代码", value: record.courseCode) }
+                if !record.appealDeadline.isEmpty { LabeledContent("申诉说明", value: record.appealDeadline) }
                 if record.hasAppealCoordinates {
-                    NavigationLink("申诉记录") { AppealHistoryView(query: history) }
+                    NavigationLink("申诉记录") { AppealHistoryView(query: history, onRevoke: revoke) }
                         .accessibilityIdentifier("attendance.history")
                 } else {
                     LabeledContent("申诉记录", value: "缺少查询信息")
                 }
             } footer: {
-                if record.canAppeal { Text("记录如有异议，请在校方教务考勤中申诉。") }
+                if record.canAppeal {
+                    Text("可在此提交申诉，或进入「申诉记录」查看审核进度及撤销未审核申诉。")
+                }
+            }
+
+            if record.canAppeal && record.hasAppealCoordinates {
+                Section {
+                    Button {
+                        submitSuccess = false
+                        showsAppealSheet = true
+                    } label: {
+                        Label("发起申诉", systemImage: "square.and.pencil")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("attendance.appeal.open")
+                } footer: {
+                    if submitSuccess {
+                        Text("申诉已提交，可在「申诉记录」中查看审核进度或撤销。")
+                            .foregroundStyle(.green)
+                    }
+                }
             }
         }
         .navigationTitle("考勤详情")
         .accessibilityIdentifier("attendance.detail")
+        .sheet(isPresented: $showsAppealSheet) {
+            AttendanceAppealSheet(record: record) { targetStatus, remark in
+                try await submit(targetStatus, remark)
+                submitSuccess = true
+            }
+        }
+    }
+}
+
+private struct AttendanceAppealSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let record: AttendanceRecord
+    let onSubmit: (Int, String) async throws -> Void
+
+    @State private var targetStatus: Int
+    @State private var remark = ""
+    @State private var confirming = false
+    @State private var submitting = false
+    @State private var error: String?
+
+    init(record: AttendanceRecord, onSubmit: @escaping (Int, String) async throws -> Void) {
+        self.record = record
+        self.onSubmit = onSubmit
+        _targetStatus = State(initialValue: record.status == 1 ? 5 : 1)
+    }
+
+    private var trimmedRemark: String { remark.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            ComponentForm {
+                Section("考勤信息") {
+                    LabeledContent("课程", value: record.courseName)
+                    LabeledContent("日期", value: [record.classDate, record.section].filter { !$0.isEmpty }.joined(separator: " · "))
+                    LabeledContent("当前状态", value: record.statusText)
+                    if !record.appealDeadline.isEmpty {
+                        LabeledContent("申诉说明", value: record.appealDeadline)
+                    }
+                }
+
+                Section {
+                    Picker("申请变更为", selection: $targetStatus) {
+                        ForEach(AttendanceContract.appealTargetStatuses, id: \.self) { code in
+                            Text(AttendanceRecord.label(code)).tag(code)
+                        }
+                    }
+                    .accessibilityIdentifier("attendance.appeal.status")
+
+                    TextField("请说明具体情况（如已到课但未刷卡成功）", text: $remark, axis: .vertical)
+                        .lineLimit(3...6)
+                        .onChange(of: remark) { _, value in
+                            if value.count > AttendanceContract.appealRemarkMaxLength {
+                                remark = String(value.prefix(AttendanceContract.appealRemarkMaxLength))
+                            }
+                        }
+                        .accessibilityIdentifier("attendance.appeal.remark")
+                } header: {
+                    Text("申诉内容")
+                } footer: {
+                    HStack {
+                        Text("\(remark.count)/\(AttendanceContract.appealRemarkMaxLength)")
+                            .monospacedDigit()
+                        Spacer()
+                        if let error {
+                            Text(error).foregroundStyle(.red)
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        error = nil
+                        confirming = true
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if submitting { ProgressView().controlSize(.small) }
+                            Text(submitting ? "正在提交..." : "提交申诉")
+                            Spacer()
+                        }
+                    }
+                    .disabled(submitting || trimmedRemark.isEmpty)
+                    .accessibilityIdentifier("attendance.appeal.submit")
+                }
+            }
+            .navigationTitle("发起申诉")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(submitting)
+                }
+            }
+            .alert("确认提交申诉", isPresented: $confirming) {
+                Button("取消", role: .cancel) {}
+                Button("确认提交") { Task { await performSubmit() } }
+            } message: {
+                Text("将向校方教务考勤系统提交本次申诉，提交后可在申诉记录中查看或撤销未审核记录。")
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func performSubmit() async {
+        submitting = true
+        error = nil
+        defer { submitting = false }
+        do {
+            try await onSubmit(targetStatus, trimmedRemark)
+            dismiss()
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
