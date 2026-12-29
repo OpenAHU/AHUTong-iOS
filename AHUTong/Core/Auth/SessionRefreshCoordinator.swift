@@ -115,7 +115,9 @@ actor SessionRefreshCoordinator {
                       error as? CampusWebAuthenticationError != .cancelled else { throw error }
                 // Classify the original failure before translating it for the UI.
                 let failure = DiagnosticFailure.classify(error)
-                AppDiagnostics.shared.report(.sessionRefreshFailed, stage: .refresh, error: error, scope: scope)
+                if failure != .notForeground {
+                    AppDiagnostics.shared.report(.sessionRefreshFailed, stage: .refresh, error: error, scope: scope)
+                }
                 switch failure {
                 case .notForeground, .credentialsUnavailable, .credentialsRejected: break
                 default:

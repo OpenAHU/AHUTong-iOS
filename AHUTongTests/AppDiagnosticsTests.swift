@@ -96,6 +96,23 @@ final class AppDiagnosticsTests: XCTestCase {
         XCTAssertNil(result.extra)
     }
 
+    func testSanitizerBindsValidatedInstallationIDToSentryUserOnly() throws {
+        let installationID = UUID().uuidString.lowercased()
+        let event = Event(level: .error)
+        event.user = User(userId: "PRIVATE-USER")
+        event.user?.email = "private@example.invalid"
+        event.tags = ["dau_id": installationID]
+
+        let result = try XCTUnwrap(DiagnosticsSanitizer.sanitize(event))
+        XCTAssertEqual(result.user?.userId, installationID)
+        XCTAssertNil(result.user?.email)
+
+        let invalid = Event(level: .error)
+        invalid.user = User(userId: "PRIVATE-USER")
+        invalid.tags = ["dau_id": "not-a-uuid"]
+        XCTAssertNil(try XCTUnwrap(DiagnosticsSanitizer.sanitize(invalid)).user)
+    }
+
     func testPushFailuresKeepOnlyTheOperationAndNumericStatus() throws {
         let event = Event(level: .warning)
         event.tags = DiagnosticRecord(signal: .pushSyncFailed, stage: .pushSubscription, failure: .service, httpStatus: 503).tags

@@ -24,6 +24,7 @@ APP="$CHECK/Payload/AHUTong.app"
 codesign --verify --deep --strict "$APP"
 python3 scripts/verify-widget-bundle.py "$APP" --require-signature --require-release --require-testflight-push
 python3 scripts/configure-canteen-key.py "$APP" --verify-app --require-key
+SENTRY_CONFIG_FILE=../.sentry-ios.local.json bash scripts/upload-sentry-symbols.sh "$ARCHIVE"
 ```
 
 其中 `OPTIONS` 是上一步生成的 plist 路径。解包后核对 App 和 Widget 的版本号、构建号、Apple Distribution 签名及 App Store 描述文件。确认 `beta-reports-active` 为真、`get-task-allow` 为假或缺省，证书与描述文件匹配，并验证必吃榜配置与归档一致。校验通过后将 IPA 存为「下载/安大通-版本号-Build构建号.ipa」，核对 SHA-256，保留已有文件。只请求导出时，到此结束，交由用户用 Transporter 上传。

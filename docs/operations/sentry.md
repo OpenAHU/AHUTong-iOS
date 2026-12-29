@@ -1,6 +1,6 @@
 # Sentry 诊断与反馈
 
-进入 [ahutong-ios](https://ratatoskr.sentry.io/settings/projects/ahutong-ios/) 后，先选 `production` 和目标版本，再核对时间范围。事件数会包含重复上报，不能用来估算受影响人数。
+进入 [ahutong-ios](https://ratatoskr.sentry.io/settings/projects/ahutong-ios/) 后，先选 `production` 和目标版本，再核对时间范围。诊断事件仅将匿名随机安装标识 `dau_id` 写入 `user.id` 以便按安装去重统计影响范围，不包含任何个人或校园账号资料。
 
 ## 排查问题
 
@@ -20,7 +20,7 @@
 
 | 常见原因 | 含义 |
 | --- | --- |
-| `notForeground` | 前台窗口尚未就绪，或静默登录期间进入后台 |
+| `notForeground` | 前台窗口尚未就绪，或静默登录期间进入后台（属预期生命周期推迟，不再作为 warning 上报） |
 | `formUnavailable` / `interactionRequired` | 教务表单未就绪或脚本未成功提交 / 校方要求进一步操作 |
 | `network` / `timedOut` | 网络失败或超时，具体请求可能先于 60 秒静默登录上限结束 |
 | `sessionExpired` | 续登后校验或安全查询重试仍返回会话失效 |
@@ -41,6 +41,6 @@
 
 ## 构建与测试
 
-SDK 版本和静态链接配置见 [project.yml](../../project.yml)。构建工作流从同一份 Archive 上传 dSYM，令牌只放在 Actions Secret `SENTRY_AUTH_TOKEN` 中。核对崩溃符号时以实际构建的 UUID 为准。
+SDK 版本和静态链接配置见 [project.yml](../../project.yml)。CI 工作流从同一份 Archive 上传 dSYM，令牌放在 Actions Secret `SENTRY_AUTH_TOKEN` 中。本机导出 TestFlight Archive 后同样应执行 `SENTRY_CONFIG_FILE=/path/to/.sentry-ios.local.json bash scripts/upload-sentry-symbols.sh "$ARCHIVE"` 上传匹配符号，核对崩溃符号时以实际构建的 UUID 为准。
 
 普通测试使用本地拦截。只有明确要验证线上收件时才设置 `AHUTONG_SENTRY_SMOKE=1`，且只发送合成数据。
