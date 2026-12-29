@@ -41,4 +41,4 @@ xcodebuild -project AHUTong.xcodeproj -scheme AHUTong \
 - [Build unsigned IPA](../.github/workflows/ios-unsigned-ipa.yml) 生成供重签的 IPA，检查版本、扩展、课表码配置、快捷指令和签名声明。IPA 保留 7 天，dSYM 保留 30 天。
 - [Release readiness archive](../.github/workflows/ios-release-readiness.yml) 检查隐私清单和归档内容，Archive 保留 7 天。
 
-两者在 `develop` 的应用或构建配置变更后运行，也可手动触发。真机包需要 [必吃榜写入配置](operations/canteen.md)。配置 [Sentry 令牌](operations/sentry.md) 后，工作流会上传同一份 Archive 的符号文件。不要把密钥写进工程、测试或日志。
+两者中，[Build unsigned IPA](../.github/workflows/ios-unsigned-ipa.yml) 仅支持手动触发（`workflow_dispatch`），不再随 `develop` 推送自动运行；[Release readiness archive](../.github/workflows/ios-release-readiness.yml) 在 `develop` 的应用或构建配置变更后运行，也可手动触发。真机包需要 [必吃榜写入配置](operations/canteen.md)。配置 [Sentry 令牌](operations/sentry.md) 后，工作流会上传同一份 Archive 的符号文件。不要把密钥写进工程、测试或日志。

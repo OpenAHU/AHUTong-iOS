@@ -3,16 +3,6 @@ name: Build unsigned IPA
 run-name: "Unsigned IPA #${{ github.run_number }}"
 
 on:
-  push:
-    branches:
-      - develop
-    paths-ignore:
-      - "**/*.md"
-      - "AHUTongTests/**"
-      - "AHUTongUITests/**"
-      - "scripts/tests/**"
-      - ".github/ci-test-shards.json"
-      - ".github/workflows/ios-ci.yml"
   workflow_dispatch:
 
 permissions:
