@@ -55,7 +55,7 @@ enum AppDataCleaner {
                     "notifications.course-reminders", "notifications.live-activity"]
         let prefixes = ["annual.", "home.", "schedule.", "theme.", "appearance.", "weather.", "background.", "account.",
                         "users.", "experience.", "session.", "notifications.", "diagnostics.", "updates.",
-                        "repository.", "debug.mock.", "evaluation."]
+                        "repository.", "debug.mock.", "evaluation.", "locker."]
         // Keep legacy pending-order keys as well as the durable payment journal until reconciliation.
         for key in defaults.dictionaryRepresentation().keys {
             if keys.contains(key) || key.hasPrefix("campus-card.balance.") || key.hasPrefix(DebugRuntimeSettings.endpointKeyPrefix)

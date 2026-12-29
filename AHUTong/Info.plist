@@ -60,7 +60,7 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>用于按当前位置查询本地天气；拒绝后仍可使用 IP 定位或城市搜索。</string>
     <key>NSCameraUsageDescription</key>
-    <string>用于扫描二维码并跳转美团、学习通等应用；相机画面只在本机识别。</string>
+    <string>用于扫描二维码（含美团、学习通及外卖柜柜机二维码）；相机画面只在本机识别。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>用于将校历或年度报告分享图保存到系统照片。</string>
     <key>NSSupportsLiveActivities</key>

@@ -9,7 +9,7 @@ enum ToolItem: String, CaseIterable, Identifiable, Sendable {
     case campusNotices = "campus-notices", grade, evaluation, exam, schoolCalendar = "school-calendar", programCompletion = "program-completion"
     case freeClassroom = "free-classroom", attendance
     case lostFound = "lost-found", weather, studentMail = "student-mail", phoneBook = "phone-book"
-    case schoolBus = "school-bus", laundry, canteen, cardBilling = "card-billing"
+    case schoolBus = "school-bus", laundry, locker, canteen, cardBilling = "card-billing"
     case identityCode = "identity-code", pddIdentityCode = "pdd-identity-code"
     case fitness, studyRepository = "study-repository"
 
@@ -32,6 +32,7 @@ enum ToolItem: String, CaseIterable, Identifiable, Sendable {
         case .campusNotices: ("校园通知", "megaphone.fill", .orange, .academic)
         case .fitness: ("体测计算器", "figure.run", .green, .learning)
         case .laundry: ("洗衣房", "washer.fill", .cyan, .campus)
+        case .locker: ("外卖取餐", "takeoutbag.and.cup.and.straw.fill", .orange, .campus)
         case .schoolBus: ("校车", "bus.fill", .indigo, .campus)
         case .bathroom: ("浴室缴费", "shower.fill", .teal, .payment)
         case .electricity: ("电控缴费", "bolt.fill", .orange, .payment)
@@ -86,6 +87,7 @@ struct ToolDestination: View {
         case .laundry:
             LaundryView(userID: appModel.isGraduatePreview ? "graduate-preview" : accountID,
                         demo: AppRuntime.isDemoSession || appModel.isGraduatePreview).id(accountID)
+        case .locker: LockerView(appModel: appModel).id(accountID)
         case .schoolBus: SchoolBusView(appModel: appModel)
         case .bathroom: BathroomPaymentView(appModel: appModel)
         case .electricity: ElectricityPaymentView(appModel: appModel)
