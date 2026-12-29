@@ -386,7 +386,7 @@ final class PaymentReadOnlyRequestPolicyTests: XCTestCase {
             let refreshes = await api.refreshes
             XCTAssertEqual(String(decoding: result, as: UTF8.self), "ok")
             XCTAssertEqual(tokenRequestCount, 2)
-            XCTAssertEqual(refreshes, [.campusCard])
+            XCTAssertEqual(refreshes, [.academic])
             XCTAssertEqual(sentCookies.value.count, 2)
             XCTAssertEqual(sentCookies.value[0], "SESSION=old-cookie")
             XCTAssertNil(sentCookies.value[1])
@@ -543,6 +543,31 @@ final class PaymentReadOnlyDecoderTests: XCTestCase {
             account.balance,
             try XCTUnwrap(Decimal(string: "126.35"))
         )
+    }
+
+    func testDecodesCardAccountFromLaterCardWhenFirstCardHasNoAccounts() throws {
+        let data = Data(#"""
+        {
+          "code": 200,
+          "success": true,
+          "data": {
+            "card": [
+              { "accinfo": null },
+              { "accinfo": [] },
+              {
+                "accinfo": [
+                  { "name": "过渡余额", "type": "02", "balance": 500 },
+                  { "name": "主钱包", "type": "01", "balance": 4250 }
+                ]
+              }
+            ]
+          }
+        }
+        """#.utf8)
+
+        let account = try XCTUnwrap(YCardPaymentDecoder.decodeCardAccount(data))
+        XCTAssertEqual(account.id, "01")
+        XCTAssertEqual(account.balance, try XCTUnwrap(Decimal(string: "42.50")))
     }
 
     func testDecodesBathroomBalancesAndNormalizesAndroidPaymentContext() throws {
@@ -900,7 +925,7 @@ final class OfficialPaymentReadOnlyDataSourceTests: XCTestCase {
             }
             XCTAssertEqual(requestCount.value, 2)
             let refreshes = await api.refreshes
-            XCTAssertEqual(refreshes, [.campusCard])
+            XCTAssertEqual(refreshes, [.academic])
         }
     }
 

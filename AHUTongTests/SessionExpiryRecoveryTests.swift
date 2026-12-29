@@ -146,7 +146,7 @@ final class SessionExpiryRecoveryTests: XCTestCase {
         XCTAssertNil(savedCredentials)
     }
 
-    func testExpiredCardAccessTokenRenewsOnlyTheCampusCardSession() async throws {
+    func testExpiredCardAccessTokenRenewsAcademicCASSession() async throws {
         RecoveryURLProtocol.state.reset()
         let (api, _, _, session) = try await makeAPI()
         defer { session.invalidateAndCancel() }
@@ -155,8 +155,8 @@ final class SessionExpiryRecoveryTests: XCTestCase {
 
         XCTAssertEqual(token, "renewed-card-token")
         XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/refresh_token"), 2)
-        XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/qrcode"), 1)
-        XCTAssertEqual(RecoveryURLProtocol.state.count("/schedule/current-week"), 0)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/schedule/current-week"), 1)
+        XCTAssertEqual(RecoveryURLProtocol.state.count("/ycard/qrcode"), 0)
     }
 
     func testBalanceBusinessExpiryRenewsThenReadsWithoutRelaunch() async throws {

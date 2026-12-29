@@ -361,7 +361,8 @@ actor YCardReadOnlyClient {
         mayRefreshSession: Bool
     ) async throws -> Data {
         try await prepareCredentialsIfNeeded()
-        let revision = await refreshCoordinator.revision(scope: .campusCard)
+        // ycard.ahu.edu.cn authenticates via neusoftCas -> one.ahu.edu.cn (academic CAS scope).
+        let revision = await refreshCoordinator.revision(scope: .academic)
         let request = try Self.makeRequest(
             endpoint,
             queryItems: queryItems,
@@ -386,8 +387,8 @@ actor YCardReadOnlyClient {
                 throw YCardReadOnlyError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .campusCard)
+                try await refreshCoordinator.refresh(scope: .academic, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .academic)
                 }
             } catch let error as CampusCoreError
                 where error == .credentialsUnavailable
@@ -727,7 +728,10 @@ enum YCardPaymentDecoder {
         guard envelope.code == 200 else {
             throw YCardReadOnlyError.server
         }
-        guard let account = envelope.data?.card.first?.accounts.first else {
+        let accounts = (envelope.data?.card ?? [])
+            .flatMap { $0.accounts ?? [] }
+            .filter { !$0.type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard let account = accounts.first(where: { $0.type == "01" || $0.name.contains("主") }) ?? accounts.first else {
             return nil
         }
         return CardRechargeAccountSnapshot(
@@ -893,14 +897,14 @@ private struct CardAccountEnvelope: Decodable {
                 let type: String
             }
 
-            let accounts: [Account]
+            let accounts: [Account]?
 
             enum CodingKeys: String, CodingKey {
                 case accounts = "accinfo"
             }
         }
 
-        let card: [Card]
+        let card: [Card]?
     }
 
     let code: Int

@@ -960,7 +960,8 @@ actor YCardProductionPaymentClient {
             try authorizeDebitTransport()
         }
         try await prepareCredentialsIfNeeded()
-        let revision = await refreshCoordinator.revision(scope: .campusCard)
+        // ycard.ahu.edu.cn authenticates via neusoftCas -> one.ahu.edu.cn (academic CAS scope).
+        let revision = await refreshCoordinator.revision(scope: .academic)
         let resolvedQuery: [URLQueryItem]
         if operation == .networkWarmUp {
             guard let accessToken else { throw YCardProductionPaymentError.credentialsUnavailable }
@@ -1010,8 +1011,8 @@ actor YCardProductionPaymentClient {
                 throw YCardProductionPaymentError.credentialsUnavailable
             }
             do {
-                try await refreshCoordinator.refresh(scope: .campusCard, observedRevision: revision) { [campusAPI] in
-                    try await campusAPI.refreshSession(scope: .campusCard)
+                try await refreshCoordinator.refresh(scope: .academic, observedRevision: revision) { [campusAPI] in
+                    try await campusAPI.refreshSession(scope: .academic)
                 }
             } catch {
                 throw YCardProductionPaymentError.credentialsUnavailable
