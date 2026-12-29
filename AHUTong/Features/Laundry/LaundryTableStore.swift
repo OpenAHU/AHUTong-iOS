@@ -22,7 +22,7 @@ actor LaundryTableStore {
             .appendingPathComponent("AHUTong", isDirectory: true)
             .appendingPathComponent("Laundry", isDirectory: true)
             .appendingPathComponent("table.json"),
-        defaults: UserDefaults = AppRuntime.sessionDefaults
+        defaults: UserDefaults = .standard
     ) {
         if let transport {
             self.transport = transport

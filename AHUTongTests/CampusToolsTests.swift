@@ -274,7 +274,7 @@ final class CampusToolsTests: XCTestCase {
         }
         let suite = "laundry-table-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let cacheURL = tempDir.appendingPathComponent("table.json")
@@ -288,7 +288,7 @@ final class CampusToolsTests: XCTestCase {
         await transport.setResponse(status: 200, body: #"{"version":4,"updatedAt":"2026-11-24","parks":[{"parkName":"榴园","devices":[]}]}"#, etag: "\"v4\"")
         let same = await store.refreshIfNeeded(force: true)
         XCTAssertNil(same)
-        XCTAssertEqual(defaults.string(forKey: LaundryTableStore.etagKey), "\"v4\"")
+        XCTAssertEqual(UserDefaults(suiteName: suite)?.string(forKey: LaundryTableStore.etagKey), "\"v4\"")
 
         // Higher version upgrades and persists cache; next check sends If-None-Match and honors 304.
         await transport.setResponse(status: 200, body: #"{"version":5,"updatedAt":"2026-12-01","parks":[{"parkName":"榴园","devices":[{"deviceId":"999","deviceType":"washingMachine","online":true}]}]}"#, etag: "\"v5\"")

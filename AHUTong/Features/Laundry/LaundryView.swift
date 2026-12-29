@@ -598,7 +598,7 @@ private struct LaundryTokenImportSheet: View {
                     Text("3. 回到安大通，点击下方「粘贴」并验证导入。")
                 }
 
-                Section("导入凭据") {
+                Section {
                     TextField("粘贴微信链接或 JWT 凭据", text: $input, axis: .vertical)
                         .lineLimit(2...5)
                         .textInputAutocapitalization(.never)
@@ -630,6 +630,8 @@ private struct LaundryTokenImportSheet: View {
                             .font(.caption)
                             .foregroundStyle(isError ? .red : .secondary)
                     }
+                } header: {
+                    Text("导入凭据")
                 } footer: {
                     Text("凭据仅保存在本机钥匙串中，仅用于向乐摇摇查询设备空闲状态，不会上传至安大通服务器。")
                 }

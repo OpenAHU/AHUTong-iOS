@@ -3,14 +3,9 @@ import Foundation
 /// Extracts and validates short-lived Leyaoyao JWTs pasted by the user from WeChat.
 /// Tokens live strictly in Keychain and are never logged or sent to diagnostics.
 enum LaundryToken {
-    private static let urlTokenRegex = /[?&#]url_token=([^&#\s"']+)/
-    private static let jwtRegex = /eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/
-
-    static func wechatRelayURL(deviceId: String) -> URL {
-        URL(string: "https://m.leyaoyao.com/customer/message/t/\(deviceId)")!
-    }
-
     static func extract(from raw: String) -> String? {
+        let urlTokenRegex = /[?&#]url_token=([^&#\s"']+)/
+        let jwtRegex = /eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if let match = text.firstMatch(of: urlTokenRegex) {
@@ -77,9 +72,14 @@ enum LaundryToken {
     }
 
     private static func isValidShape(_ value: String) -> Bool {
+        let jwtRegex = /eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/
         guard value.utf8.count <= 4096,
               !value.contains(where: { $0.isWhitespace || $0.isNewline }) else { return false }
         return value.wholeMatch(of: jwtRegex) != nil
+    }
+
+    static func wechatRelayURL(deviceId: String) -> URL {
+        URL(string: "https://m.leyaoyao.com/customer/message/t/\(deviceId)")!
     }
 }
 

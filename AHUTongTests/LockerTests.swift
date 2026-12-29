@@ -35,7 +35,7 @@ final class LockerTests: XCTestCase {
         func reset() { recorded.removeAll() }
     }
 
-    private func response(_ url: URL, status: Int = 200, body: String) -> (Data, HTTPURLResponse) {
+    private static func makeResponse(_ url: URL, status: Int = 200, body: String) -> (Data, HTTPURLResponse) {
         (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 
@@ -150,16 +150,17 @@ final class LockerTests: XCTestCase {
         let bigOrderId = "90071992547409931"
         let bigBoxId = "90071992547409925"
         let transport = MockLockerTransport { req in
-            switch req.url.path {
+            let url = req.url!
+            switch url.path {
             case "/locker/v1/id":
-                return self.response(req.url!, status: 503, body: #"{"ok":false,"error":"upgrade_required"}"#)
+                return Self.makeResponse(url, status: 503, body: #"{"ok":false,"error":"upgrade_required"}"#)
             case "/device/biz/api/v1/Device/PreCodeTake":
                 let body = "{\"code\":200,\"data\":[{\"DeviceGroupSN\":\"G1\",\"FK_DeviceBoxId\":\(bigBoxId),\"PK_DeviceOrderId\":\(bigOrderId),\"CellSn\":\"A12\",\"DeviceName\":\"榴园1号\",\"DeviceBoxCode\":\"12\",\"UserMobile\":\"1380000\",\"MustBackupCode\":false,\"NeedPay\":false}]}"
-                return self.response(req.url!, body: body)
+                return Self.makeResponse(url, body: body)
             case "/device/biz/api/v1/Device/CodeTake":
-                return self.response(req.url!, status: 500, body: "server error")
+                return Self.makeResponse(url, status: 500, body: "server error")
             default:
-                return self.response(req.url!, body: "{}")
+                return Self.makeResponse(url, body: "{}")
             }
         }
         let service = LockerService(transport: transport, defaults: defaults, secureStore: store)
@@ -197,13 +198,14 @@ final class LockerTests: XCTestCase {
         XCTAssertTrue(codeTakeReqs[0].body.contains("\"Mid\":90071992547409999"))
     }
 
+    @MainActor
     func testLockerOpenReportQueueAndPrivacyIsolation() async throws {
         let suite = "locker-queue-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = InMemorySecureStore()
         let transport = MockLockerTransport { req in
-            return self.response(req.url!, status: 404, body: "{}")
+            Self.makeResponse(req.url!, status: 404, body: "{}")
         }
         let service = LockerService(transport: transport, defaults: defaults, secureStore: store)
         let order = LockerOrder(
@@ -216,21 +218,23 @@ final class LockerTests: XCTestCase {
         )
         service.enqueueOpenReport(report)
         await service.flushOpenReports()
-        XCTAssertEqual(await transport.requests().count, 1)
-        let sentBody = await transport.requests()[0].body
-        XCTAssertTrue(sentBody.contains("E20260001"))
-        XCTAssertFalse(sentBody.contains("13800001234"))
+        let firstReqs = await transport.requests()
+        XCTAssertEqual(firstReqs.count, 1)
+        XCTAssertTrue(firstReqs[0].body.contains("E20260001"))
+        XCTAssertFalse(firstReqs[0].body.contains("13800001234"))
 
         // 404 retains queue for retry; 200 clears it.
         await transport.reset()
         await transport.setHandler { req in
-            self.response(req.url!, status: 200, body: "{}")
+            Self.makeResponse(req.url!, status: 200, body: "{}")
         }
         await service.flushOpenReports()
-        XCTAssertEqual(await transport.requests().count, 1)
+        let retryReqs = await transport.requests()
+        XCTAssertEqual(retryReqs.count, 1)
         await transport.reset()
         await service.flushOpenReports()
-        XCTAssertEqual(await transport.requests().count, 0)
+        let afterClearReqs = await transport.requests()
+        XCTAssertEqual(afterClearReqs.count, 0)
 
         // Self ID stays isolated in SecureStore, not UserDefaults.
         try await service.saveSelfServiceId("123456789012345", studentId: "E20260001")
@@ -248,38 +252,39 @@ final class LockerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = InMemorySecureStore()
         let transport = MockLockerTransport { req in
-            switch req.url.path {
+            let url = req.url!
+            switch url.path {
             case "/locker/v1/config":
-                return self.response(req.url!, body: #"{"enabled":true,"multiCabinetEnabled":true,"minClientVersion":305015,"cabinets":[{"sn":"852262464566","deviceGroupSn":"852262464566","name":"榴园1号","campus":"磬苑","cabinetNo":"1","group":"榴园"}]}"#)
+                return Self.makeResponse(url, body: #"{"enabled":true,"multiCabinetEnabled":true,"minClientVersion":305015,"cabinets":[{"sn":"852262464566","deviceGroupSn":"852262464566","name":"榴园1号","campus":"磬苑","cabinetNo":"1","group":"榴园"}]}"#)
             case "/locker/v1/id":
-                return self.response(req.url!, body: #"{"enabled":true,"thirdUserId":"999999999999999"}"#)
+                return Self.makeResponse(url, body: #"{"enabled":true,"thirdUserId":"999999999999999"}"#)
             case "/device/biz/api/v1/Device/PreCodeTake":
-                return self.response(req.url!, body: #"{"code":200,"data":[{"DeviceGroupSN":"852262464566","FK_DeviceBoxId":"11","PK_DeviceOrderId":"22","CellSn":"A12","DeviceName":"榴园1号","DeviceBoxCode":"12","UserMobile":"1380000","MustBackupCode":false,"NeedPay":false}]}"#)
+                return Self.makeResponse(url, body: #"{"code":200,"data":[{"DeviceGroupSN":"852262464566","FK_DeviceBoxId":"11","PK_DeviceOrderId":"22","CellSn":"A12","DeviceName":"榴园1号","DeviceBoxCode":"12","UserMobile":"1380000","MustBackupCode":false,"NeedPay":false}]}"#)
             case "/device/biz/api/v1/Device/CodeTake":
-                return self.response(req.url!, body: #"{"code":200,"data":{"IsOpen":true,"Mid":"MID99","OrderId":"ORD99","msg":"ok"}}"#)
+                return Self.makeResponse(url, body: #"{"code":200,"data":{"IsOpen":true,"Mid":"MID99","OrderId":"ORD99","msg":"ok"}}"#)
             default:
-                return self.response(req.url!, body: "{}")
+                return Self.makeResponse(url, body: "{}")
             }
         }
         let service = LockerService(transport: transport, defaults: defaults, secureStore: store)
         let vm = LockerViewModel(studentId: "E20260001", demo: false, service: service)
 
         // First use defaults to SELF until privacy consent is accepted.
-        XCTAssertEqual(vm.identityMode, .selfMode)
+        XCTAssertEqual(vm.identityMode, LockerIdentityMode.selfMode)
         XCTAssertFalse(vm.privacyAccepted)
 
         vm.selectIdentityMode(.cloud)
         XCTAssertTrue(vm.showPrivacyDialog)
-        XCTAssertEqual(vm.identityMode, .selfMode)
+        XCTAssertEqual(vm.identityMode, LockerIdentityMode.selfMode)
 
         vm.declinePrivacy()
         XCTAssertFalse(vm.showPrivacyDialog)
-        XCTAssertEqual(vm.identityMode, .selfMode)
+        XCTAssertEqual(vm.identityMode, LockerIdentityMode.selfMode)
 
         vm.selectIdentityMode(.cloud)
         vm.acceptPrivacy()
         XCTAssertTrue(vm.privacyAccepted)
-        XCTAssertEqual(vm.identityMode, .cloud)
+        XCTAssertEqual(vm.identityMode, LockerIdentityMode.cloud)
 
         // Ensure cloud thirdUserId is never persisted to UserDefaults.
         await vm.startIfNeeded()

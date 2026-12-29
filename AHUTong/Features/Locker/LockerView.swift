@@ -555,7 +555,8 @@ struct LockerView: View {
         _model = StateObject(
             wrappedValue: LockerViewModel(
                 studentId: userID,
-                demo: AppRuntime.isDemoSession || appModel.isGraduatePreview
+                demo: AppRuntime.isDemoSession || appModel.isGraduatePreview,
+                service: LockerService(defaults: AppRuntime.sessionDefaults)
             )
         )
     }

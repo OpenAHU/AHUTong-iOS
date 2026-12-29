@@ -147,12 +147,11 @@ enum LockerProtocol {
     static let selfIdGuideURL = "https://ahutong.inchangejiang.cn/qucan"
     static let maxPendingReports = 50
 
-    private static let selfIdRegex = /^\d{15}$/
-    private static let snRegex = /^[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*$/
     private static let feedbackQRPaths: Set<String> = ["/wxapp/device/qucan/device", "/wxapp/prod/device"]
     private static let campusOrder = ["磬苑", "龙河"]
 
     static func isValidSelfId(_ raw: String) -> Bool {
+        let selfIdRegex = /^\d{15}$/
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.wholeMatch(of: selfIdRegex) != nil
     }
@@ -287,6 +286,7 @@ enum LockerProtocol {
               let snRaw = components.queryItems?.first(where: { $0.name.lowercased() == "sn" })?.value else {
             return nil
         }
+        let snRegex = /^[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*$/
         let decoded = snRaw.removingPercentEncoding ?? snRaw
         let candidate = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (6...64).contains(candidate.count),
@@ -316,10 +316,14 @@ enum LockerProtocol {
 
         for result in results where result.ok {
             for order in result.orders {
-                let matchesCabinet = order.cabinetGroupSn.isEmpty
-                    || order.cabinetGroupSn == result.cabinet.deviceGroupSn
-                    || order.cabinetSn == result.cabinet.sn
-                    || order.cabinetSn == result.cabinet.deviceGroupSn
+                let matchesCabinet: Bool
+                if !order.cabinetGroupSn.isEmpty {
+                    matchesCabinet = order.cabinetGroupSn == result.cabinet.deviceGroupSn
+                        || order.cabinetGroupSn == result.cabinet.sn
+                } else {
+                    matchesCabinet = order.cabinetSn == result.cabinet.sn
+                        || order.cabinetSn == result.cabinet.deviceGroupSn
+                }
                 guard matchesCabinet else { continue }
                 let dedupeKey = "\(order.cabinetSn)|\(order.deviceOrderId)"
                 if seen.insert(dedupeKey).inserted {

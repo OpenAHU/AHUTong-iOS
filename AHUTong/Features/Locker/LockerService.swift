@@ -69,7 +69,7 @@ final class LockerService: LockerServiceProtocol, @unchecked Sendable {
 
     init(
         transport: (any NetworkTransport)? = nil,
-        defaults: UserDefaults = AppRuntime.sessionDefaults,
+        defaults: UserDefaults = .standard,
         secureStore: any SecureStore = KeychainSecureStore(),
         clientVersion: Int = LockerProtocol.protocolClientVersion
     ) {
