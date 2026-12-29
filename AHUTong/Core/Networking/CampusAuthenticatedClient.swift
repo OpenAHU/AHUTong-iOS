@@ -170,7 +170,7 @@ enum CampusSessionExpiryDetector {
             || url.host?.lowercased() == "ahu.edu.cn"
         return path.hasSuffix("cas/login")
             || path.hasSuffix("student/sso/login")
-            || (schoolHost && path == "login")
+            || (schoolHost && (path == "login" || path == "student/login"))
             || path.contains("tologin")
             || path.hasSuffix("refer")
     }
@@ -178,12 +178,13 @@ enum CampusSessionExpiryDetector {
     private static func isLoginLocation(_ location: String?) -> Bool {
         guard let location else { return false }
         let value = location.lowercased()
-        if value == "/login" || value.hasPrefix("/login?") {
+        if value == "/login" || value.hasPrefix("/login?")
+            || value == "/student/login" || value.hasPrefix("/student/login?") {
             return true
         }
         if let url = URL(string: value),
            url.host?.hasSuffix(".ahu.edu.cn") == true,
-           url.path == "/login" {
+           url.path == "/login" || url.path == "/student/login" {
             return true
         }
         return value.contains("/cas/login")
